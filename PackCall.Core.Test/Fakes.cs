@@ -1,7 +1,6 @@
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
 using PackCall.Core.Journaling;
-using PackCall.Core.Metrics;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using System.Linq.Expressions;
@@ -26,9 +25,6 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         Task.FromResult(_store.TryGetValue(id, out var campaign)
             ? new[] { campaign }.AsEnumerable()
             : Enumerable.Empty<Campaign>());
-
-    public Task<IEnumerable<Campaign>> Get(Expression<Func<Campaign, bool>> predicate, CancellationToken ct) =>
-        Task.FromResult(_store.Values.AsQueryable().Where(predicate).ToList().AsEnumerable());
 
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct)
     {
@@ -168,7 +164,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
             if (delivery.Campaign is not null && delivery.Campaign.Status != CampaignStatus.InProgress)
                 continue;
 
-            delivery.StatusFromWaitingToInProgress(workerId, now + lockDuration, now);
+            delivery.SetCapturedForTest(workerId, now + lockDuration, now);
             captured.Add(delivery);
         }
 
@@ -177,7 +173,10 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
 
     public Task<IReadOnlyList<Delivery>> ReleaseExpiredLocksAsync(DateTime now, CancellationToken ct)
     {
-        var released = _store.Where(d => d.StatusFromInProgressToWaiting(now)).ToList();
+        var released = _store.Where(d => d.DeliveryStatus == DeliveryStatus.InProgress &&
+            d.LockExpiresAt is not null && d.LockExpiresAt <= now).ToList();
+        foreach (var delivery in released)
+            delivery.SetWaitingForTest(now);
         return Task.FromResult<IReadOnlyList<Delivery>>(released);
     }
 
@@ -186,7 +185,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     {
         var delivery = _store.SingleOrDefault(row => row.Id == deliveryId &&
             row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId && row.LockExpiresAt == lockExpiresAt);
-        delivery?.ReleaseUnsentCapture(now);
+        delivery?.SetWaitingForTest(now);
         return Task.FromResult(delivery);
     }
 
@@ -215,18 +214,4 @@ internal sealed class FakeMessageSender : IMessageSender
 internal sealed class FakeJournal : IDeliveryStatusJournal
 {
     public Task AppendAsync(StatusChangeEntry entry, CancellationToken ct) => Task.CompletedTask;
-}
-
-internal sealed class FakeMetrics : IDeliveryMetrics
-{
-    public void RecordCaptured(int count) { }
-    public void RecordProcessed() { }
-
-    public void RecordStatusChange(DeliveryStatus previous, DeliveryStatus current)
-    {
-    }
-
-    public void RecordExpiredLockReturned(int count) { }
-    public void RecordOperatorSuccess() { }
-    public void RecordOperatorError() { }
 }
