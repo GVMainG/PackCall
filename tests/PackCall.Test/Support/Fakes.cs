@@ -3,7 +3,6 @@ using PackCall.Core.Exceptions;
 using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
-using System.Linq.Expressions;
 
 namespace PackCall.Core.Test;
 
@@ -23,12 +22,10 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     public Action? OnGet { get; set; }
     public Action? OnTryUpdateStatus { get; set; }
 
-    public Task<IEnumerable<Campaign>> Get(Guid id, CancellationToken ct)
+    public Task<Campaign?> Get(Guid id, CancellationToken ct)
     {
         OnGet?.Invoke();
-        return Task.FromResult(_store.TryGetValue(id, out var campaign)
-            ? new[] { campaign }.AsEnumerable()
-            : Enumerable.Empty<Campaign>());
+        return Task.FromResult(_store.GetValueOrDefault(id));
     }
 
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct)
@@ -80,11 +77,11 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     }
 }
 
-internal sealed class FakeRecipientRepository : IRecipientRepository
+internal sealed class FakeContactRepository : IContactRepository
 {
-    public List<Recipient> Items { get; } = new();
+    public List<Contact> Items { get; } = new();
 
-    public Task<Recipient> CreateAsync(Recipient recipient, CancellationToken ct)
+    public Task<Contact> CreateAsync(Contact recipient, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (Items.Any(item => string.Equals(item.Email, recipient.Email, StringComparison.OrdinalIgnoreCase)))
@@ -93,19 +90,19 @@ internal sealed class FakeRecipientRepository : IRecipientRepository
         return Task.FromResult(recipient);
     }
 
-    public Task<Recipient?> GetByEmailAsync(string email, CancellationToken ct) =>
+    public Task<Contact?> GetByEmailAsync(string email, CancellationToken ct) =>
         Task.FromResult(Items.FirstOrDefault(recipient =>
             string.Equals(recipient.Email, email, StringComparison.OrdinalIgnoreCase)));
 
-    public Task<IReadOnlyList<Recipient>> GetBatchAsync(int offset, int batchSize, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<Recipient>>(Items.DistinctBy(recipient => recipient.Id)
+    public Task<IReadOnlyList<Contact>> GetBatchAsync(int offset, int batchSize, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<Contact>>(Items.DistinctBy(recipient => recipient.Id)
             .OrderBy(recipient => recipient.Id).Skip(offset).Take(batchSize).ToList());
 
-    public Task<Recipient?> GetAsync(Guid id, CancellationToken ct) =>
+    public Task<Contact?> GetAsync(Guid id, CancellationToken ct) =>
         Task.FromResult(Items.FirstOrDefault(recipient => recipient.Id == id));
 
-    public Task<PageResult<Recipient>> GetPageAsync(int pageNumber, int pageSize, CancellationToken ct) =>
-        Task.FromResult(new PageResult<Recipient>(
+    public Task<PageResult<Contact>> GetPageAsync(int pageNumber, int pageSize, CancellationToken ct) =>
+        Task.FromResult(new PageResult<Contact>(
             Items.OrderBy(recipient => recipient.Id).Skip((pageNumber - 1) * pageSize).Take(pageSize).ToList(),
             Items.Count));
 }
@@ -134,11 +131,8 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     public void RemoveByCampaign(Guid campaignId) =>
         _store.RemoveAll(delivery => delivery.CampaignId == campaignId);
 
-    public Task<IEnumerable<Delivery>> Get(Guid id, CancellationToken ct) =>
-        Task.FromResult(_store.Where(d => d.Id == id).ToList().AsEnumerable());
-
-    public Task<IEnumerable<Delivery>> Get(Guid campaignId, Expression<Func<Delivery, bool>> predicate, CancellationToken ct) =>
-        Task.FromResult(_store.AsQueryable().Where(d => d.CampaignId == campaignId).Where(predicate).ToList().AsEnumerable());
+    public Task<Delivery?> Get(Guid id, CancellationToken ct) =>
+        Task.FromResult(_store.SingleOrDefault(d => d.Id == id));
 
     public Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct)
     {

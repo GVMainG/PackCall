@@ -5,17 +5,18 @@ using System.Net.Mail;
 
 namespace PackCall.Core.Services;
 
+// Управляет жизненным циклом кампании и формирует очередь доставок для её аудитории.
 public sealed class CampaignService : ICampaignService
 {
     private const int FormationBatchSize = 500;
     private readonly ICampaingRepository _campaignRepository;
     private readonly IDeliveryRepository _deliveryRepository;
-    private readonly IRecipientRepository _recipientRepository;
+    private readonly IContactRepository _recipientRepository;
 
     public CampaignService(
         ICampaingRepository campaignRepository,
         IDeliveryRepository deliveryRepository,
-        IRecipientRepository recipientRepository)
+        IContactRepository recipientRepository)
     {
         _campaignRepository = campaignRepository;
         _deliveryRepository = deliveryRepository;
@@ -26,11 +27,13 @@ public sealed class CampaignService : ICampaignService
     {
         ct.ThrowIfCancellationRequested();
         var campaign = Campaign.Create(name, messageText);
+        // Кампанию можно запустить только после записи последнего пакета доставок.
         campaign.StatusFromDraftToForming();
         await _campaignRepository.Create(campaign, ct);
 
         try
         {
+            // Пакеты ограничивают объём контактов и доставок в памяти одного запроса.
             var offset = 0;
             while (true)
             {
@@ -57,6 +60,7 @@ public sealed class CampaignService : ICampaignService
         {
             try
             {
+                // Отмена запроса не должна прерывать удаление уже сохранённой части кампании.
                 await _campaignRepository.Delete(campaign.Id, CancellationToken.None);
             }
             catch (Exception cleanupError)
@@ -118,6 +122,7 @@ public sealed class CampaignService : ICampaignService
         campaign.StatusFromPausedToInProgress(DateTime.UtcNow);
         await SaveStatusChangeAsync(campaign, previousStatus, ct);
 
+        // Если последние отправки завершились на паузе, после возобновления воркеру уже нечего захватывать.
         if (!await _deliveryRepository.HasPendingDeliveriesAsync(campaignId, ct))
         {
             campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
@@ -132,6 +137,7 @@ public sealed class CampaignService : ICampaignService
             await _campaignRepository.TryUpdateStatusAsync(campaign, previousStatus, ct))
             return;
 
+        // При гонке считаем переход успешным, если другой запрос уже установил нужный статус.
         var current = await GetRequiredCampaignAsync(campaign.Id, ct);
         if (current.Status != campaign.Status)
             throw new DomainException("Статус кампании изменился другим запросом. Повторите операцию.");
@@ -140,14 +146,13 @@ public sealed class CampaignService : ICampaignService
     public async Task<Campaign?> GetCampaignAsync(Guid campaignId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var campaigns = await _campaignRepository.Get(campaignId, ct);
-        return campaigns.SingleOrDefault();
+        return await _campaignRepository.Get(campaignId, ct);
     }
 
     public async Task<Delivery?> GetDeliveryAsync(Guid deliveryId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return (await _deliveryRepository.Get(deliveryId, ct)).SingleOrDefault();
+        return await _deliveryRepository.Get(deliveryId, ct);
     }
 
     public Task<DeliveryStatusCounts> GetDeliveryStatusCountsAsync(Guid campaignId, CancellationToken ct)
@@ -156,13 +161,13 @@ public sealed class CampaignService : ICampaignService
         return _deliveryRepository.GetStatusCountsAsync(campaignId, ct);
     }
 
-    public Task<Recipient?> GetRecipientAsync(Guid recipientId, CancellationToken ct)
+    public Task<Contact?> GetRecipientAsync(Guid recipientId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         return _recipientRepository.GetAsync(recipientId, ct);
     }
 
-    public async Task<Recipient> CreateRecipientAsync(string email, CancellationToken ct)
+    public async Task<Contact> CreateRecipientAsync(string email, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(email))
@@ -179,7 +184,7 @@ public sealed class CampaignService : ICampaignService
 
         ct.ThrowIfCancellationRequested();
         var now = DateTime.UtcNow;
-        return await _recipientRepository.CreateAsync(new Recipient
+        return await _recipientRepository.CreateAsync(new Contact
         {
             Id = Guid.NewGuid(),
             Email = normalizedEmail,
@@ -188,7 +193,7 @@ public sealed class CampaignService : ICampaignService
         }, ct);
     }
 
-    public Task<PageResult<Recipient>> GetRecipientsAsync(int pageNumber, int pageSize, CancellationToken ct)
+    public Task<PageResult<Contact>> GetRecipientsAsync(int pageNumber, int pageSize, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
@@ -210,26 +215,6 @@ public sealed class CampaignService : ICampaignService
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
         ct.ThrowIfCancellationRequested();
         return _deliveryRepository.GetPage(campaignId, pageNumber, pageSize, ct);
-    }
-
-    public async Task<PageResult<Recipient>> GetRecipientsAsync(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-
-        ct.ThrowIfCancellationRequested();
-
-        var deliveries = await _deliveryRepository.Get(campaignId, _ => true, ct);
-
-        ct.ThrowIfCancellationRequested();
-
-        var recipients = deliveries.Select(delivery => delivery.Recipient)
-            .DistinctBy(recipient => recipient.Id)
-            .OrderBy(recipient => recipient.Id)
-            .ToList();
-        var items = recipients.Skip(checked((pageNumber - 1) * pageSize)).Take(pageSize).ToList();
-
-        return new PageResult<Recipient>(items, recipients.Count);
     }
 
     private async Task<Campaign> GetRequiredCampaignAsync(Guid campaignId, CancellationToken ct)

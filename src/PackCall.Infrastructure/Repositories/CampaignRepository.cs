@@ -7,21 +7,20 @@ namespace PackCall.Infrastructure.Repositories;
 
 public sealed class CampaignRepository(AppDbContext dbContext) : ICampaingRepository
 {
-    public async Task<IEnumerable<Campaign>> Get(Guid id, CancellationToken ct) =>
-        await dbContext.Campaigns
+    public Task<Campaign?> Get(Guid id, CancellationToken ct) =>
+        dbContext.Campaigns
             .AsNoTracking()
-            .Where(campaign => campaign.Id == id)
-            .ToListAsync(ct);
+            .SingleOrDefaultAsync(campaign => campaign.Id == id, ct);
 
     public async Task<PageResult<Campaign>> GetPage(
         int pageNumber,
         int pageSize,
         CancellationToken ct)
     {
-        var skip = GetSkip(pageNumber, pageSize);
-        var query = dbContext.Campaigns.OrderBy(campaign => campaign.Id);
+        var skip = Pagination.GetOffset(pageNumber, pageSize);
+        var query = dbContext.Campaigns.AsNoTracking();
         var totalCount = await query.CountAsync(ct);
-        var items = await query.Skip(skip).Take(pageSize).ToListAsync(ct);
+        var items = await query.OrderBy(campaign => campaign.Id).Skip(skip).Take(pageSize).ToListAsync(ct);
 
         return new PageResult<Campaign>(items, totalCount);
     }
@@ -65,20 +64,5 @@ public sealed class CampaignRepository(AppDbContext dbContext) : ICampaingReposi
             .ExecuteDeleteAsync(ct);
 
         return deleted > 0;
-    }
-
-    private static int GetSkip(int pageNumber, int pageSize)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-
-        try
-        {
-            return checked((pageNumber - 1) * pageSize);
-        }
-        catch (OverflowException exception)
-        {
-            throw new ArgumentOutOfRangeException(nameof(pageNumber), exception);
-        }
     }
 }

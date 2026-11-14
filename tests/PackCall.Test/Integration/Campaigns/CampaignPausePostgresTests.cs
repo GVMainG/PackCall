@@ -29,6 +29,50 @@ namespace PackCall.Core.Test;
 public class CampaignPausePostgresTests : PostgresTestBase
 {
     [PostgresFact]
+    public async Task MultipleBatchesPersistAllEmailContactsAndOneCampaignChannel()
+    {
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var contacts = Enumerable.Range(0, 501).Select(index => new Contact
+        {
+            Id = Guid.NewGuid(),
+            Email = $"batch{index}@example.test"
+        }).ToArray();
+        db.Contacts.AddRange(contacts);
+        await db.SaveChangesAsync();
+
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaignId = await campaigns.CreateCampaignAsync("Batch", "Message", CancellationToken.None);
+        var selected = await db.CampaignContacts.Where(c => c.CampaignId == campaignId).Select(c => c.ContactId).ToArrayAsync();
+        Assert.Equal(contacts.Select(c => c.Id).Order(), selected.Order());
+        Assert.Equal("email", await db.CampaignChannels.Where(c => c.CampaignId == campaignId).Select(c => c.Channel).SingleAsync());
+        Assert.Equal(501, await db.Deliveries.CountAsync(d => d.CampaignId == campaignId));
+    }
+
+    [PostgresFact]
+    public async Task DeliveryPagePreservesSnapshotAndRejectsOffsetOverflow()
+    {
+        var campaignId = await CreateStartedCampaignAsync(3);
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var repository = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var expected = await db.Deliveries.AsNoTracking().Where(d => d.CampaignId == campaignId)
+            .OrderBy(d => d.Id).ToArrayAsync();
+
+        var page = await repository.GetPage(campaignId, 2, 2, CancellationToken.None);
+        var delivery = Assert.Single(page.Items);
+        Assert.Equal(3, page.TotalCount);
+        Assert.Equal(expected[2].Id, delivery.Id);
+        Assert.Equal(expected[2].AddressSnapshot, delivery.AddressSnapshot);
+        Assert.Empty(db.ChangeTracker.Entries());
+
+        var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            repository.GetPage(campaignId, int.MaxValue, 2, CancellationToken.None));
+        Assert.Equal("pageNumber", error.Message);
+        Assert.IsType<OverflowException>(error.InnerException);
+    }
+
+    [PostgresFact]
     public async Task PauseDuringBatch_AllowsCurrentSendReleasesTailAndResumesWithoutDuplicates()
     {
         var id = await CreateStartedCampaignAsync(4);
@@ -122,8 +166,8 @@ public class CampaignPausePostgresTests : PostgresTestBase
         await using var second = _provider!.CreateAsyncScope();
         var firstRepository = first.ServiceProvider.GetRequiredService<ICampaingRepository>();
         var secondRepository = second.ServiceProvider.GetRequiredService<ICampaingRepository>();
-        var paused = (await firstRepository.Get(id, CancellationToken.None)).Single();
-        var completed = (await secondRepository.Get(id, CancellationToken.None)).Single();
+        var paused = Assert.IsType<Campaign>(await firstRepository.Get(id, CancellationToken.None));
+        var completed = Assert.IsType<Campaign>(await secondRepository.Get(id, CancellationToken.None));
         paused.StatusFromInProgressToPaused(DateTime.UtcNow);
         completed.StatusFromInProgressToCompleted(DateTime.UtcNow);
 
@@ -132,7 +176,7 @@ public class CampaignPausePostgresTests : PostgresTestBase
             secondRepository.TryUpdateStatusAsync(completed, CampaignStatus.InProgress, CancellationToken.None));
 
         Assert.Single(results, updated => updated);
-        var current = (await firstRepository.Get(id, CancellationToken.None)).Single();
+        var current = Assert.IsType<Campaign>(await firstRepository.Get(id, CancellationToken.None));
         Assert.Equal(results[0] ? CampaignStatus.Paused : CampaignStatus.Completed, current.Status);
         Assert.False(await firstRepository.TryUpdateStatusAsync(results[0] ? completed : paused,
             CampaignStatus.InProgress, CancellationToken.None));
@@ -155,7 +199,7 @@ public class CampaignPausePostgresTests : PostgresTestBase
         var current = Assert.Single(await repository.CaptureBatchAsync(1, "worker-1", TimeSpan.FromSeconds(90), CancellationToken.None));
 
         Assert.Null(await repository.ReleaseCapturedAsync(previous.Id, "worker-1", previous.LockExpiresAt!.Value, later, CancellationToken.None));
-        var stored = Assert.Single(await repository.Get(current.Id, CancellationToken.None));
+        var stored = Assert.IsType<Delivery>(await repository.Get(current.Id, CancellationToken.None));
         Assert.Equal(DeliveryStatus.InProgress, stored.DeliveryStatus);
         Assert.Equal(current.LockExpiresAt, stored.LockExpiresAt);
 
