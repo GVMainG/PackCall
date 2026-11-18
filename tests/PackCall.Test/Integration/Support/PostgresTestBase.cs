@@ -104,7 +104,8 @@ public abstract class PostgresTestBase : IAsyncLifetime
         var service = scope.ServiceProvider.GetRequiredService<ICampaignService>();
         for (var i = 0; i < recipients; i++)
             await service.CreateRecipientAsync($"user{i}@example.com", CancellationToken.None);
-        var id = await service.CreateCampaignAsync("Рассылка", "Сообщение", CancellationToken.None);
+        var id = (await service.CreateCampaignAsync(
+            "Рассылка", "Сообщение", null, [ContactChannel.Email], CancellationToken.None)).Id;
         await service.StartCampaignAsync(id, CancellationToken.None);
         return id;
     }
@@ -116,7 +117,7 @@ public abstract class PostgresTestBase : IAsyncLifetime
         await using var scope = _provider!.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<AppDbContext>().Deliveries.AsNoTracking().SingleAsync(d => d.Id == id);
     }
-    private protected static string Snapshot(Delivery d) => JsonSerializer.Serialize(new { d.Id, d.CampaignId, d.ContactId, d.AddressSnapshot, d.CreatedAt, d.DeliveryStatus, d.UpdatedAt, d.CompletedAt, d.WorkerId, d.LockExpiresAt });
+    private protected static string Snapshot(Delivery d) => JsonSerializer.Serialize(new { d.Id, d.CampaignId, d.ContactId, d.Channel, d.AddressSnapshot, d.CreatedAt, d.DeliveryStatus, d.UpdatedAt, d.CompletedAt, d.WorkerId, d.LockExpiresAt });
     private protected async Task<string> Journal(Guid id, NpgsqlConnection? observer = null)
     {
         await using var owned = observer is null ? new NpgsqlConnection(_connectionString) : null;

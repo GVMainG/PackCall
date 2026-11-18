@@ -17,7 +17,7 @@ namespace PackCall.Core.Test;
 public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
 {
     [PostgresFact]
-    public async Task FormingIsVisibleBeforePublication_AndFinalCountsUseTheSavedRows()
+    public async Task PublicCreationExposesForming_AndPublishesUniqueSelectedPairs()
     {
         using var deadline = new CancellationTokenSource(Timeout);
         var ct = deadline.Token;
@@ -31,13 +31,20 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
         var both = await contacts.CreateAsync(Contact.Create(
             [(ContactChannel.Email, "both@example.com"), (ContactChannel.Telegram, "42")], DateTime.UtcNow), ct);
         var email = await campaigns.CreateRecipientAsync("email@example.com", ct);
+        await campaigns.CreateRecipientAsync("excluded@example.com", ct);
 
         await using var blocker = new NpgsqlConnection(_connectionString);
         await blocker.OpenAsync(ct);
         await using var transaction = await blocker.BeginTransactionAsync(ct);
         await LockDeliveries(blocker, transaction, ct);
-        var creation = campaigns.CreateCampaignAsync("Selected", "Text", [both.Id, email.Id],
-            [ContactChannel.Telegram, ContactChannel.Email], ct);
+        var creation = client.PostAsJsonAsync("/api/campaigns", new
+        {
+            name = "Selected",
+            messageText = "Text",
+            selection = "contactIds",
+            contactIds = new[] { both.Id, email.Id, both.Id },
+            channels = new[] { "telegram", "email", "telegram" }
+        }, ct);
         Guid id;
         try
         {
@@ -54,10 +61,25 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
             await transaction.RollbackAsync();
         }
 
-        Assert.Equal(id, await creation);
+        using var created = await creation;
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.Equal($"/api/campaigns/{id}", created.Headers.Location?.AbsolutePath);
+        var body = await created.Content.ReadFromJsonAsync<JsonElement>(ct);
+        Assert.Equal(id, body.GetProperty("id").GetGuid());
+        Assert.Equal("Draft", body.GetProperty("status").GetString());
         var draft = await ReadDetails(client, id, ct);
         Assert.Equal("Draft", draft.GetProperty("campaign").GetProperty("status").GetString());
         AssertFormation(draft, 2, ["email", "telegram"], 3, 1);
+        var snapshot = await db.CampaignContacts.Where(row => row.CampaignId == id)
+            .Select(row => row.ContactId).ToListAsync(ct);
+        Assert.Equal(new[] { both.Id, email.Id }.Order(), snapshot.Order());
+        var selectedDeliveries = await db.Deliveries.Where(row => row.CampaignId == id).ToListAsync(ct);
+        Assert.Equal(new (Guid ContactId, string Channel, string? Address)[]
+        {
+            (both.Id, "email", "both@example.com"),
+            (both.Id, "telegram", "42"),
+            (email.Id, "email", "email@example.com")
+        }.Order(), selectedDeliveries.Select(row => (row.ContactId, row.Channel, row.AddressSnapshot)).Order());
 
         await contacts.ReplaceAddressesAsync(both.Id, [(ContactChannel.Email, "changed@example.com")], ct);
         var deliveryId = await db.Deliveries.Where(d => d.CampaignId == id && d.Channel == "telegram")
@@ -68,11 +90,11 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
         Assert.Equal(1, updated.GetProperty("deliveries").GetProperty("sent").GetInt32());
         AssertFormation(updated, 2, ["email", "telegram"], 3, 1);
 
-        var emailId = await campaigns.CreateCampaignAsync("Email", "Text", [email.Id], ["email"], ct);
+        var emailId = (await campaigns.CreateCampaignAsync("Email", "Text", [email.Id], ["email"], ct)).Id;
         using var started = await client.PostAsync($"/api/campaigns/{emailId}/start", null, ct);
         Assert.Equal(HttpStatusCode.OK, started.StatusCode);
 
-        var zeroId = await campaigns.CreateCampaignAsync("Zero", "Text", [email.Id], ["telegram"], ct);
+        var zeroId = (await campaigns.CreateCampaignAsync("Zero", "Text", [email.Id], ["telegram"], ct)).Id;
         var zero = await ReadDetails(client, zeroId, ct);
         Assert.Equal("Draft", zero.GetProperty("campaign").GetProperty("status").GetString());
         AssertFormation(zero, 1, ["telegram"], 0, 1);
@@ -87,7 +109,7 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
         await repository.DeleteIfFormingAsync(publicEmailId, ct);
         await writer.ServiceProvider.GetRequiredService<AppDbContext>().SaveChangesAsync(ct);
         Assert.Equal(CampaignStatus.InProgress, (await campaigns.GetCampaignAsync(publicEmailId, ct))!.Status);
-        AssertFormation(await ReadDetails(client, publicEmailId, ct), 2, ["email"], 2, 0);
+        AssertFormation(await ReadDetails(client, publicEmailId, ct), 3, ["email"], 3, 0);
     }
 
     [PostgresFact]
@@ -158,7 +180,8 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
 
         await using var app = await StartApiAsync();
         using var client = CreateClient(app);
-        using var response = await client.PostAsJsonAsync("/api/campaigns", new { name = "Email", messageText = "Text" });
+        using var response = await client.PostAsJsonAsync("/api/campaigns",
+            new { name = "Email", messageText = "Text", selection = "all", channels = new[] { "email" } });
         Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
         var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
@@ -284,6 +307,126 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
     {
         await using var sql = new NpgsqlCommand("LOCK TABLE deliveries IN SHARE MODE", blocker, transaction);
         await sql.ExecuteNonQueryAsync(ct);
+    }
+
+    [PostgresTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartAndDeleteObserveTheFirstCommittedWrite(bool startFirst)
+    {
+        using var deadline = new CancellationTokenSource(Timeout);
+        var ct = deadline.Token;
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        await using var scope = _provider!.CreateAsyncScope();
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var contact = await campaigns.CreateRecipientAsync("winner@example.com", ct);
+        var id = (await campaigns.CreateCampaignAsync("Race", "Text", [contact.Id], ["email"], ct)).Id;
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var deliveryId = await db.Deliveries.Select(delivery => delivery.Id).SingleAsync(ct);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var winnerPid = ((NpgsqlConnection)db.Database.GetDbConnection()).ProcessID;
+        if (startFirst)
+            await campaigns.StartCampaignAsync(id, ct);
+        else
+            Assert.True(await campaigns.DeleteCampaignAsync(id, ct));
+
+        var competingRequest = startFirst
+            ? client.DeleteAsync($"/api/campaigns/{id}", ct)
+            : client.PostAsync($"/api/campaigns/{id}/start", null, ct);
+        await WaitForBlockedRequest(winnerPid, competingRequest, ct);
+
+        await transaction.CommitAsync(ct);
+        using var response = await competingRequest;
+        Assert.Equal(startFirst ? HttpStatusCode.Conflict : HttpStatusCode.NotFound, response.StatusCode);
+        if (startFirst)
+        {
+            var stored = Assert.IsType<Campaign>(await campaigns.GetCampaignAsync(id, ct));
+            Assert.Equal(CampaignStatus.InProgress, stored.Status);
+            var delivery = await db.Deliveries.AsNoTracking().SingleAsync(ct);
+            Assert.Equal(deliveryId, delivery.Id);
+            Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus);
+            using var repeatedStart = await client.PostAsync($"/api/campaigns/{id}/start", null, ct);
+            Assert.Equal(HttpStatusCode.OK, repeatedStart.StatusCode);
+            var body = await repeatedStart.Content.ReadFromJsonAsync<JsonElement>(ct);
+            Assert.Equal(stored.StartedAt, body.GetProperty("startedAt").GetDateTime());
+        }
+        else
+        {
+            await AssertEmptyCampaigns(db);
+            using var repeatedDelete = await client.DeleteAsync($"/api/campaigns/{id}", ct);
+            Assert.Equal(HttpStatusCode.NotFound, repeatedDelete.StatusCode);
+        }
+    }
+
+    [PostgresFact]
+    public async Task ConcurrentStartsOfEmptyDraftOnlyCompleteOnce()
+    {
+        using var deadline = new CancellationTokenSource(Timeout);
+        var ct = deadline.Token;
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        await using var scope = _provider!.CreateAsyncScope();
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var id = (await campaigns.CreateCampaignAsync("Empty", "Text", null, ["email"], ct)).Id;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var winnerPid = ((NpgsqlConnection)db.Database.GetDbConnection()).ProcessID;
+
+        var first = await campaigns.StartCampaignAsync(id, ct);
+        Assert.Equal(CampaignStatus.Completed, first.Status);
+        Assert.NotNull(first.StartedAt);
+        Assert.NotNull(first.CompletedAt);
+        var competing = client.PostAsync($"/api/campaigns/{id}/start", null, ct);
+        await WaitForBlockedRequest(winnerPid, competing, ct);
+        await transaction.CommitAsync(ct);
+
+        using var response = await competing;
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var stored = Assert.IsType<Campaign>(await campaigns.GetCampaignAsync(id, ct));
+        Assert.Equal(CampaignStatus.Completed, stored.Status);
+        Assert.Equal(first.StartedAt!.Value.Ticks / 10, stored.StartedAt!.Value.Ticks / 10);
+        Assert.Equal(first.CompletedAt!.Value.Ticks / 10, stored.CompletedAt!.Value.Ticks / 10);
+        Assert.False(await db.Deliveries.AnyAsync(ct));
+    }
+
+    private async Task WaitForBlockedRequest(int winnerPid, Task competingRequest, CancellationToken ct)
+    {
+        await using var observer = new NpgsqlConnection(_connectionString);
+        await observer.OpenAsync(ct);
+        await using var waiting = new NpgsqlCommand("""
+            SELECT EXISTS (SELECT FROM pg_stat_activity WHERE @winner = ANY(pg_blocking_pids(pid)))
+            """, observer);
+        waiting.Parameters.AddWithValue("winner", winnerPid);
+        while (!(bool)(await waiting.ExecuteScalarAsync(ct))!)
+        {
+            Assert.False(competingRequest.IsCompleted);
+            await Task.Delay(10, ct);
+        }
+    }
+
+    [PostgresFact]
+    public async Task DeleteCompletedCampaignCascadesSnapshotAndDeliveriesButRetainsJournal()
+    {
+        var id = await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var processing = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var delivery = Assert.Single(await processing.CaptureBatchAsync(1, "worker", TimeSpan.FromMinutes(1), default));
+        await processing.ProcessAsync(delivery, default);
+        var journal = await Journal(delivery.Id);
+        using var entries = JsonDocument.Parse(journal);
+        Assert.Equal(2, entries.RootElement.GetArrayLength());
+
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        var details = await ReadDetails(client, id, default);
+        Assert.Equal("Completed", details.GetProperty("campaign").GetProperty("status").GetString());
+        AssertFormation(details, 1, ["email"], 1, 0);
+        using var deleted = await client.DeleteAsync($"/api/campaigns/{id}");
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        await AssertEmptyCampaigns(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+        Assert.Equal(journal, await Journal(delivery.Id));
     }
 
     private static async Task WaitForDeliveryInsert(NpgsqlConnection blocker, NpgsqlTransaction transaction,

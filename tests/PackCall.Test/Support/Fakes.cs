@@ -22,6 +22,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     public Action? OnGet { get; set; }
     public Action? AfterCreate { get; set; }
     public Action? OnTryUpdateStatus { get; set; }
+    public Action<Campaign, Guid[]?, IReadOnlyList<string>>? OnCreateSnapshot { get; set; }
 
     public Task<Campaign?> Get(Guid id, CancellationToken ct)
     {
@@ -66,8 +67,13 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         return Task.FromResult(campaign);
     }
 
-    public Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
-        IReadOnlyList<string> channels, CancellationToken ct) => throw new NotSupportedException();
+    public async Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
+        IReadOnlyList<string> channels, CancellationToken ct)
+    {
+        (OnCreateSnapshot ?? throw new NotSupportedException())(campaign, contactIds, channels);
+        await Create(campaign, ct);
+        return true;
+    }
 
     public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
         TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
@@ -91,19 +97,39 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         return true;
     }
 
-    public Task<bool> Delete(Guid id, CancellationToken ct)
+    public async Task<int> CompleteFinishedCampaignsAsync(CancellationToken ct)
     {
-        if (!_store.Remove(id))
-            return Task.FromResult(false);
+        ct.ThrowIfCancellationRequested();
+        var completed = 0;
+        foreach (var campaign in _store.Values.Where(campaign => campaign.Status == CampaignStatus.InProgress).ToArray())
+        {
+            IEnumerable<Delivery> deliveries = _deliveries is null ? campaign.Deliveries : _deliveries.Items;
+            if (deliveries.Any(delivery => delivery.CampaignId == campaign.Id &&
+                    delivery.DeliveryStatus is DeliveryStatus.Waiting or DeliveryStatus.InProgress))
+                continue;
+            campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
+            await Update(campaign, ct);
+            completed++;
+        }
+        return completed;
+    }
+
+    public Task<CampaignDeleteResult> DeleteIfInactiveAsync(Guid id, CancellationToken ct)
+    {
+        if (!_statuses.TryGetValue(id, out var status))
+            return Task.FromResult(CampaignDeleteResult.NotFound);
+        if (status is CampaignStatus.InProgress or CampaignStatus.Paused)
+            return Task.FromResult(CampaignDeleteResult.Active);
+        _store.Remove(id);
         _statuses.Remove(id);
         _deliveries?.RemoveByCampaign(id);
-        return Task.FromResult(true);
+        return Task.FromResult(CampaignDeleteResult.Deleted);
     }
 
     public async Task DeleteIfFormingAsync(Guid id, CancellationToken ct)
     {
         if (_statuses.TryGetValue(id, out var status) && status == CampaignStatus.Forming)
-            await Delete(id, ct);
+            await DeleteIfInactiveAsync(id, ct);
     }
 }
 
@@ -181,9 +207,10 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     public IReadOnlyList<Delivery> Items => _store;
 
     public Func<IReadOnlyList<Delivery>, Task>? BeforeAddBatchAsync { get; set; }
+    public Func<Guid, int>? OnFormSnapshotDeliveries { get; set; }
 
     public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
-        throw new NotSupportedException();
+        Task.FromResult((OnFormSnapshotDeliveries ?? throw new NotSupportedException())(campaignId));
 
     public async Task AddLegacyEmailBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct)
     {
@@ -265,6 +292,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
 
     public Task<bool> HasPendingDeliveriesAsync(Guid campaignId, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         PendingChecks++;
         return Task.FromResult(_store.Any(d => d.CampaignId == campaignId &&
             d.DeliveryStatus is DeliveryStatus.Waiting or DeliveryStatus.InProgress));
@@ -277,12 +305,10 @@ internal sealed class FakeMessageSender : IMessageSender
     public Func<SendRequest, CancellationToken, Task<SendResult>>? AsyncHandler { get; set; }
 
     public List<SendRequest> Requests { get; } = new();
-    public List<bool> SimulateErrors { get; } = new();
 
-    public Task<SendResult> SendAsync(SendRequest request, bool simulateErrors, CancellationToken ct)
+    public Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
     {
         Requests.Add(request);
-        SimulateErrors.Add(simulateErrors);
         return AsyncHandler?.Invoke(request, ct) ??
             Task.FromResult(Handler?.Invoke(request) ?? SendResult.Success());
     }
