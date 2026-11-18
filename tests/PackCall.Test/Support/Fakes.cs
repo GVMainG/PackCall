@@ -20,6 +20,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     public int CreateCount { get; private set; }
     public int UpdateCount { get; private set; }
     public Action? OnGet { get; set; }
+    public Action? AfterCreate { get; set; }
     public Action? OnTryUpdateStatus { get; set; }
 
     public Task<Campaign?> Get(Guid id, CancellationToken ct)
@@ -30,6 +31,19 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
 
     public Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<string>>([]);
+
+    public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
+    {
+        var campaign = await Get(id, ct);
+        if (campaign is null)
+            return null;
+
+        var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0)
+            : await _deliveries.GetStatusCountsAsync(id, ct);
+        var rows = _deliveries?.Items.Where(delivery => delivery.CampaignId == id).ToArray() ?? [];
+        return new CampaignDetails(campaign, counts, rows.Select(delivery => delivery.ContactId).Distinct().LongCount(),
+            rows.Select(delivery => delivery.Channel).Distinct().Order(StringComparer.Ordinal).ToArray());
+    }
 
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct)
     {
@@ -48,8 +62,15 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         foreach (var delivery in campaign.Deliveries)
             _deliveries?.Add(delivery);
         CreateCount++;
+        AfterCreate?.Invoke();
         return Task.FromResult(campaign);
     }
+
+    public Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
+        IReadOnlyList<string> channels, CancellationToken ct) => throw new NotSupportedException();
+
+    public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
+        TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
 
     public Task<Campaign> Update(Campaign campaign, CancellationToken ct)
     {
@@ -77,6 +98,12 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         _statuses.Remove(id);
         _deliveries?.RemoveByCampaign(id);
         return Task.FromResult(true);
+    }
+
+    public async Task DeleteIfFormingAsync(Guid id, CancellationToken ct)
+    {
+        if (_statuses.TryGetValue(id, out var status) && status == CampaignStatus.Forming)
+            await Delete(id, ct);
     }
 }
 
@@ -155,7 +182,10 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
 
     public Func<IReadOnlyList<Delivery>, Task>? BeforeAddBatchAsync { get; set; }
 
-    public async Task AddBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct)
+    public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
+        throw new NotSupportedException();
+
+    public async Task AddLegacyEmailBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct)
     {
         if (BeforeAddBatchAsync is not null)
             await BeforeAddBatchAsync(deliveries);

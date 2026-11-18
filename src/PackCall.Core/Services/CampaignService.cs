@@ -26,52 +26,131 @@ public sealed class CampaignService : ICampaignService
         _operators = operators;
     }
 
+    public async Task<Guid> CreateCampaignSnapshotAsync(string name, string messageText,
+        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct)
+    {
+        var (contacts, channelSnapshot) = ValidateSelection(contactIds, channels, ct);
+        var campaign = CreateFormingCampaign(name, messageText);
+        if (!await _campaignRepository.CreateWithSnapshotAsync(campaign, contacts, channelSnapshot, ct))
+            throw MissingContacts();
+        return campaign.Id;
+    }
+
+    public async Task<Guid> CreateCampaignAsync(string name, string messageText,
+        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct)
+    {
+        var (contacts, channelSnapshot) = ValidateSelection(contactIds, channels, ct);
+        var campaign = CreateFormingCampaign(name, messageText);
+        var formed = await CompleteFormationAsync(campaign, async () =>
+        {
+            if (!await _campaignRepository.CreateWithSnapshotAsync(campaign, contacts, channelSnapshot, ct))
+                return false;
+            await FormDeliveriesFromSnapshotAsync(campaign.Id, ct);
+            return true;
+        }, ct);
+        if (!formed)
+            throw MissingContacts();
+        return campaign.Id;
+    }
+
+    private static (Guid[]? Contacts, List<string> Channels) ValidateSelection(
+        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(channels);
+        var selectedContacts = contactIds?.Distinct().ToArray();
+        if (selectedContacts is { Length: 0 })
+            throw new ArgumentException("Укажите хотя бы один контакт.", nameof(contactIds));
+
+        var selectedChannels = channels.Distinct(StringComparer.Ordinal).ToArray();
+        if (selectedChannels.Length == 0)
+            throw new ArgumentException("Укажите хотя бы один канал.", nameof(channels));
+
+        var channelSnapshot = new List<string>(selectedChannels.Length);
+        foreach (var channel in selectedChannels)
+        {
+            if (channel is null || !ContactChannel.SupportedChannels.Contains(channel, StringComparer.Ordinal))
+                throw new ArgumentException($"Неизвестный канал: '{channel}'.", nameof(channels));
+            channelSnapshot.Add(channel);
+        }
+
+        return (selectedContacts, channelSnapshot);
+    }
+
+    private static ArgumentException MissingContacts() =>
+        new("Один или несколько выбранных контактов не найдены.", "contactIds");
+
+    public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
+        _deliveryRepository.FormDeliveriesFromSnapshotAsync(campaignId, ct);
+
     public async Task<Guid> CreateCampaignAsync(string name, string messageText, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var campaign = Campaign.Create(name, messageText);
-        // Кампанию можно запустить только после записи последнего пакета доставок.
-        campaign.StatusFromDraftToForming();
-        await _campaignRepository.Create(campaign, ct);
+        var campaign = CreateFormingCampaign(name, messageText);
+        await CompleteFormationAsync(campaign, async () =>
+        {
+            await _campaignRepository.Create(campaign, ct);
+            await FormLegacyEmailDeliveriesAsync(campaign, ct);
+            return true;
+        }, ct);
+        return campaign.Id;
+    }
 
+    private static Campaign CreateFormingCampaign(string name, string messageText)
+    {
+        var campaign = Campaign.Create(name, messageText);
+        campaign.StatusFromDraftToForming();
+        return campaign;
+    }
+
+    private async Task<bool> CompleteFormationAsync(Campaign campaign, Func<Task<bool>> saveAndForm, CancellationToken ct)
+    {
         try
         {
-            // Пакеты ограничивают объём контактов и доставок в памяти одного запроса.
-            var offset = 0;
-            while (true)
-            {
-                ct.ThrowIfCancellationRequested();
-                var recipients = await _recipientRepository.GetBatchAsync(offset, FormationBatchSize, ct);
-                if (recipients.Count == 0)
-                    break;
-
-                var now = DateTime.UtcNow;
-                var deliveries = recipients.Select(recipient => Delivery.Create(campaign, recipient, now)).ToList();
-                ct.ThrowIfCancellationRequested();
-                await _deliveryRepository.AddBatchAsync(deliveries, ct);
-                offset = checked(offset + recipients.Count);
-                if (recipients.Count < FormationBatchSize)
-                    break;
-            }
-
+            if (!await saveAndForm())
+                return false;
             ct.ThrowIfCancellationRequested();
             campaign.StatusFromFormingToDraft();
-            await _campaignRepository.Update(campaign, ct);
-            return campaign.Id;
+            if (!await _campaignRepository.TryPublishDraftAsync(campaign, ct))
+                throw new InvalidOperationException("Не удалось перевести формируемую кампанию в черновик.");
+            return true;
         }
         catch (Exception creationError)
         {
             try
             {
                 // Отмена запроса не должна прерывать удаление уже сохранённой части кампании.
-                await _campaignRepository.Delete(campaign.Id, CancellationToken.None);
+                await _campaignRepository.DeleteIfFormingAsync(campaign.Id, CancellationToken.None);
             }
             catch (Exception cleanupError)
             {
-                throw new AggregateException("Не удалось удалить частично сформированную кампанию.",
-                    creationError, cleanupError);
+                throw new CampaignFormationException(new AggregateException(
+                    "Не удалось удалить частично сформированную кампанию.", creationError, cleanupError));
             }
-            throw;
+            if (creationError is OperationCanceledException && ct.IsCancellationRequested)
+                throw;
+            throw new CampaignFormationException(creationError);
+        }
+    }
+
+    private async Task FormLegacyEmailDeliveriesAsync(Campaign campaign, CancellationToken ct)
+    {
+        // Пакеты ограничивают объём контактов и доставок в памяти одного запроса.
+        var offset = 0;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var recipients = await _recipientRepository.GetBatchAsync(offset, FormationBatchSize, ct);
+            if (recipients.Count == 0)
+                break;
+
+            var now = DateTime.UtcNow;
+            var deliveries = recipients.Select(recipient => Delivery.Create(campaign, recipient, now)).ToList();
+            ct.ThrowIfCancellationRequested();
+            await _deliveryRepository.AddLegacyEmailBatchAsync(deliveries, ct);
+            offset = checked(offset + recipients.Count);
+            if (recipients.Count < FormationBatchSize)
+                break;
         }
     }
 
@@ -162,6 +241,9 @@ public sealed class CampaignService : ICampaignService
         ct.ThrowIfCancellationRequested();
         return await _campaignRepository.Get(campaignId, ct);
     }
+
+    public Task<CampaignDetails?> GetCampaignDetailsAsync(Guid campaignId, CancellationToken ct) =>
+        _campaignRepository.GetDetailsAsync(campaignId, ct);
 
     public async Task<Delivery?> GetDeliveryAsync(Guid deliveryId, CancellationToken ct)
     {

@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using PackCall.Core;
 using PackCall.Core.Entities;
@@ -5,12 +6,26 @@ using PackCall.Core.Repositorys;
 
 namespace PackCall.Infrastructure.Repositories;
 
-public sealed class CampaignRepository(AppDbContext dbContext) : ICampaingRepository
+public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory<AppDbContext> factory) : ICampaingRepository
 {
     public Task<Campaign?> Get(Guid id, CancellationToken ct) =>
         dbContext.Campaigns
             .AsNoTracking()
             .SingleOrDefaultAsync(campaign => campaign.Id == id, ct);
+
+    public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var campaign = await Get(id, ct);
+        if (campaign is null)
+            return null;
+
+        var contacts = await dbContext.CampaignContacts.LongCountAsync(contact => contact.CampaignId == id, ct);
+        var channels = await GetChannelsAsync(id, ct);
+        var deliveries = await DeliveryRepository.ReadStatusCountsAsync(dbContext, id, ct);
+        await transaction.CommitAsync(ct);
+        return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray());
+    }
 
     public async Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
         await dbContext.CampaignChannels.Where(channel => channel.CampaignId == id)
@@ -33,9 +48,41 @@ public sealed class CampaignRepository(AppDbContext dbContext) : ICampaingReposi
     {
         ArgumentNullException.ThrowIfNull(campaign);
 
-        await dbContext.Campaigns.AddAsync(campaign, ct);
-        await dbContext.SaveChangesAsync(ct);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await db.Campaigns.AddAsync(campaign, ct);
+        await db.SaveChangesAsync(ct);
         return campaign;
+    }
+
+    public async Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
+        IReadOnlyList<string> channels, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        db.Campaigns.Add(campaign);
+        db.CampaignChannels.AddRange(channels.Select(channel => new CampaignChannel(campaign.Id, channel)));
+        await db.SaveChangesAsync(ct);
+
+        if (contactIds is null)
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO campaign_contacts (campaign_id, contact_id)
+                SELECT {campaign.Id}, id FROM contacts
+                """, ct);
+        }
+        else
+        {
+            var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO campaign_contacts (campaign_id, contact_id)
+                SELECT {campaign.Id}, id FROM contacts WHERE id = ANY({contactIds})
+                """, ct);
+            if (inserted != contactIds.Length)
+                return false;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        await transaction.CommitAsync(CancellationToken.None);
+        return true;
     }
 
     public async Task<Campaign> Update(Campaign campaign, CancellationToken ct)
@@ -69,4 +116,21 @@ public sealed class CampaignRepository(AppDbContext dbContext) : ICampaingReposi
 
         return deleted > 0;
     }
+
+    public async Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
+        if (!await TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct))
+            return false;
+
+        // После отправки COMMIT нужно дождаться результата независимо от отмены запроса.
+        ct.ThrowIfCancellationRequested();
+        await transaction.CommitAsync(CancellationToken.None);
+        return true;
+    }
+
+    public async Task DeleteIfFormingAsync(Guid id, CancellationToken ct) =>
+        await dbContext.Campaigns
+            .Where(campaign => campaign.Id == id && campaign.Status == CampaignStatus.Forming)
+            .ExecuteDeleteAsync(ct);
 }
