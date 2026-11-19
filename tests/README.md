@@ -6,6 +6,7 @@
 |---|---|---|---|
 | Unit C# | `tests/PackCall.Test/Unit/<Module>` | `dotnet test tests/PackCall.Test --filter "Category=Unit"` | Все выбранные проверки проходят; PostgreSQL, Docker и внешний HTTP не нужны |
 | Integration C# | `tests/PackCall.Test/Integration/<Module>` | `dotnet test tests/PackCall.Test --filter "Category=Integration"` | Локальный HTTP, файловая система, host; PostgreSQL-проверки требуют `PACKCALL_TEST_POSTGRES` |
+| SM-2 (FR-9) | `Integration/Campaigns` | `dotnet test tests/PackCall.Test --filter "FullyQualifiedName~CampaignAudiencePostgresTests&#124;FullyQualifiedName~StartRejectsMissingOperatorBeforeWorkerCanCapture" --logger trx` | С выделенной PostgreSQL БД проходят три случая. В выводе теста Worker ожидаются 2 попытки по 2 ID, 0 повторов и вызовов вне выборки, 1 Sent и 1 Failed. Смешанная кампания остаётся Draft |
 | C# по модулю | Api, Campaigns, Deliveries, Workers, Operators, Measurements | `dotnet test tests/PackCall.Test --filter "Module=Workers"` | Можно сочетать: `"Category=Unit&Module=Workers"` |
 | C# с изолированной БД | `tests/PackCall.Test` | `python scripts/performance/postgres_tests.py` | Docker Engine и временный PostgreSQL. Полноту прогона проверьте по числу пропусков в TRX; в CI интеграционные тесты прогоняются с запретом скипов (`--forbid-skipped`) |
 | Offline Python | `tests/tools/performance` | `python -m pytest tests/tools/performance -q` | Проверки инструментов анализа, чтения и сбора (`jsonschema`, `pytest` из `scripts/performance/requirements.txt`); в CI прогоняется в job `python_offline` с запретом скипов |
@@ -29,7 +30,7 @@
 
 Инструменты запуска, сбора и анализа, SQL, schema, examples и probe остаются в [scripts/performance](../scripts/performance/README.md). Исторические пути выходных артефактов `story-*` сохранены. Скрипты приёмки сохраняют прежние границы владения ресурсами; перед удалением стенда используйте инструкции соответствующего runner.
 
-Приёмка работает с контактами, email-каналами и снимками новой схемы. HTTP-совместимость проверяется по прежним `/api/recipients`, `recipient_id` и `recipient_email`. Для 300k подготовки без отправок и малого профиля см. [команды performance](../scripts/performance/README.md). Воспроизведение baseline beta.2 использует отдельный чистый checkout тега и отдельную тестовую БД.
+Приёмка работает с контактами, email-каналами и снимками новой схемы. Публичный маршрут `/api/recipients` и поля `recipient_id` и `recipient_email` в запросе HTTP email-оператора сохраняют совместимость. [Контракт](../docs/api/README.md#совместимость-с-beta2). Для 300k подготовки без отправок и малого профиля см. [команды performance](../scripts/performance/README.md). Воспроизведение baseline beta.2 использует отдельный чистый checkout тега и отдельную тестовую БД.
 
 Проекты для запуска отдельных процессов:
 
