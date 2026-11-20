@@ -10,11 +10,16 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
 {
     private readonly Dictionary<Guid, Campaign> _store = new();
     private readonly Dictionary<Guid, CampaignStatus> _statuses = new();
+    private readonly Dictionary<Guid, (Contact[] Contacts, IReadOnlyList<string> Channels)> _snapshots = new();
     private readonly FakeDeliveryRepository? _deliveries;
+    private readonly FakeContactRepository? _contacts;
 
-    public FakeCampaignRepository(FakeDeliveryRepository? deliveries = null)
+    public FakeCampaignRepository(FakeDeliveryRepository? deliveries = null, FakeContactRepository? contacts = null)
     {
         _deliveries = deliveries;
+        _contacts = contacts;
+        if (deliveries is not null && contacts is not null)
+            deliveries.OnFormSnapshotDeliveries = FormEmailDeliveriesAsync;
     }
 
     public int CreateCount { get; private set; }
@@ -31,7 +36,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     }
 
     public Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<string>>([]);
+        Task.FromResult(_snapshots.GetValueOrDefault(id).Channels ?? []);
 
     public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
     {
@@ -41,9 +46,9 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
 
         var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0)
             : await _deliveries.GetStatusCountsAsync(id, ct);
-        var rows = _deliveries?.Items.Where(delivery => delivery.CampaignId == id).ToArray() ?? [];
-        return new CampaignDetails(campaign, counts, rows.Select(delivery => delivery.ContactId).Distinct().LongCount(),
-            rows.Select(delivery => delivery.Channel).Distinct().Order(StringComparer.Ordinal).ToArray());
+        var (contacts, channels) = _snapshots.GetValueOrDefault(id);
+        return new CampaignDetails(campaign, counts, contacts?.LongLength ?? 0,
+            channels?.Order(StringComparer.Ordinal).ToArray() ?? []);
     }
 
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct)
@@ -70,9 +75,33 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     public async Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
         IReadOnlyList<string> channels, CancellationToken ct)
     {
-        (OnCreateSnapshot ?? throw new NotSupportedException())(campaign, contactIds, channels);
+        ct.ThrowIfCancellationRequested();
+        OnCreateSnapshot?.Invoke(campaign, contactIds, channels);
+        var contacts = _contacts ?? throw new NotSupportedException("Для формирования нужен справочник контактов.");
+        var selected = contacts.Items.Where(contact => contactIds is null || contactIds.Contains(contact.Id)).ToArray();
+        if (contactIds is not null && selected.Length != contactIds.Length)
+            return false;
+
+        _snapshots.Add(campaign.Id, (selected, channels.ToArray()));
         await Create(campaign, ct);
         return true;
+    }
+
+    private Task<int> FormEmailDeliveriesAsync(Guid campaignId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var (contacts, channels) = _snapshots[campaignId];
+        if (_statuses[campaignId] != CampaignStatus.Forming)
+            throw new InvalidOperationException("Формирование доступно только для кампании в Forming.");
+        if (channels.Any(channel => channel != ContactChannel.Email))
+            throw new NotSupportedException("Подмена формирует только email-доставки.");
+
+        var campaign = _store[campaignId];
+        var deliveries = contacts.Where(contact => contact.Channels.Any(channel => channel.Channel == ContactChannel.Email))
+            .Select(contact => Delivery.Create(campaign, contact, DateTime.UtcNow)).ToArray();
+        foreach (var delivery in deliveries)
+            _deliveries!.Add(delivery);
+        return Task.FromResult(deliveries.Length);
     }
 
     public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
@@ -122,6 +151,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
             return Task.FromResult(CampaignDeleteResult.Active);
         _store.Remove(id);
         _statuses.Remove(id);
+        _snapshots.Remove(id);
         _deliveries?.RemoveByCampaign(id);
         return Task.FromResult(CampaignDeleteResult.Deleted);
     }
@@ -183,10 +213,6 @@ internal sealed class FakeContactRepository : IContactRepository
         Task.FromResult(Items.FirstOrDefault(recipient =>
             string.Equals(recipient.Email, email, StringComparison.OrdinalIgnoreCase)));
 
-    public Task<IReadOnlyList<Contact>> GetBatchAsync(int offset, int batchSize, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<Contact>>(Items.DistinctBy(recipient => recipient.Id)
-            .OrderBy(recipient => recipient.Id).Skip(offset).Take(batchSize).ToList());
-
     public Task<Contact?> GetAsync(Guid id, CancellationToken ct) =>
         Task.FromResult(Items.FirstOrDefault(recipient => recipient.Id == id));
 
@@ -206,18 +232,10 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
 
     public IReadOnlyList<Delivery> Items => _store;
 
-    public Func<IReadOnlyList<Delivery>, Task>? BeforeAddBatchAsync { get; set; }
-    public Func<Guid, int>? OnFormSnapshotDeliveries { get; set; }
+    public Func<Guid, CancellationToken, Task<int>>? OnFormSnapshotDeliveries { get; set; }
 
     public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
-        Task.FromResult((OnFormSnapshotDeliveries ?? throw new NotSupportedException())(campaignId));
-
-    public async Task AddLegacyEmailBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct)
-    {
-        if (BeforeAddBatchAsync is not null)
-            await BeforeAddBatchAsync(deliveries);
-        _store.AddRange(deliveries);
-    }
+        (OnFormSnapshotDeliveries ?? throw new NotSupportedException())(campaignId, ct);
 
     public void Add(Delivery delivery) => _store.Add(delivery);
 

@@ -11,7 +11,6 @@ namespace PackCall.Core.Repositorys
         /// Возвращает страницу в порядке Id и общее число кампаний; нумерация с 1.
         /// </summary>
         Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct);
-        Task<Campaign> Create(Campaign campaign, CancellationToken ct);
         /// <summary>Атомарно сохраняет кампанию и снимок. Возвращает false, если выбранный контакт отсутствует.</summary>
         Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
             IReadOnlyList<string> channels, CancellationToken ct);

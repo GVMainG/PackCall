@@ -29,7 +29,7 @@ namespace PackCall.Core.Test;
 public class CampaignPausePostgresTests : PostgresTestBase
 {
     [PostgresFact]
-    public async Task MultipleBatchesPersistAllEmailContactsAndOneCampaignChannel()
+    public async Task CreateCampaign_PersistsAllEmailContactsAndOneCampaignChannel()
     {
         await using var scope = _provider!.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

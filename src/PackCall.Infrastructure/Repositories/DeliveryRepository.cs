@@ -10,29 +10,6 @@ namespace PackCall.Infrastructure.Repositories;
 public sealed class DeliveryRepository(
     AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory, IChannelOperatorAvailability operators) : IDeliveryRepository
 {
-    public async Task AddLegacyEmailBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(deliveries);
-        if (deliveries.Count == 0)
-            return;
-
-        await using var context = await contextFactory.CreateDbContextAsync(ct);
-        // Новые экземпляры с теми же Id и FK исключают загрузку в контекст графа
-        // Campaign/Contact и удержание уже сохранённых доставок в памяти запроса.
-        var rows = deliveries.Select(delivery => Delivery.Create(
-            delivery.CampaignId, delivery.ContactId, delivery.AddressSnapshot ?? throw new InvalidOperationException("New delivery requires an address snapshot."),
-            delivery.CreatedAt, delivery.Id));
-        foreach (var campaign in deliveries.GroupBy(d => d.CampaignId))
-        {
-            if (!await context.CampaignChannels.AnyAsync(c => c.CampaignId == campaign.Key && c.Channel == "email", ct))
-                context.CampaignChannels.Add(new CampaignChannel(campaign.Key, "email"));
-            context.CampaignContacts.AddRange(campaign.Select(d => d.ContactId).Distinct()
-                .Select(id => new CampaignContact(campaign.Key, id)));
-        }
-        await context.Deliveries.AddRangeAsync(rows, ct);
-        await context.SaveChangesAsync(ct);
-    }
-
     public async Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct)
     {
         await using var context = await contextFactory.CreateDbContextAsync(ct);

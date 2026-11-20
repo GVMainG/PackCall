@@ -97,13 +97,6 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
                 channel.Channel == ContactChannel.Email && channel.Address == normalizedEmail), ct);
     }
 
-    public async Task<IReadOnlyList<Contact>> GetBatchAsync(int offset, int batchSize, CancellationToken ct)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
-        return await ReadPageItemsAsync(EmailContacts(), offset, batchSize, ct);
-    }
-
     public Task<Contact?> GetAsync(Guid id, CancellationToken ct) =>
         EmailContacts().Include(contact => contact.Channels).SingleOrDefaultAsync(recipient => recipient.Id == id, ct);
 

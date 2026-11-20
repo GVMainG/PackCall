@@ -4,8 +4,6 @@ namespace PackCall.Core.Repositorys
 {
     public interface IDeliveryRepository
     {
-        /// <summary>Записывает пакет прежнего email-формирования, включая строки аудитории для доставок.</summary>
-        Task AddLegacyEmailBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct);
         /// <summary>Атомарно записывает доставки по снимку кампании в Forming и возвращает число вставок.</summary>
         Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct);
         Task<Delivery?> Get(Guid id, CancellationToken ct);

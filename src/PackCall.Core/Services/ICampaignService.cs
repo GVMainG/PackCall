@@ -12,19 +12,16 @@ namespace PackCall.Core.Services;
 /// </remarks>
 public interface ICampaignService
 {
-    /// <summary>Создаёт черновик и по одной ожидающей доставке на каждого уникального получателя аудитории.</summary>
-    /// <returns>Идентификатор сохранённой кампании.</returns>
+    /// <summary>Создаёт черновик и доставки по снимку выборки. Null в contactIds означает все контакты.</summary>
     /// <remarks>
     /// При формировании доставок кампания имеет статус Forming и недоступна для изменения
-    /// или запуска. Доставки сохраняются порциями; после завершения статус становится Draft.
+    /// или запуска. После формирования доставок статус становится Draft.
     /// При ошибке или отмене создания предпринимается попытка удалить частичную кампанию.
     /// Каждый вызов создаёт новую кампанию; повторный запрос не дедуплицируется.
-    /// Название и сообщение проверяются при запуске, поэтому возможен незаполненный черновик.
     /// </remarks>
+    /// <exception cref="ArgumentException">Выборка контактов или каналов некорректна.</exception>
     /// <exception cref="CampaignFormationException">Не удалось сформировать кампанию.</exception>
-    Task<Guid> CreateCampaignAsync(string name, string messageText, CancellationToken ct);
-
-    /// <summary>Создаёт черновик и доставки по снимку выборки. Null в contactIds означает все контакты.</summary>
+    /// <exception cref="CampaignContactsNotFoundException">Один или несколько выбранных контактов отсутствуют.</exception>
     Task<Campaign> CreateCampaignAsync(string name, string messageText,
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct);
 

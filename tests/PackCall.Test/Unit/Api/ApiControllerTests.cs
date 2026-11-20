@@ -17,7 +17,7 @@ public class ApiControllerTests
 
     public ApiControllerTests()
     {
-        _campaigns = new FakeCampaignRepository(_deliveries);
+        _campaigns = new FakeCampaignRepository(_deliveries, _recipients);
         _service = new CampaignService(_campaigns, _deliveries, _recipients,
             new EmailOperatorAvailability());
     }
@@ -35,9 +35,9 @@ public class ApiControllerTests
         Assert.Equal(recipient.Id, result.RouteValues!["id"]);
         Assert.Equal("user@example.com", recipient.Email);
 
-        var campaignId = await _service.CreateCampaignAsync("Кампания", "Текст", CancellationToken.None);
+        var campaign = await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Email], default);
         var delivery = Assert.Single(_deliveries.Items);
-        Assert.Equal(campaignId, delivery.CampaignId);
+        Assert.Equal(campaign.Id, delivery.CampaignId);
         Assert.Equal(recipient.Id, delivery.ContactId);
         Assert.Equal(recipient.Email, delivery.AddressSnapshot);
     }
@@ -47,6 +47,7 @@ public class ApiControllerTests
     {
         var controller = new CampaignsController(_service);
         var contact = Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow);
+        _recipients.Items.Add(contact);
         _campaigns.OnCreateSnapshot = (campaign, contactIds, channels) =>
         {
             Assert.NotNull(contactIds);
@@ -54,12 +55,6 @@ public class ApiControllerTests
             Assert.Equal(ContactChannel.Email, Assert.Single(channels));
             Assert.Equal(CampaignStatus.Forming, campaign.Status);
         };
-        _deliveries.OnFormSnapshotDeliveries = id =>
-        {
-            _deliveries.Add(Delivery.Create(id, contact.Id, "user@example.com", DateTime.UtcNow));
-            return 1;
-        };
-
         _campaigns.OnGet = () => throw new InvalidOperationException("POST не должен повторно читать кампанию.");
         var created = await controller.CreateCampaign(
             new CreateCampaignRequest

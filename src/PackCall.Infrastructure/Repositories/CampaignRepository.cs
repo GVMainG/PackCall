@@ -44,16 +44,6 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return new PageResult<Campaign>(items, totalCount);
     }
 
-    public async Task<Campaign> Create(Campaign campaign, CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(campaign);
-
-        await using var db = await factory.CreateDbContextAsync(ct);
-        await db.Campaigns.AddAsync(campaign, ct);
-        await db.SaveChangesAsync(ct);
-        return campaign;
-    }
-
     public async Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
         IReadOnlyList<string> channels, CancellationToken ct)
     {
