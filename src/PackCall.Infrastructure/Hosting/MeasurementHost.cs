@@ -9,7 +9,7 @@ namespace PackCall.Infrastructure.Hosting;
 public static class MeasurementHosting
 {
     public static IServiceCollection AddPerformanceMeasurement(this IServiceCollection services, IConfiguration configuration,
-        string role, string? workerId = null)
+        TestOperatorSettings sender, string role, string? workerId = null)
     {
         var section = configuration.GetSection("PerformanceMeasurement");
         var options = new MeasurementOptions
@@ -22,13 +22,11 @@ public static class MeasurementHosting
         options.Validate();
         if (options.Enabled)
         {
-            var sender = TestOperatorSettings.Parse(configuration);
-            var worker = configuration.GetSection("DeliveryWorker");
-            var effective = new EffectiveMeasurementSettings(worker.GetValue("Parallelism", 4), worker.GetValue("BatchSize", 10),
-                worker.GetValue("LockDuration", TimeSpan.FromSeconds(90)).TotalSeconds,
-                worker.GetValue("RecoveryInterval", TimeSpan.FromSeconds(15)).TotalSeconds,
-                worker.GetValue("IdleDelay", TimeSpan.FromMilliseconds(250)).TotalSeconds,
-                worker.GetValue("ErrorDelay", TimeSpan.FromSeconds(5)).TotalSeconds,
+            var worker = new DeliveryWorkerOptions();
+            configuration.GetSection(DeliveryWorkerOptions.SectionName).Bind(worker);
+            var effective = new EffectiveMeasurementSettings(worker.Parallelism, worker.BatchSize,
+                worker.LockDuration.TotalSeconds, worker.RecoveryInterval.TotalSeconds,
+                worker.IdleDelay.TotalSeconds, worker.ErrorDelay.TotalSeconds,
                 sender.Timeout?.TotalSeconds ?? 5, sender.SimulateErrors, sender.Mode.ToString().ToLowerInvariant());
             services.AddSingleton<IHostedService>(_ => new MeasurementHost(options, role, workerId, effective));
         }

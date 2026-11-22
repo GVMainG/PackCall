@@ -31,7 +31,7 @@ public sealed class HttpTestEmailSender : IMessageSender, IDisposable
     public async Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        MockEmailSender.Validate(request);
+        EmailRequestValidation.Validate(request);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(_timeout);
         try
@@ -53,23 +53,7 @@ public sealed class HttpTestEmailSender : IMessageSender, IDisposable
                 || !string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
                 throw new TestOperatorProtocolException();
             await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
-            // Дополнительный байт позволяет отличить ответ ровно по лимиту от превышения лимита.
-            var bytes = new byte[MaximumResponseBytes + 1];
-            var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken: deadline.Token);
-            if (count > MaximumResponseBytes) throw new TestOperatorProtocolException();
-            using var json = JsonDocument.Parse(bytes.AsMemory(0, count));
-            var root = json.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2
-                || !root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.String
-                || !root.TryGetProperty("code", out var code) || code.ValueKind != JsonValueKind.String)
-                throw new TestOperatorProtocolException();
-            // Только явный ответ оператора даёт основание выставить Sent или Failed.
-            var outcome = (result.GetString(), code.GetString()) switch
-            {
-                ("accepted", "AcceptedByProvider") => SendResult.Success(),
-                ("rejected", "SimulatedOperatorRejected") => SendResult.Failure("SimulatedOperatorRejected"),
-                _ => throw new TestOperatorProtocolException()
-            };
+            var outcome = await ReadOutcomeAsync(stream, deadline.Token);
             ct.ThrowIfCancellationRequested();
             return outcome;
         }
@@ -85,6 +69,28 @@ public sealed class HttpTestEmailSender : IMessageSender, IDisposable
         catch (JsonException) { throw new TestOperatorProtocolException(); }
         catch (HttpRequestException) { throw new TestOperatorTransportException(); }
         catch (IOException) { throw new TestOperatorTransportException(); }
+    }
+
+    private static async Task<SendResult> ReadOutcomeAsync(Stream stream, CancellationToken ct)
+    {
+        // Дополнительный байт позволяет отличить ответ ровно по лимиту от превышения лимита.
+        var bytes = new byte[MaximumResponseBytes + 1];
+        var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken: ct);
+        if (count > MaximumResponseBytes) throw new TestOperatorProtocolException();
+        using var json = JsonDocument.Parse(bytes.AsMemory(0, count));
+        var root = json.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2
+            || !root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.String
+            || !root.TryGetProperty("code", out var code) || code.ValueKind != JsonValueKind.String)
+            throw new TestOperatorProtocolException();
+
+        // Только явный ответ оператора даёт основание выставить Sent или Failed.
+        return (result.GetString(), code.GetString()) switch
+        {
+            ("accepted", "AcceptedByProvider") => SendResult.Success(),
+            ("rejected", "SimulatedOperatorRejected") => SendResult.Failure("SimulatedOperatorRejected"),
+            _ => throw new TestOperatorProtocolException()
+        };
     }
 
     public void Dispose() => _client.Dispose();

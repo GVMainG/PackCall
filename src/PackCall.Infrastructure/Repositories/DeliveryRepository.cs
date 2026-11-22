@@ -43,38 +43,9 @@ public sealed class DeliveryRepository(
     public Task<Delivery?> Get(Guid id, CancellationToken ct) =>
         dbContext.Deliveries.SingleOrDefaultAsync(delivery => delivery.Id == id, ct);
 
-    public async Task<PageResult<Delivery>> GetPage(
-        Guid campaignId,
-        int pageNumber,
-        int pageSize,
-        CancellationToken ct)
-    {
-        var skip = Pagination.GetOffset(pageNumber, pageSize);
-        var query = dbContext.Deliveries.AsNoTracking().Where(delivery => delivery.CampaignId == campaignId);
-
-        var totalCount = await query.CountAsync(ct);
-        var items = await query.OrderBy(delivery => delivery.Id).Skip(skip).Take(pageSize).ToListAsync(ct);
-
-        return new PageResult<Delivery>(items, totalCount);
-    }
-
-    public Task<DeliveryStatusCounts> GetStatusCountsAsync(Guid campaignId, CancellationToken ct) =>
-        ReadStatusCountsAsync(dbContext, campaignId, ct);
-
-    internal static async Task<DeliveryStatusCounts> ReadStatusCountsAsync(
-        AppDbContext dbContext, Guid campaignId, CancellationToken ct)
-    {
-        var counts = await dbContext.Deliveries.AsNoTracking()
-            .Where(delivery => delivery.CampaignId == campaignId)
-            .GroupBy(delivery => delivery.DeliveryStatus)
-            .Select(group => new { Status = group.Key, Count = group.Count() })
-            .ToListAsync(ct);
-
-        int Count(DeliveryStatus status) => counts.FirstOrDefault(item => item.Status == status)?.Count ?? 0;
-        return new DeliveryStatusCounts(counts.Sum(item => item.Count),
-            Count(DeliveryStatus.Waiting), Count(DeliveryStatus.InProgress),
-            Count(DeliveryStatus.Sent), Count(DeliveryStatus.Failed));
-    }
+    public Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct) =>
+        Pagination.ReadPageAsync(dbContext.Deliveries.AsNoTracking().Where(delivery => delivery.CampaignId == campaignId),
+            delivery => delivery.Id, pageNumber, pageSize, ct);
 
     public async Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
         int batchSize,

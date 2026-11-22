@@ -13,10 +13,6 @@ namespace PackCall.Infrastructure
 {
     public static class ServiceCollectionExtensions
     {
-        public static IServiceCollection AddInfrastructure(this IServiceCollection services,
-            string connectionString, Hosting.TestOperatorSettings settings) => services
-            .AddStorage(connectionString).AddDeliveryProcessing(settings);
-
         public static IServiceCollection AddStorage(this IServiceCollection services, string connectionString)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);

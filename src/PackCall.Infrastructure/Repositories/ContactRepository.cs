@@ -89,14 +89,6 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         return new PageResult<Contact>(items, totalCount);
     }
 
-    public Task<Contact?> GetByEmailAsync(string email, CancellationToken ct)
-    {
-        var normalizedEmail = email.Trim().ToLowerInvariant();
-        return dbContext.Contacts.AsNoTracking().Include(contact => contact.Channels)
-            .SingleOrDefaultAsync(contact => contact.Channels.Any(channel =>
-                channel.Channel == ContactChannel.Email && channel.Address == normalizedEmail), ct);
-    }
-
     public Task<Contact?> GetAsync(Guid id, CancellationToken ct) =>
         EmailContacts().Include(contact => contact.Channels).SingleOrDefaultAsync(recipient => recipient.Id == id, ct);
 

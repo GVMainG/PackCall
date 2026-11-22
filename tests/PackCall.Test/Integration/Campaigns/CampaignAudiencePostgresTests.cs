@@ -8,6 +8,7 @@ using PackCall.Api.Models;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
+using PackCall.Infrastructure.Hosting;
 using PackCall.Worker.Background;
 using Serilog;
 using Xunit.Abstractions;

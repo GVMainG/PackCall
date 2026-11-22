@@ -74,9 +74,6 @@ public interface ICampaignService
     /// <summary>Возвращает доставку или null, если она не найдена.</summary>
     Task<Delivery?> GetDeliveryAsync(Guid deliveryId, CancellationToken ct);
 
-    /// <summary>Возвращает число доставок кампании по статусам.</summary>
-    Task<DeliveryStatusCounts> GetDeliveryStatusCountsAsync(Guid campaignId, CancellationToken ct);
-
     /// <summary>Возвращает получателя или null, если он не найден.</summary>
     Task<Contact?> GetRecipientAsync(Guid recipientId, CancellationToken ct);
 

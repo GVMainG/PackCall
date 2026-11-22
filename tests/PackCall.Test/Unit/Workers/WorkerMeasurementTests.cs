@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
 using PackCall.Core.Services;
+using PackCall.Infrastructure.Hosting;
 using PackCall.Worker.Background;
 using Serilog;
 

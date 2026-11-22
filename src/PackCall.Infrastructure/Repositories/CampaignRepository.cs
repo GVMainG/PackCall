@@ -22,27 +22,31 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
 
         var contacts = await dbContext.CampaignContacts.LongCountAsync(contact => contact.CampaignId == id, ct);
         var channels = await GetChannelsAsync(id, ct);
-        var deliveries = await DeliveryRepository.ReadStatusCountsAsync(dbContext, id, ct);
+        var deliveries = await CountDeliveriesAsync(id, ct);
         await transaction.CommitAsync(ct);
         return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    private async Task<DeliveryStatusCounts> CountDeliveriesAsync(Guid campaignId, CancellationToken ct)
+    {
+        var counts = await dbContext.Deliveries.AsNoTracking()
+            .Where(delivery => delivery.CampaignId == campaignId)
+            .GroupBy(delivery => delivery.DeliveryStatus)
+            .Select(group => new { Status = group.Key, Count = group.Count() })
+            .ToListAsync(ct);
+
+        int Count(DeliveryStatus status) => counts.FirstOrDefault(item => item.Status == status)?.Count ?? 0;
+        return new DeliveryStatusCounts(counts.Sum(item => item.Count),
+            Count(DeliveryStatus.Waiting), Count(DeliveryStatus.InProgress),
+            Count(DeliveryStatus.Sent), Count(DeliveryStatus.Failed));
     }
 
     public async Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
         await dbContext.CampaignChannels.Where(channel => channel.CampaignId == id)
             .Select(channel => channel.Channel).ToListAsync(ct);
 
-    public async Task<PageResult<Campaign>> GetPage(
-        int pageNumber,
-        int pageSize,
-        CancellationToken ct)
-    {
-        var skip = Pagination.GetOffset(pageNumber, pageSize);
-        var query = dbContext.Campaigns.AsNoTracking();
-        var totalCount = await query.CountAsync(ct);
-        var items = await query.OrderBy(campaign => campaign.Id).Skip(skip).Take(pageSize).ToListAsync(ct);
-
-        return new PageResult<Campaign>(items, totalCount);
-    }
+    public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct) =>
+        Pagination.ReadPageAsync(dbContext.Campaigns.AsNoTracking(), campaign => campaign.Id, pageNumber, pageSize, ct);
 
     public async Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
         IReadOnlyList<string> channels, CancellationToken ct)

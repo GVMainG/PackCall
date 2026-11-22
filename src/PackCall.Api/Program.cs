@@ -56,7 +56,7 @@ try
     builder.Services.AddCampaignManagement();
     builder.Services.AddChannelOperators(operatorSettings);
     builder.Services.AddSchemaGate();
-    builder.Services.AddPerformanceMeasurement(builder.Configuration, "api");
+    builder.Services.AddPerformanceMeasurement(builder.Configuration, operatorSettings, "api");
 
     var app = builder.Build();
 

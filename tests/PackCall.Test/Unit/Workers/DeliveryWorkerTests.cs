@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using PackCall.Infrastructure.Hosting;
 using PackCall.Worker.Background;
 using PackCall.Core;
 using PackCall.Core.Entities;

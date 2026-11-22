@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core;
 using PackCall.Core.Entities;
 using PackCall.Core.Services;
+using PackCall.Infrastructure.Hosting;
 using ILogger = Serilog.ILogger;
 
 namespace PackCall.Worker.Background;

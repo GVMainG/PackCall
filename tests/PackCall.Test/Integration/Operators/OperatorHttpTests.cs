@@ -154,6 +154,32 @@ public class OperatorHttpTests
     }
 
     [Fact]
+    public async Task TimeoutAndCancellationAfterPartialResponseBody()
+    {
+        using var partialBodyWritten = new SemaphoreSlim(0);
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync("{", context.RequestAborted);
+            partialBodyWritten.Release();
+            await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted);
+        });
+
+        using var shortDeadline = server.Sender(1);
+        await Assert.ThrowsAsync<TestOperatorTimeoutException>(() =>
+            shortDeadline.SendAsync(TestOperatorTests.Request, default));
+        Assert.True(partialBodyWritten.Wait(0));
+
+        using var sender = server.Sender(10);
+        using var cancellation = new CancellationTokenSource();
+        var sending = sender.SendAsync(TestOperatorTests.Request, cancellation.Token);
+        Assert.True(await partialBodyWritten.WaitAsync(TimeSpan.FromSeconds(5)));
+        await cancellation.CancelAsync();
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
+        Assert.Equal(cancellation.Token, exception.CancellationToken);
+    }
+
+    [Fact]
     public async Task DisconnectAndConnectionRefusedAreTransportErrors()
     {
         Uri url;

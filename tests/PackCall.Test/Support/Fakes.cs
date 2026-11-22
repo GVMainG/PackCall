@@ -45,7 +45,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
             return null;
 
         var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0)
-            : await _deliveries.GetStatusCountsAsync(id, ct);
+            : _deliveries.CountStatuses(id);
         var (contacts, channels) = _snapshots.GetValueOrDefault(id);
         return new CampaignDetails(campaign, counts, contacts?.LongLength ?? 0,
             channels?.Order(StringComparer.Ordinal).ToArray() ?? []);
@@ -209,10 +209,6 @@ internal sealed class FakeContactRepository : IContactRepository
             throw new ContactAddressConflictException();
     }
 
-    public Task<Contact?> GetByEmailAsync(string email, CancellationToken ct) =>
-        Task.FromResult(Items.FirstOrDefault(recipient =>
-            string.Equals(recipient.Email, email, StringComparison.OrdinalIgnoreCase)));
-
     public Task<Contact?> GetAsync(Guid id, CancellationToken ct) =>
         Task.FromResult(Items.FirstOrDefault(recipient => recipient.Id == id));
 
@@ -252,14 +248,14 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         return Task.FromResult(new PageResult<Delivery>(items, deliveries.Count));
     }
 
-    public Task<DeliveryStatusCounts> GetStatusCountsAsync(Guid campaignId, CancellationToken ct)
+    public DeliveryStatusCounts CountStatuses(Guid campaignId)
     {
         var deliveries = _store.Where(delivery => delivery.CampaignId == campaignId).ToList();
-        return Task.FromResult(new DeliveryStatusCounts(deliveries.Count,
+        return new DeliveryStatusCounts(deliveries.Count,
             deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Waiting),
             deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.InProgress),
             deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Sent),
-            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Failed)));
+            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Failed));
     }
 
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(

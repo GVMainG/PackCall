@@ -202,12 +202,6 @@ public sealed class CampaignService(
         return await deliveryRepository.Get(deliveryId, ct);
     }
 
-    public Task<DeliveryStatusCounts> GetDeliveryStatusCountsAsync(Guid campaignId, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        return deliveryRepository.GetStatusCountsAsync(campaignId, ct);
-    }
-
     public Task<Contact?> GetRecipientAsync(Guid recipientId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

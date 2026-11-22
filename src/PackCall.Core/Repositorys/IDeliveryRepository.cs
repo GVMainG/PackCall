@@ -9,8 +9,6 @@ namespace PackCall.Core.Repositorys
         Task<Delivery?> Get(Guid id, CancellationToken ct);
         /// <summary>Возвращает страницу в порядке Id и общее число доставок кампании; нумерация с 1.</summary>
         Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct);
-        /// <summary>Подсчитывает доставки кампании по статусам в хранилище.</summary>
-        Task<DeliveryStatusCounts> GetStatusCountsAsync(Guid campaignId, CancellationToken ct);
 
         /// <summary>
         /// Атомарно выбирает не более <paramref name="batchSize"/> доставок со статусом "Ожидает"

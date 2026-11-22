@@ -1,4 +1,4 @@
-namespace PackCall.Worker.Background;
+namespace PackCall.Infrastructure.Hosting;
 
 /// <summary>Настройки фоновой обработки доставок.</summary>
 public sealed class DeliveryWorkerOptions

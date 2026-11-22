@@ -14,8 +14,6 @@ public interface IContactRepository
     /// <summary>Атомарно заменяет адреса. Возвращает null, если контакт не найден.</summary>
     Task<Contact?> ReplaceAddressesAsync(Guid id, IEnumerable<(string Channel, string? Address)> addresses,
         CancellationToken ct);
-    /// <summary>Возвращает получателя по email без учёта регистра.</summary>
-    Task<Contact?> GetByEmailAsync(string email, CancellationToken ct);
     Task<Contact?> GetAsync(Guid id, CancellationToken ct);
     Task<PageResult<Contact>> GetPageAsync(int pageNumber, int pageSize, CancellationToken ct);
 }

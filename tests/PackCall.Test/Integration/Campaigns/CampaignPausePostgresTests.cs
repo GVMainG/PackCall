@@ -108,11 +108,11 @@ public class CampaignPausePostgresTests : PostgresTestBase
             Assert.Null(stored.LockExpiresAt);
         }
         Assert.Single(_sender.Requests);
-        Assert.Equal(CampaignStatus.Paused, (await campaigns.GetCampaignAsync(id, CancellationToken.None))!.Status);
-        var counts = await campaigns.GetDeliveryStatusCountsAsync(id, CancellationToken.None);
-        Assert.Equal(1, counts.Sent);
-        Assert.Equal(3, counts.Waiting);
-        Assert.Equal(0, counts.InProgress);
+        var details = await campaigns.GetCampaignDetailsAsync(id, CancellationToken.None);
+        Assert.NotNull(details);
+        Assert.Equal(CampaignStatus.Paused, details.Campaign.Status);
+        Assert.Equal(new DeliveryStatusCounts(Total: 4, Waiting: 3, InProgress: 0, Sent: 1, Failed: 0),
+            details.Deliveries);
         Assert.Empty(await processing.CaptureBatchAsync(10, "worker-2", TimeSpan.FromSeconds(90), CancellationToken.None));
 
         await using (var resumeScope = _provider!.CreateAsyncScope())
