@@ -35,7 +35,7 @@ public class OperatorHttpTests
     public async Task SharedEmailFixturesMatchProductValidation()
     {
         using var fixture = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"email-fixtures.json")));
-        var sender = new MockEmailSender(new OperatorRandom(), simulateErrors: false);
+        var sender = new MockEmailSender(simulateErrors: false);
         foreach (var item in fixture.RootElement.EnumerateArray())
         {
             var value = item.GetProperty("value").GetString()!;

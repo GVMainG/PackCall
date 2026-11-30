@@ -46,9 +46,8 @@ namespace PackCall.Infrastructure
         {
             services.AddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
             if (settings.Mode == Hosting.TestSenderMode.Inprocess)
-                services.AddSingleton<IOperatorRandom, OperatorRandom>()
-                    .AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (provider, _) =>
-                        new MockEmailSender(provider.GetRequiredService<IOperatorRandom>(), settings.SimulateErrors));
+                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (provider, key) =>
+                    new MockEmailSender(settings.SimulateErrors, provider.GetKeyedService<Func<double>>(key)));
             else
                 services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (_, _) => new HttpTestEmailSender(settings));
             return services;

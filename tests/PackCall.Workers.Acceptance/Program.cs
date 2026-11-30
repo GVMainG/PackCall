@@ -25,7 +25,7 @@ builder.Services.AddSingleton(new WorkerIdentity(id));
 var settings = TestOperatorSettings.Parse(builder.Configuration);
 builder.Services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
 IMessageSender CreateSender() => settings.Mode == TestSenderMode.Http
-    ? new HttpTestEmailSender(settings) : new MockEmailSender(new OperatorRandom(), settings.SimulateErrors);
+    ? new HttpTestEmailSender(settings) : new MockEmailSender(settings.SimulateErrors);
 var sm6Case = Environment.GetEnvironmentVariable("SM6_CASE");
 if (sm6Case is null)
     builder.Services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (sp, _) => new BarrierSender(sp.GetRequiredService<IServiceScopeFactory>(),

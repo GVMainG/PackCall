@@ -69,8 +69,8 @@ public class TestOperatorTests : OperatorTestBase
     public async Task MockIndependentDrawPerCallAndExplicitFalse()
     {
         var random = new SequenceRandom(0, .009999, .01, .999999, 0, .5);
-        var sender = new MockEmailSender(random, simulateErrors: true);
-        var disabled = new MockEmailSender(random, simulateErrors: false);
+        var sender = new MockEmailSender(simulateErrors: true, nextDouble: random.NextDouble);
+        var disabled = new MockEmailSender(simulateErrors: false, nextDouble: random.NextDouble);
         var request = Request;
         foreach (var expected in new[] { false, false, true, true, false, true })
             Assert.Equal(expected, (await sender.SendAsync(request, default)).IsSuccess);
@@ -83,14 +83,14 @@ public class TestOperatorTests : OperatorTestBase
     [InlineData(false)] [InlineData(true)]
     public async Task InvalidRequestIsNeverConfirmedRejection(bool simulate)
     {
-        var sender = new MockEmailSender(new SequenceRandom(), simulate);
+        var sender = new MockEmailSender(simulate, new SequenceRandom().NextDouble);
         await Assert.ThrowsAsync<TestOperatorValidationException>(() => sender.SendAsync(Request with { Address = "payload\r\n@example.test" }, default));
     }
 
     [Fact]
     public async Task MockRejectsTelegramEvenWhenAddressIsValidEmail()
     {
-        var sender = new MockEmailSender(new SequenceRandom(), simulateErrors: false);
+        var sender = new MockEmailSender(simulateErrors: false, nextDouble: new SequenceRandom().NextDouble);
         var request = Request with { Channel = ContactChannel.Telegram };
         await Assert.ThrowsAsync<TestOperatorValidationException>(() => sender.SendAsync(request, default));
     }

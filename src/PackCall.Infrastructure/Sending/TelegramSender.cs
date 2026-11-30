@@ -9,13 +9,7 @@ namespace PackCall.Infrastructure.Sending;
 
 public sealed class TelegramSender(Uri endpoint) : IMessageSender, IDisposable
 {
-    private const int MaximumResponseBytes = 4096;
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
-    // Bypass HttpClientFactory logging and disable outgoing trace propagation.
-    private readonly HttpMessageInvoker _client = new(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false, UseProxy = false, ActivityHeadersPropagator = null
-    });
+    private readonly OperatorHttpTransport _transport = new(endpoint, TimeSpan.FromSeconds(5), useProxy: false);
 
     public async Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
     {
@@ -25,38 +19,23 @@ public sealed class TelegramSender(Uri endpoint) : IMessageSender, IDisposable
             || chatId == 0)
             throw new TestOperatorValidationException();
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(Timeout);
-        try
-        {
-            using var message = new HttpRequestMessage(HttpMethod.Post, endpoint)
-            {
-                Content = new StringContent(JsonSerializer.Serialize(new { chat_id = chatId, text = request.MessageText }),
-                    Encoding.UTF8, "application/json")
-            };
-            using var response = await _client.SendAsync(message, deadline.Token);
-            var status = response.StatusCode;
-            if ((int)status >= 500) throw new TestOperatorServiceException();
-            if (status is not (HttpStatusCode.OK or HttpStatusCode.BadRequest or HttpStatusCode.Forbidden))
-                throw new TestOperatorProtocolException();
+        return await _transport.SendAsync(
+            () => new StringContent(JsonSerializer.Serialize(new { chat_id = chatId, text = request.MessageText }),
+                Encoding.UTF8, "application/json"), ReadResponseAsync, ct);
+    }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
-            var bytes = new byte[MaximumResponseBytes + 1];
-            var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false,
-                cancellationToken: deadline.Token);
-            if (count > MaximumResponseBytes) throw new TestOperatorProtocolException();
-            using var json = JsonDocument.Parse(bytes.AsMemory(0, count), new JsonDocumentOptions
-            {
-                AllowDuplicateProperties = false
-            });
-            ct.ThrowIfCancellationRequested();
-            return Classify(status, json.RootElement);
-        }
-        catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
-        catch (OperationCanceledException) { throw new TestOperatorTimeoutException(); }
-        catch (JsonException) { throw new TestOperatorProtocolException(); }
-        catch (HttpRequestException) { throw new TestOperatorTransportException(); }
-        catch (IOException) { throw new TestOperatorTransportException(); }
+    private static async Task<SendResult> ReadResponseAsync(HttpResponseMessage response,
+        CancellationToken deadline, CancellationToken ct)
+    {
+        var status = response.StatusCode;
+        if ((int)status >= 500) throw new TestOperatorServiceException();
+        if (status is not (HttpStatusCode.OK or HttpStatusCode.BadRequest or HttpStatusCode.Forbidden))
+            throw new TestOperatorProtocolException();
+
+        using var json = await OperatorHttpTransport.ReadJsonAsync(response.Content, deadline,
+            new JsonDocumentOptions { AllowDuplicateProperties = false });
+        ct.ThrowIfCancellationRequested();
+        return Classify(status, json.RootElement);
     }
 
     private static SendResult Classify(HttpStatusCode status, JsonElement root)
@@ -78,5 +57,5 @@ public sealed class TelegramSender(Uri endpoint) : IMessageSender, IDisposable
         throw new TestOperatorProtocolException();
     }
 
-    public void Dispose() => _client.Dispose();
+    public void Dispose() => _transport.Dispose();
 }
