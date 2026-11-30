@@ -1,0 +1,83 @@
+import argparse
+import json
+import subprocess
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+from emulator import LOST_REPLY, RATE_LIMITED, RATE_LIMITED_NO_DELAY, SLOW_REPLY
+
+
+def request(url, payload=None):
+    body = None if payload is None else json.dumps(payload).encode()
+    with urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=5) as response:
+        return json.load(response)
+
+
+def wait_for(check, description):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            if check():
+                return
+        except (URLError, TimeoutError) as error:
+            if isinstance(error, HTTPError) and error.code < 500:
+                raise
+        time.sleep(0.25)
+    raise AssertionError(f"Timed out: {description}")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("project", help="Name of the running local Compose project")
+    project = parser.parse_args().project
+    compose_args = ["docker", "compose", "--env-file", "docker-compose.test-http.env", "-p", project,
+                    "-f", "docker-compose.yml", "-f", "docker-compose.test-http.yml",
+                    "-f", "docker-compose.test-telegram.yml"]
+
+    def compose(*args):
+        return subprocess.check_output([*compose_args, *args], text=True, encoding="utf-8", timeout=15)
+
+    api = "http://" + compose("port", "packcall.api", "8080").strip() + "/api"
+
+    def worker_logs():
+        return compose("logs", "--no-color", "packcall.worker")
+
+    def check_campaign(case, chat_id, exception=None):
+        email = f"telegram-{uuid4().hex}@example.test"
+        contact = request(api + "/contacts", {"channels": [
+            {"channel": "email", "address": email}, {"channel": "telegram", "address": str(chat_id)},
+        ]})
+        campaign = request(api + "/campaigns", {
+            "name": case, "messageText": "Local campaign", "selection": "contactIds",
+            "contactIds": [contact["id"]], "channels": ["email", "telegram"],
+        })
+        path = api + "/campaigns/" + campaign["id"]
+
+        def deliveries():
+            items = request(path + "/deliveries")["items"]
+            assert len(items) == 2 and all(item["recipientId"] == contact["id"] for item in items), items
+            return {item["recipientEmail"]: item["status"] for item in items}
+
+        assert deliveries() == {email: "Waiting", str(chat_id): "Waiting"}
+        before = worker_logs().count(exception) if exception else 0
+        request(path + "/start", {})
+        if exception:
+            wait_for(lambda: worker_logs().count(exception) > before, case)
+        expected = {email: "Sent", str(chat_id): "InProgress" if exception else "Sent"}
+        wait_for(lambda: deliveries() == expected, f"{case} expected {expected}")
+        status = "InProgress" if exception else "Completed"
+        wait_for(lambda: request(path)["campaign"]["status"] == status, f"{case}: {status}")
+        print(f"PASS {case}: {expected[email]} / {expected[str(chat_id)]}", flush=True)
+
+    wait_for(lambda: request(api + "/channels") == ["email", "telegram"], "API readiness")
+    check_campaign("mixed_success", 100000 + uuid4().int % 800000)
+    check_campaign("mixed_429_retry_after", RATE_LIMITED, "TestOperatorProtocolException")
+    check_campaign("mixed_429_no_retry_after", RATE_LIMITED_NO_DELAY, "TestOperatorProtocolException")
+    check_campaign("mixed_lost_reply", LOST_REPLY, "TestOperatorTransportException")
+    check_campaign("mixed_timeout", SLOW_REPLY, "TestOperatorTimeoutException")
+
+
+if __name__ == "__main__":
+    main()

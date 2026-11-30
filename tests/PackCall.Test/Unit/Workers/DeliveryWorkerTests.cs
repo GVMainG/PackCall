@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using PackCall.Infrastructure.Hosting;
+using PackCall.Infrastructure.Sending;
 using PackCall.Worker.Background;
 using PackCall.Core;
 using PackCall.Core.Entities;
@@ -164,9 +165,34 @@ public class DeliveryWorkerTests
         public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
     }
 
-    private sealed class RecordingProcessor : IDeliveryProcessingService
+    [Fact]
+    public async Task Worker_ContinuesCapturedBatchAfterOperatorError()
+    {
+        var processor = new RecordingProcessor(firstSendFails: true);
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock, TestClock>()
+            .AddSingleton<IDeliveryProcessingService>(processor)
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new DeliveryWorkerOptions { Parallelism = 1, BatchSize = 2 }), logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await processor.Processed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(2, processor.RequestedBatchSize);
+            Assert.Equal(DeliveryStatus.InProgress, processor.ProcessedStatus);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class RecordingProcessor(bool firstSendFails = false) : IDeliveryProcessingService
     {
         private int _captured;
+        private Guid _failedDeliveryId;
 
         public TaskCompletionSource<string> Processed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -185,11 +211,20 @@ public class DeliveryWorkerTests
             var now = DateTime.UtcNow;
             var delivery = Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", now);
             delivery.SetCapturedForTest(workerId, now + lockDuration, now);
-            return Task.FromResult<IReadOnlyList<Delivery>>([delivery]);
+            if (!firstSendFails)
+                return Task.FromResult<IReadOnlyList<Delivery>>([delivery]);
+
+            var first = Delivery.Create(delivery.CampaignId, Guid.NewGuid(), "first@example.com", now);
+            first.SetCapturedForTest(workerId, now + lockDuration, now);
+            _failedDeliveryId = first.Id;
+            return Task.FromResult<IReadOnlyList<Delivery>>([first, delivery]);
         }
 
         public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
         {
+            if (delivery.Id == _failedDeliveryId)
+                throw new TestOperatorProtocolException();
+
             ProcessedStatus = delivery.DeliveryStatus;
             await Recovered.Task.WaitAsync(ct);
             Processed.TrySetResult(delivery.WorkerId!);

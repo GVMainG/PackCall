@@ -53,5 +53,12 @@ namespace PackCall.Infrastructure
                 services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (_, _) => new HttpTestEmailSender(settings));
             return services;
         }
+
+        public static IServiceCollection AddTelegramOperator(this IServiceCollection services, Hosting.TelegramOperatorSettings settings)
+        {
+            if (settings.Endpoint is { } endpoint)
+                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (_, _) => new TelegramSender(endpoint));
+            return services;
+        }
     }
 }
