@@ -27,6 +27,11 @@ README.md
 # Development-only AI tooling
 .agents/
 AGENTS.md
+_bmad-output/
+
+# Local test and performance output
+artifacts/
+pytest-of-*/
 !**/.gitignore
 !.git/HEAD
 !.git/config
