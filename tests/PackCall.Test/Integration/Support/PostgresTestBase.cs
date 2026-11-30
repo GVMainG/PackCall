@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 using PackCall.Api.Controllers;
 using PackCall.Core.Entities;
@@ -17,6 +18,7 @@ using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
+using PackCall.Infrastructure.Hosting;
 using Serilog;
 using System.Text.Json;
 
@@ -63,9 +65,43 @@ public abstract class PostgresTestBase : IAsyncLifetime
     private protected void AddServices(IServiceCollection services)
     {
         services.AddInfrastructure(_connectionString, new PackCall.Infrastructure.Hosting.TestOperatorSettings(PackCall.Infrastructure.Hosting.TestSenderMode.Inprocess, false));
-        services.AddSingleton<IMessageSender>(_sender);
+        services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
+        services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, _sender);
         services.AddScoped<ICampaignService, CampaignService>();
-        services.AddScoped<IDeliveryProcessingService, DeliveryProcessingService>();
+    }
+
+    private protected async Task<WebApplication> StartApiAsync(TestSenderMode mode = TestSenderMode.Inprocess,
+        bool recordEmailRequests = false)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddStorage(_connectionString).AddCampaignManagement()
+            .AddChannelOperators(new TestOperatorSettings(mode, false,
+                new Uri("http://localhost:12345"), TimeSpan.FromSeconds(5)));
+        if (recordEmailRequests)
+        {
+            builder.Services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
+            builder.Services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, _sender);
+        }
+        builder.Services.AddSingleton<ILogger>(Log.Logger);
+        builder.Services.AddControllers().AddApplicationPart(typeof(ContactsController).Assembly)
+            .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+        builder.Services.AddProblemDetails();
+        var handler = typeof(ContactsController).Assembly.GetType(
+            "PackCall.Api.Middleware.ApiExceptionHandler", throwOnError: true)!;
+        builder.Services.AddSingleton(typeof(IExceptionHandler), handler);
+        var app = builder.Build();
+        app.UseExceptionHandler();
+        app.UseStatusCodePages();
+        app.MapControllers();
+        await app.StartAsync();
+        return app;
+    }
+
+    private protected static HttpClient CreateClient(WebApplication app)
+    {
+        var server = app.Services.GetRequiredService<IServer>();
+        return new HttpClient { BaseAddress = new Uri(server.Features.Get<IServerAddressesFeature>()!.Addresses.Single()) };
     }
 
     private protected async Task<Guid> CreateStartedCampaignAsync(int recipients = 1)
@@ -74,7 +110,8 @@ public abstract class PostgresTestBase : IAsyncLifetime
         var service = scope.ServiceProvider.GetRequiredService<ICampaignService>();
         for (var i = 0; i < recipients; i++)
             await service.CreateRecipientAsync($"user{i}@example.com", CancellationToken.None);
-        var id = await service.CreateCampaignAsync("Рассылка", "Сообщение", CancellationToken.None);
+        var id = (await service.CreateCampaignAsync(
+            "Рассылка", "Сообщение", null, [ContactChannel.Email], CancellationToken.None)).Id;
         await service.StartCampaignAsync(id, CancellationToken.None);
         return id;
     }
@@ -86,7 +123,7 @@ public abstract class PostgresTestBase : IAsyncLifetime
         await using var scope = _provider!.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<AppDbContext>().Deliveries.AsNoTracking().SingleAsync(d => d.Id == id);
     }
-    private protected static string Snapshot(Delivery d) => JsonSerializer.Serialize(new { d.Id, d.CampaignId, d.RecipientId, d.RecipientEmail, d.CreatedAt, d.DeliveryStatus, d.UpdatedAt, d.CompletedAt, d.WorkerId, d.LockExpiresAt });
+    private protected static string Snapshot(Delivery d) => JsonSerializer.Serialize(new { d.Id, d.CampaignId, d.ContactId, d.Channel, d.AddressSnapshot, d.CreatedAt, d.DeliveryStatus, d.UpdatedAt, d.CompletedAt, d.WorkerId, d.LockExpiresAt });
     private protected async Task<string> Journal(Guid id, NpgsqlConnection? observer = null)
     {
         await using var owned = observer is null ? new NpgsqlConnection(_connectionString) : null;
@@ -111,7 +148,7 @@ public abstract class PostgresTestBase : IAsyncLifetime
         Assert.Equal("worker-A", entry.GetProperty("worker_id").GetString());
         Assert.Equal(stored.CompletedAt, entry.GetProperty("occurred_at").GetDateTimeOffset().UtcDateTime);
         Assert.Equal(original.CreatedAt, stored.CreatedAt);
-        Assert.Equal(original.RecipientEmail, stored.RecipientEmail);
+        Assert.Equal(original.AddressSnapshot, stored.AddressSnapshot);
         Assert.Equal(success ? "AcceptedByProvider" : "declined", entry.GetProperty("operator_result").GetString());
     }
 

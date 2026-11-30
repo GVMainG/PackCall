@@ -2,13 +2,15 @@ using Microsoft.EntityFrameworkCore;
 using PackCall.Core;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
-using System.Linq.Expressions;
+using PackCall.Core.Sending;
 
 namespace PackCall.Infrastructure.Repositories;
 
-public sealed class DeliveryRepository(AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory) : IDeliveryRepository
+// Здесь PostgreSQL координирует захват, возврат и фиксацию результата между несколькими воркерами.
+public sealed class DeliveryRepository(
+    AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory, IChannelOperatorAvailability operators) : IDeliveryRepository
 {
-    public async Task AddBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct)
+    public async Task AddLegacyEmailBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(deliveries);
         if (deliveries.Count == 0)
@@ -16,29 +18,53 @@ public sealed class DeliveryRepository(AppDbContext dbContext, IDbContextFactory
 
         await using var context = await contextFactory.CreateDbContextAsync(ct);
         // Новые экземпляры с теми же Id и FK исключают загрузку в контекст графа
-        // Campaign/Recipient и удержание уже сохранённых доставок в памяти запроса.
+        // Campaign/Contact и удержание уже сохранённых доставок в памяти запроса.
         var rows = deliveries.Select(delivery => Delivery.Create(
-            delivery.CampaignId, delivery.RecipientId, delivery.RecipientEmail,
+            delivery.CampaignId, delivery.ContactId, delivery.AddressSnapshot ?? throw new InvalidOperationException("New delivery requires an address snapshot."),
             delivery.CreatedAt, delivery.Id));
+        foreach (var campaign in deliveries.GroupBy(d => d.CampaignId))
+        {
+            if (!await context.CampaignChannels.AnyAsync(c => c.CampaignId == campaign.Key && c.Channel == "email", ct))
+                context.CampaignChannels.Add(new CampaignChannel(campaign.Key, "email"));
+            context.CampaignContacts.AddRange(campaign.Select(d => d.ContactId).Distinct()
+                .Select(id => new CampaignContact(campaign.Key, id)));
+        }
         await context.Deliveries.AddRangeAsync(rows, ct);
         await context.SaveChangesAsync(ct);
     }
 
-    public async Task<IEnumerable<Delivery>> Get(Guid id, CancellationToken ct) =>
-        await dbContext.Deliveries
-            .Include(delivery => delivery.Recipient)
-            .Where(delivery => delivery.Id == id)
-            .ToListAsync(ct);
+    public async Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct)
+    {
+        await using var context = await contextFactory.CreateDbContextAsync(ct);
+        await using var transaction = await context.Database.BeginTransactionAsync(ct);
+        // Кампания должна оставаться в Forming до фиксации доставок.
+        var status = await context.Database.SqlQuery<int?>($"""
+            SELECT status FROM campaigns WHERE id = {campaignId} FOR NO KEY UPDATE
+            """).AsAsyncEnumerable().SingleOrDefaultAsync(ct);
+        if (status is null)
+            throw new KeyNotFoundException($"Кампания {campaignId} не найдена.");
+        if (status != (int)CampaignStatus.Forming)
+            throw new InvalidOperationException("Формирование доставок доступно только для кампании в статусе Forming.");
 
-    public async Task<IEnumerable<Delivery>> Get(
-        Guid campaignId,
-        Expression<Func<Delivery, bool>> predicate,
-        CancellationToken ct) =>
-        await dbContext.Deliveries
-            .Include(delivery => delivery.Recipient)
-            .Where(delivery => delivery.CampaignId == campaignId)
-            .Where(predicate)
-            .ToListAsync(ct);
+        var inserted = await context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO deliveries (id, campaign_id, contact_id, channel, address_snapshot, delivery_status, created_at, updated_at)
+            SELECT gen_random_uuid(), selected_contact.campaign_id, selected_contact.contact_id,
+                   selected_channel.channel, address.address, {(int)DeliveryStatus.Waiting},
+                   statement_timestamp(), statement_timestamp()
+            FROM campaign_contacts AS selected_contact
+            INNER JOIN contact_channels AS address ON address.contact_id = selected_contact.contact_id
+            INNER JOIN campaign_channels AS selected_channel
+                ON selected_channel.campaign_id = selected_contact.campaign_id
+                AND selected_channel.channel = address.channel
+            WHERE selected_contact.campaign_id = {campaignId}
+            """, ct);
+
+        await transaction.CommitAsync(ct);
+        return inserted;
+    }
+
+    public Task<Delivery?> Get(Guid id, CancellationToken ct) =>
+        dbContext.Deliveries.SingleOrDefaultAsync(delivery => delivery.Id == id, ct);
 
     public async Task<PageResult<Delivery>> GetPage(
         Guid campaignId,
@@ -46,19 +72,20 @@ public sealed class DeliveryRepository(AppDbContext dbContext, IDbContextFactory
         int pageSize,
         CancellationToken ct)
     {
-        var skip = GetSkip(pageNumber, pageSize);
-        var query = dbContext.Deliveries
-            .Include(delivery => delivery.Recipient)
-            .Where(delivery => delivery.CampaignId == campaignId)
-            .OrderBy(delivery => delivery.Id);
+        var skip = Pagination.GetOffset(pageNumber, pageSize);
+        var query = dbContext.Deliveries.AsNoTracking().Where(delivery => delivery.CampaignId == campaignId);
 
         var totalCount = await query.CountAsync(ct);
-        var items = await query.Skip(skip).Take(pageSize).ToListAsync(ct);
+        var items = await query.OrderBy(delivery => delivery.Id).Skip(skip).Take(pageSize).ToListAsync(ct);
 
         return new PageResult<Delivery>(items, totalCount);
     }
 
-    public async Task<DeliveryStatusCounts> GetStatusCountsAsync(Guid campaignId, CancellationToken ct)
+    public Task<DeliveryStatusCounts> GetStatusCountsAsync(Guid campaignId, CancellationToken ct) =>
+        ReadStatusCountsAsync(dbContext, campaignId, ct);
+
+    internal static async Task<DeliveryStatusCounts> ReadStatusCountsAsync(
+        AppDbContext dbContext, Guid campaignId, CancellationToken ct)
     {
         var counts = await dbContext.Deliveries.AsNoTracking()
             .Where(delivery => delivery.CampaignId == campaignId)
@@ -83,10 +110,16 @@ public sealed class DeliveryRepository(AppDbContext dbContext, IDbContextFactory
         if (lockDuration <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(lockDuration));
 
+        ct.ThrowIfCancellationRequested();
         var waiting = (int)DeliveryStatus.Waiting;
         var inProgress = (int)DeliveryStatus.InProgress;
         var campaignInProgress = (int)CampaignStatus.InProgress;
+        var channels = ContactChannel.SupportedChannels.Where(operators.HasOperator).ToArray();
+        if (channels.Length == 0)
+            return [];
 
+        // SKIP LOCKED позволяет воркерам брать непересекающиеся пакеты без ожидания чужих блокировок.
+        // Срок закрепления отсчитывается после блокировки всего пакета.
         return await dbContext.Deliveries
             .FromSqlInterpolated($$"""
                 WITH candidates AS MATERIALIZED (
@@ -95,6 +128,9 @@ public sealed class DeliveryRepository(AppDbContext dbContext, IDbContextFactory
                     INNER JOIN campaigns AS campaign ON campaign.id = delivery.campaign_id
                     WHERE delivery.delivery_status = {{waiting}}
                       AND campaign.status = {{campaignInProgress}}
+                      AND delivery.channel = ANY ({{channels}})
+                      AND delivery.address_snapshot IS NOT NULL
+                      AND btrim(delivery.address_snapshot, U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') <> ''
                     ORDER BY delivery.id
                     LIMIT {{batchSize}}
                     FOR UPDATE OF delivery SKIP LOCKED
@@ -125,6 +161,7 @@ public sealed class DeliveryRepository(AppDbContext dbContext, IDbContextFactory
         var waiting = (int)DeliveryStatus.Waiting;
         var inProgress = (int)DeliveryStatus.InProgress;
 
+        // При восстановлении проверяем срок повторно после блокировки строки.
         return await dbContext.Deliveries
             .FromSqlInterpolated($$"""
                 WITH locked AS MATERIALIZED (
@@ -207,19 +244,4 @@ public sealed class DeliveryRepository(AppDbContext dbContext, IDbContextFactory
                 (delivery.DeliveryStatus == DeliveryStatus.Waiting ||
                  delivery.DeliveryStatus == DeliveryStatus.InProgress),
             ct);
-
-    private static int GetSkip(int pageNumber, int pageSize)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-
-        try
-        {
-            return checked((pageNumber - 1) * pageSize);
-        }
-        catch (OverflowException exception)
-        {
-            throw new ArgumentOutOfRangeException(nameof(pageNumber), exception);
-        }
-    }
 }

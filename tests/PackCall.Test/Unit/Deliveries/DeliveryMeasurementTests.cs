@@ -110,13 +110,33 @@ public sealed class DeliveryMeasurementTests
         Assert.Equal(0, Count(collector.Close()!, Event.CampaignCompleted));
     }
 
+    [Fact]
+    public async Task RecoveryCountsEveryCompletedCampaignOnce()
+    {
+        using var collector = Collector();
+        var fixture = await Create(true);
+        var first = Assert.IsType<Campaign>(await fixture.Campaigns.Get(fixture.Delivery.CampaignId, default));
+        fixture.Delivery.StatusFromInProgressToSent(DateTime.UtcNow);
+        var second = Campaign.Create("second", "synthetic");
+        second.StatusFromDraftToInProgress();
+        await fixture.Campaigns.Create(second, default);
+
+        Assert.Equal(0, await fixture.Service.ReleaseExpiredLocksAsync(default));
+        Assert.Equal(2, Count(collector.Close()!, Event.CampaignCompleted));
+        Assert.Equal(CampaignStatus.Completed, first.Status);
+        Assert.Equal(CampaignStatus.Completed, second.Status);
+
+        Assert.Equal(0, await fixture.Service.ReleaseExpiredLocksAsync(default));
+        Assert.Equal(0, Count(collector.Close()!, Event.CampaignCompleted));
+    }
+
     [Theory]
     [InlineData(false)] [InlineData(true)]
     public async Task PauseReturnIsNotTerminal(bool missingOwner)
     {
         using var collector = Collector();
         var fixture = await Create(true);
-        var campaign = (await fixture.Campaigns.Get(fixture.Delivery.CampaignId, default)).Single();
+        var campaign = Assert.IsType<Campaign>(await fixture.Campaigns.Get(fixture.Delivery.CampaignId, default));
         campaign.StatusFromInProgressToPaused(DateTime.UtcNow);
         if (missingOwner) fixture.Delivery.SetCapturedForTest(null!, DateTime.UtcNow.AddMinutes(1));
         await fixture.Service.ProcessAsync(fixture.Delivery, default);
@@ -158,8 +178,8 @@ public sealed class DeliveryMeasurementTests
 
     private static async Task<Fixture> Create(bool accepted, TimeProvider? time = null)
     {
-        var campaigns = new FakeCampaignRepository();
         var deliveries = new FakeDeliveryRepository();
+        var campaigns = new FakeCampaignRepository(deliveries);
         var sender = new FakeMessageSender { Handler = _ => accepted ? SendResult.Success() : SendResult.Failure("SimulatedOperatorRejected") };
         var journal = new Journal();
         var campaign = Campaign.Create("synthetic", "synthetic");
@@ -168,7 +188,7 @@ public sealed class DeliveryMeasurementTests
         var delivery = Delivery.Create(campaign.Id, Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         deliveries.Add(delivery);
         delivery.SetCapturedForTest("worker", DateTime.UtcNow.AddMinutes(2));
-        return new(new(deliveries, campaigns, sender, journal, new(false), time), deliveries, sender, journal, delivery, campaigns);
+        return new(new(deliveries, campaigns, _ => sender, journal, time), deliveries, sender, journal, delivery, campaigns);
     }
 
     private sealed record Fixture(DeliveryProcessingService Service, FakeDeliveryRepository Deliveries, FakeMessageSender Sender, Journal Journal, Delivery Delivery, FakeCampaignRepository Campaigns);

@@ -1,5 +1,9 @@
+using Microsoft.AspNetCore.Mvc;
+using PackCall.Api.Controllers;
+using PackCall.Api.Models;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
+using PackCall.Core.Sending;
 using PackCall.Core.Services;
 
 namespace PackCall.Core.Test;
@@ -10,13 +14,14 @@ public class CampaignServiceTests
 {
     private readonly FakeCampaignRepository _campaignRepository;
     private readonly FakeDeliveryRepository _deliveryRepository = new();
-    private readonly FakeRecipientRepository _recipientRepository = new();
+    private readonly FakeContactRepository _recipientRepository = new();
     private readonly ICampaignService _service;
 
     public CampaignServiceTests()
     {
         _campaignRepository = new FakeCampaignRepository(_deliveryRepository);
-        _service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository);
+        _service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository,
+            new EmailOperatorAvailability());
     }
 
     private Task<Guid> CreateCampaignAsync() =>
@@ -36,7 +41,7 @@ public class CampaignServiceTests
     [Fact]
     public async Task CreateRecipient_RejectsDuplicateIgnoringCase()
     {
-        _recipientRepository.Items.Add(new Recipient { Id = Guid.NewGuid(), Email = "User@Example.com" });
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "User@Example.com")], DateTime.UtcNow));
 
         await Assert.ThrowsAsync<RecipientAlreadyExistsException>(() =>
             _service.CreateRecipientAsync(" user@example.com ", CancellationToken.None));
@@ -46,9 +51,9 @@ public class CampaignServiceTests
     [Fact]
     public async Task CreateCampaign_PersistsDraftAndOneWaitingDeliveryPerRecipient()
     {
-        var recipient = new Recipient { Id = Guid.NewGuid(), Email = "first@example.com" };
+        var recipient = Contact.Create([(ContactChannel.Email, "first@example.com")], DateTime.UtcNow);
         _recipientRepository.Items.Add(recipient);
-        _recipientRepository.Items.Add(new Recipient { Id = Guid.NewGuid(), Email = "second@example.com" });
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "second@example.com")], DateTime.UtcNow));
 
         var id = await CreateCampaignAsync();
         var campaign = await _service.GetCampaignAsync(id, CancellationToken.None);
@@ -61,19 +66,23 @@ public class CampaignServiceTests
             Assert.Equal(id, delivery.CampaignId);
             Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus);
         });
-        Assert.Equal(2, _deliveryRepository.Items.Select(delivery => delivery.RecipientId).Distinct().Count());
+        Assert.Equal(2, _deliveryRepository.Items.Select(delivery => delivery.ContactId).Distinct().Count());
 
-        recipient.Email = "changed@example.com";
-        Assert.Equal("first@example.com", _deliveryRepository.Items.Single(d => d.RecipientId == recipient.Id).RecipientEmail);
+        recipient.ReplaceAddresses([(ContactChannel.Email, "changed@example.com")], DateTime.UtcNow);
+        Assert.Equal("first@example.com", _deliveryRepository.Items.Single(d => d.ContactId == recipient.Id).AddressSnapshot);
     }
 
     [Fact]
     public async Task CreateCampaign_WithInvalidRecipient_PersistsNothing()
     {
-        _recipientRepository.Items.Add(new Recipient { Id = Guid.NewGuid(), Email = "valid@example.com" });
-        _recipientRepository.Items.Add(new Recipient { Id = Guid.NewGuid(), Email = " " });
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "valid@example.com")], DateTime.UtcNow));
+        var invalid = Contact.Create([(ContactChannel.Email, "legacy@example.com")], DateTime.UtcNow);
+        // Эмулируем исторический адрес, сохранённый до доменной валидации.
+        typeof(ContactChannel).GetProperty(nameof(ContactChannel.Address))!.SetValue(invalid.Channels.Single(), " ");
+        _recipientRepository.Items.Add(invalid);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => CreateCampaignAsync());
+        var error = await Assert.ThrowsAsync<CampaignFormationException>(() => CreateCampaignAsync());
+        Assert.IsType<ArgumentException>(error.InnerException);
 
         Assert.Empty((await _service.GetCampaignsAsync(1, 10, CancellationToken.None)).Items);
         Assert.Empty(_deliveryRepository.Items);
@@ -83,7 +92,7 @@ public class CampaignServiceTests
     public async Task CreateCampaign_FormsDeliveriesInBatchesAndBlocksChangesUntilReady()
     {
         _recipientRepository.Items.AddRange(Enumerable.Range(0, 1001)
-            .Select(index => new Recipient { Id = Guid.NewGuid(), Email = $"user{index}@example.com" }));
+            .Select(index => Contact.Create([(ContactChannel.Email, $"user{index}@example.com")], DateTime.UtcNow)));
         var batchSizes = new List<int>();
         _deliveryRepository.BeforeAddBatchAsync = async deliveries =>
         {
@@ -108,10 +117,22 @@ public class CampaignServiceTests
     }
 
     [Fact]
+    public async Task CreateCampaign_WhenInitialWriteLosesAcknowledgment_RemovesStoredCampaign()
+    {
+        var writeError = new OperationCanceledException("Внутренняя отмена записи.");
+        _campaignRepository.AfterCreate = () => throw writeError;
+
+        var error = await Assert.ThrowsAsync<CampaignFormationException>(CreateCampaignAsync);
+
+        Assert.Same(writeError, error.InnerException);
+        Assert.Empty((await _service.GetCampaignsAsync(1, 10, CancellationToken.None)).Items);
+    }
+
+    [Fact]
     public async Task CreateCampaign_WhenLaterBatchFails_RemovesPartialCampaign()
     {
         _recipientRepository.Items.AddRange(Enumerable.Range(0, 501)
-            .Select(index => new Recipient { Id = Guid.NewGuid(), Email = $"user{index}@example.com" }));
+            .Select(index => Contact.Create([(ContactChannel.Email, $"user{index}@example.com")], DateTime.UtcNow)));
         var batchNumber = 0;
         _deliveryRepository.BeforeAddBatchAsync = _ =>
         {
@@ -120,7 +141,8 @@ public class CampaignServiceTests
             return Task.CompletedTask;
         };
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => CreateCampaignAsync());
+        var error = await Assert.ThrowsAsync<CampaignFormationException>(() => CreateCampaignAsync());
+        Assert.IsType<InvalidOperationException>(error.InnerException);
 
         Assert.Empty((await _service.GetCampaignsAsync(1, 10, CancellationToken.None)).Items);
         Assert.Empty(_deliveryRepository.Items);
@@ -130,7 +152,7 @@ public class CampaignServiceTests
     public async Task CreateCampaign_WhenCancelledAfterFirstBatch_RemovesPartialCampaign()
     {
         _recipientRepository.Items.AddRange(Enumerable.Range(0, 501)
-            .Select(index => new Recipient { Id = Guid.NewGuid(), Email = $"user{index}@example.com" }));
+            .Select(index => Contact.Create([(ContactChannel.Email, $"user{index}@example.com")], DateTime.UtcNow)));
         using var cancellation = new CancellationTokenSource();
         _deliveryRepository.BeforeAddBatchAsync = _ =>
         {
@@ -148,7 +170,7 @@ public class CampaignServiceTests
     [Fact]
     public async Task StartCampaign_WhenAlreadyStarted_DoesNotChangeDatesOrDeliveries()
     {
-        _recipientRepository.Items.Add(new Recipient { Id = Guid.NewGuid(), Email = "user@example.com" });
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
         var id = await CreateCampaignAsync();
         await _service.StartCampaignAsync(id, CancellationToken.None);
         var campaign = (await _service.GetCampaignAsync(id, CancellationToken.None))!;
@@ -171,7 +193,6 @@ public class CampaignServiceTests
         var id = await CreateCampaignAsync();
         await _service.StartCampaignAsync(id, CancellationToken.None);
         var campaign = (await _service.GetCampaignAsync(id, CancellationToken.None))!;
-        campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
 
         await Assert.ThrowsAsync<InvalidStatusTransitionException>(() =>
             _service.StartCampaignAsync(id, CancellationToken.None));
@@ -182,11 +203,82 @@ public class CampaignServiceTests
     [Fact]
     public async Task DeleteCampaign_InProgress_Throws()
     {
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
         var id = await CreateCampaignAsync();
         await _service.StartCampaignAsync(id, CancellationToken.None);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             _service.DeleteCampaignAsync(id, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task StartCampaign_EmptySnapshotCompletesWithNoOperatorsAvailable()
+    {
+        var service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository,
+            new NoOperatorAvailability());
+        var id = await CreateCampaignAsync();
+
+        var result = await service.StartCampaignAsync(id, default);
+
+        Assert.Equal(CampaignStatus.Completed, result.Status);
+        Assert.NotNull(result.StartedAt);
+        Assert.NotNull(result.CompletedAt);
+        Assert.Empty(_deliveryRepository.Items);
+    }
+
+    [Fact]
+    public async Task StartResponseUsesSavedCompletionWhenCampaignIsDeletedBeforeReread()
+    {
+        var id = await CreateCampaignAsync();
+        var reads = 0;
+        _campaignRepository.OnGet = () =>
+        {
+            if (++reads == 2)
+                _ = _campaignRepository.DeleteIfInactiveAsync(id, default);
+        };
+
+        var response = await new CampaignsController(_service).StartCampaign(id, default);
+
+        var ok = Assert.IsType<OkObjectResult>(response.Result);
+        var body = Assert.IsType<CampaignResponse>(ok.Value);
+        Assert.Equal(id, body.Id);
+        Assert.Equal(CampaignStatus.Completed, body.Status);
+        Assert.NotNull(body.StartedAt);
+        Assert.NotNull(body.CompletedAt);
+        Assert.Null(await _service.GetCampaignAsync(id, default));
+    }
+
+    [Fact]
+    public async Task ResumeFinishesAfterCancellationAtSuccessfulStatusWrite()
+    {
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+        var id = await CreateCampaignAsync();
+        var started = await _service.StartCampaignAsync(id, default);
+        var startedAt = started.StartedAt;
+        var delivery = Assert.Single(_deliveryRepository.Items);
+        delivery.SetCapturedForTest("worker", DateTime.UtcNow.AddMinutes(1));
+        await _service.PauseCampaignAsync(id, default);
+
+        using var request = new CancellationTokenSource();
+        _campaignRepository.OnTryUpdateStatus = () =>
+        {
+            _campaignRepository.OnTryUpdateStatus = null;
+            delivery.StatusFromInProgressToSent(DateTime.UtcNow);
+            request.Cancel();
+        };
+
+        var resumed = await _service.ResumeCampaignAsync(id, request.Token);
+
+        Assert.True(request.IsCancellationRequested);
+        Assert.Equal(CampaignStatus.Completed, resumed.Status);
+        Assert.Equal(startedAt, resumed.StartedAt);
+        Assert.NotNull(resumed.CompletedAt);
+        Assert.Equal(CampaignStatus.Completed, (await _service.GetCampaignAsync(id, default))!.Status);
+    }
+
+    private sealed class NoOperatorAvailability : IChannelOperatorAvailability
+    {
+        public bool HasOperator(string channel) => false;
     }
 
 }

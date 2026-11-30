@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using PackCall.Api.Models;
+using PackCall.Core.Entities;
+using PackCall.Core.Exceptions;
 using PackCall.Core.Services;
 
 namespace PackCall.Api.Controllers;
@@ -20,31 +22,48 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
         return Ok(page.ToResponse(pageNumber, pageSize, campaign => campaign.ToResponse()));
     }
 
-    /// <summary>Возвращает кампанию и число доставок по статусам.</summary>
+    /// <summary>Возвращает кампанию, число доставок по статусам и итоги формирования.</summary>
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(CampaignDetailsResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<CampaignDetailsResponse>> GetCampaign(Guid id, CancellationToken ct)
     {
-        var campaign = await campaigns.GetCampaignAsync(id, ct);
-        if (campaign is null)
+        var details = await campaigns.GetCampaignDetailsAsync(id, ct);
+        if (details is null)
             return NotFound();
 
-        var counts = await campaigns.GetDeliveryStatusCountsAsync(id, ct);
-        return Ok(new CampaignDetailsResponse(campaign.ToResponse(), counts.ToResponse()));
+        return Ok(new CampaignDetailsResponse(details.Campaign.ToResponse(), details.Deliveries.ToResponse(),
+            new CampaignFormationResponse(details.SelectedContactCount, details.Channels,
+                details.Deliveries.Total, details.SkippedDeliveryCount)));
     }
 
-    /// <summary>Создаёт черновик кампании и доставки для статичной аудитории.</summary>
+    /// <summary>Создаёт кампанию и доставки для выбранных контактов и каналов.</summary>
     [HttpPost]
-    [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status201Created)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [EndpointDescription(
+        "Поля name, messageText, selection и channels обязательны. Имя и текст должны содержать непробельные символы. " +
+        "В режиме all поле contactIds отсутствует или равно null. В режиме contactIds требуется непустой массив существующих UUID. " +
+        "Допустимые каналы: email и telegram. С каналом telegram текст ограничен 4096 кодовыми точками Unicode включительно. " +
+        "Повторяющиеся UUID и каналы учитываются один раз. Снимок включает контакты без адреса выбранного канала.")]
+    [ProducesResponseType<CampaignResponse>(StatusCodes.Status201Created,
+        Description = "Кампания в Draft после завершения формирования, включая случай без доставок.")]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json",
+        Description = "Ошибка формата, валидации или отсутствующий контакт. Причина указана в errors.")]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status500InternalServerError, "application/problem+json",
+        Description = "Ошибка при формировании кампании.")]
     public async Task<ActionResult<CampaignResponse>> CreateCampaign(
         CreateCampaignRequest request, CancellationToken ct)
     {
-        var id = await campaigns.CreateCampaignAsync(request.Name ?? "", request.MessageText ?? "", ct);
-        var campaign = await campaigns.GetCampaignAsync(id, ct)
-            ?? throw new InvalidOperationException("Созданная кампания не найдена.");
-        return CreatedAtAction(nameof(GetCampaign), new { id }, campaign.ToResponse());
+        try
+        {
+            var campaign = await campaigns.CreateCampaignAsync(request.Name, request.MessageText,
+                request.ContactIds, request.Channels, ct);
+            return CreatedAtAction(nameof(GetCampaign), new { id = campaign.Id }, campaign.ToResponse());
+        }
+        catch (CampaignContactsNotFoundException)
+        {
+            ModelState.AddModelError("contactIds", CampaignContactsNotFoundException.Reason);
+            return ValidationProblem(ModelState);
+        }
     }
 
     /// <summary>Изменяет поля черновика кампании.</summary>
@@ -72,40 +91,26 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
     [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<CampaignResponse>> StartCampaign(Guid id, CancellationToken ct)
-    {
-        await campaigns.StartCampaignAsync(id, ct);
-        var campaign = await campaigns.GetCampaignAsync(id, ct)
-            ?? throw new KeyNotFoundException("Кампания не найдена.");
-        return Ok(campaign.ToResponse());
-    }
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict,
+        "text/plain", "application/json", "text/json", "application/problem+json")]
+    public Task<ActionResult<CampaignResponse>> StartCampaign(Guid id, CancellationToken ct) =>
+        ApplyTransitionAsync(campaigns.StartCampaignAsync, id, ct);
 
     /// <summary>Приостанавливает запущенную кампанию; начатые отправки могут завершиться. Повторный запрос безопасен.</summary>
     [HttpPost("{id:guid}/pause")]
     [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<CampaignResponse>> PauseCampaign(Guid id, CancellationToken ct)
-    {
-        await campaigns.PauseCampaignAsync(id, ct);
-        var campaign = await campaigns.GetCampaignAsync(id, ct)
-            ?? throw new KeyNotFoundException("Кампания не найдена.");
-        return Ok(campaign.ToResponse());
-    }
+    public Task<ActionResult<CampaignResponse>> PauseCampaign(Guid id, CancellationToken ct) =>
+        ApplyTransitionAsync(campaigns.PauseCampaignAsync, id, ct);
 
     /// <summary>Возобновляет приостановленную кампанию. Повторный запрос для запущенной кампании безопасен.</summary>
     [HttpPost("{id:guid}/resume")]
     [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<CampaignResponse>> ResumeCampaign(Guid id, CancellationToken ct)
-    {
-        await campaigns.ResumeCampaignAsync(id, ct);
-        var campaign = await campaigns.GetCampaignAsync(id, ct)
-            ?? throw new KeyNotFoundException("Кампания не найдена.");
-        return Ok(campaign.ToResponse());
-    }
+    public Task<ActionResult<CampaignResponse>> ResumeCampaign(Guid id, CancellationToken ct) =>
+        ApplyTransitionAsync(campaigns.ResumeCampaignAsync, id, ct);
 
     /// <summary>Удаляет кампанию, если она не обрабатывается и не приостановлена.</summary>
     [HttpDelete("{id:guid}")]
@@ -123,10 +128,19 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
     public async Task<ActionResult<PageResponse<DeliveryResponse>>> GetDeliveries(
         Guid id, [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
+        // Отсутствующая кампания даёт 404, а существующая без доставок — пустую страницу.
         if (await campaigns.GetCampaignAsync(id, ct) is null)
             return NotFound();
 
         var page = await campaigns.GetDeliveriesAsync(id, pageNumber, pageSize, ct);
         return Ok(page.ToResponse(pageNumber, pageSize, delivery => delivery.ToResponse()));
+    }
+
+    private async Task<ActionResult<CampaignResponse>> ApplyTransitionAsync(
+        Func<Guid, CancellationToken, Task<Campaign>> transition, Guid id, CancellationToken ct)
+    {
+        var saved = await transition(id, ct);
+        var campaign = await campaigns.GetCampaignAsync(id, ct) ?? saved;
+        return Ok(campaign.ToResponse());
     }
 }

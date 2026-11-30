@@ -9,30 +9,28 @@ namespace PackCall.Core.Services;
 
 /// <summary>
 /// Сценарий обработки доставок: атомарный захват пакета, передача сообщения
-/// mock-оператору, фиксация результата, возврат истёкших закреплений
+/// оператору канала, фиксация результата, возврат истёкших закреплений
 /// и завершение кампании.
 /// </summary>
 public sealed class DeliveryProcessingService : IDeliveryProcessingService
 {
     private readonly IDeliveryRepository _deliveryRepository;
     private readonly ICampaingRepository _campaignRepository;
-    private readonly IMessageSender _messageSender;
+    private readonly Func<string, IMessageSender?> _resolveSender;
     private readonly IDeliveryStatusJournal _journal;
-    private readonly SendPolicy _policy;
     private readonly TimeProvider _time;
 
     public DeliveryProcessingService(
         IDeliveryRepository deliveryRepository,
         ICampaingRepository campaignRepository,
-        IMessageSender messageSender,
+        Func<string, IMessageSender?> resolveSender,
         IDeliveryStatusJournal journal,
-        SendPolicy policy, TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null)
     {
         _deliveryRepository = deliveryRepository;
         _campaignRepository = campaignRepository;
-        _messageSender = messageSender;
+        _resolveSender = resolveSender;
         _journal = journal;
-        _policy = policy;
         _time = timeProvider ?? TimeProvider.System;
     }
 
@@ -83,116 +81,117 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     }
 
     /// <summary>
-    /// Обрабатывает одну захваченную доставку: передаёт сообщение mock-оператору,
+    /// Обрабатывает одну захваченную доставку: передаёт сообщение оператору канала,
     /// фиксирует ответ и проверяет завершение кампании.
     /// </summary>
     public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
     {
-        var attempt = new Attempt();
+        var outcome = Outcome.TerminalPathComplete;
+        var applied = false;
         PerformanceMetrics.Count(Event.ServiceStarted);
         try
         {
-            await ProcessCoreAsync(delivery, ct, attempt);
-            if (ProcessingObservation.Current is { } observation) observation.Outcome = attempt.Outcome;
-            PerformanceMetrics.Count(Event.ProcessingFinished, attempt.Outcome);
+            ArgumentNullException.ThrowIfNull(delivery);
+            if (delivery.DeliveryStatus != DeliveryStatus.InProgress)
+                throw new DomainException(
+                    $"Обрабатывать можно только доставку в статусе \"Отправляется\". Текущий статус: {delivery.DeliveryStatus}.");
+
+            ct.ThrowIfCancellationRequested();
+
+            var previousStatus = delivery.DeliveryStatus;
+            // Сохраняем владельца и срок захвата: терминальный переход очистит оба поля.
+            var workerId = delivery.WorkerId;
+            var lockExpiresAt = delivery.LockExpiresAt;
+            var campaign = await GetCampaignAsync(delivery.CampaignId, ct);
+            if (campaign.Status == CampaignStatus.Paused)
+            {
+                // На паузе возвращаем доставку в очередь, если владелец и срок захвата ещё совпадают.
+                outcome = Outcome.PausedNoRelease;
+                if (workerId is not null && lockExpiresAt is { } expiresAt)
+                {
+                    var releasedAt = DateTime.UtcNow;
+                    var released = await _deliveryRepository.ReleaseCapturedAsync(
+                        delivery.Id, workerId, expiresAt, releasedAt, ct);
+                    if (released is not null)
+                    {
+                        outcome = Outcome.PausedRelease;
+                        await AppendMeasuredAsync(new StatusChangeEntry(
+                            delivery.CampaignId, delivery.Id, DeliveryStatus.InProgress, DeliveryStatus.Waiting,
+                            workerId, releasedAt, OperatorResult: null), ct, Purpose.Pause);
+                    }
+                }
+                return;
+            }
+            if (campaign.Status != CampaignStatus.InProgress)
+                throw new DomainException("Обрабатывать доставки можно только у запущенной кампании.");
+
+            if (string.IsNullOrWhiteSpace(delivery.AddressSnapshot))
+                throw new DomainException("Доставка не имеет снимка адреса; отправка запрещена.");
+            var sender = _resolveSender(delivery.Channel)
+                ?? throw new ChannelOperatorUnavailableException(delivery.Channel);
+            var request = new SendRequest(
+                delivery.Id,
+                delivery.CampaignId,
+                delivery.ContactId,
+                delivery.Channel,
+                delivery.AddressSnapshot,
+                campaign.MessageText);
+
+            ct.ThrowIfCancellationRequested();
+            var result = await MeasuredOperation.Run(Operation.OperatorCall,
+                () => sender.SendAsync(request, ct),
+                value => value.IsSuccess ? Outcome.Accepted : Outcome.Rejected, Event.OperatorFinished, time: _time);
+
+            ct.ThrowIfCancellationRequested();
+
+            var now = DateTime.UtcNow;
+            if (result.IsSuccess)
+                delivery.StatusFromInProgressToSent(now);
+            else
+                delivery.StatusFromInProgressToFailed(now);
+
+            // Пока оператор отвечал, закрепление могло истечь и перейти к другому обработчику.
+            if (!await MeasuredOperation.Run(Operation.ResultPersist,
+                () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, ct),
+                value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time))
+            {
+                outcome = Outcome.StaleResult;
+                return;
+            }
+            applied = true;
+            PerformanceMetrics.Count(Event.TerminalApplied,
+                delivery.DeliveryStatus == DeliveryStatus.Sent ? Outcome.Sent : Outcome.Failed);
+
+            ct.ThrowIfCancellationRequested();
+
+            await AppendMeasuredAsync(new StatusChangeEntry(
+                delivery.CampaignId,
+                delivery.Id,
+                previousStatus,
+                delivery.DeliveryStatus,
+                workerId,
+                now,
+                OperatorResult: result.Error ?? "AcceptedByProvider"), ct, Purpose.Terminal);
+
+            await CompleteCampaignIfFinishedAsync(delivery.CampaignId, ct);
         }
         catch (Exception exception)
         {
-            var outcome = exception is OperationCanceledException ? Outcome.Cancelled : Outcome.Error;
-            if (ProcessingObservation.Current is { } observation) observation.Outcome = outcome;
-            PerformanceMetrics.Count(Event.ProcessingFinished, outcome);
-            if (attempt.Applied) PerformanceMetrics.Count(Event.AfterTerminalApplied, outcome);
+            outcome = exception is OperationCanceledException ? Outcome.Cancelled : Outcome.Error;
             throw;
         }
-    }
-
-    private sealed class Attempt
-    {
-        public bool Applied;
-        public Outcome Outcome = Outcome.TerminalPathComplete;
-    }
-
-    private async Task ProcessCoreAsync(Delivery delivery, CancellationToken ct, Attempt attempt)
-    {
-        ArgumentNullException.ThrowIfNull(delivery);
-        if (delivery.DeliveryStatus != DeliveryStatus.InProgress)
-            throw new DomainException(
-                $"Обрабатывать можно только доставку в статусе \"Отправляется\". Текущий статус: {delivery.DeliveryStatus}.");
-
-        ct.ThrowIfCancellationRequested();
-
-        var previousStatus = delivery.DeliveryStatus;
-        var workerId = delivery.WorkerId;
-        var lockExpiresAt = delivery.LockExpiresAt;
-        var campaign = await GetCampaignAsync(delivery.CampaignId, ct);
-        if (campaign.Status == CampaignStatus.Paused)
+        finally
         {
-            attempt.Outcome = Outcome.PausedNoRelease;
-            if (workerId is not null && delivery.LockExpiresAt is { } expiresAt)
-            {
-                var releasedAt = DateTime.UtcNow;
-                var released = await _deliveryRepository.ReleaseCapturedAsync(
-                    delivery.Id, workerId, expiresAt, releasedAt, ct);
-                if (released is not null)
-                {
-                    attempt.Outcome = Outcome.PausedRelease;
-                    await AppendMeasuredAsync(new StatusChangeEntry(
-                        delivery.CampaignId, delivery.Id, DeliveryStatus.InProgress, DeliveryStatus.Waiting,
-                        workerId, releasedAt, OperatorResult: null), ct, Purpose.Pause);
-                }
-            }
-            return;
+            if (ProcessingObservation.Current is { } observation) observation.Outcome = outcome;
+            PerformanceMetrics.Count(Event.ProcessingFinished, outcome);
+            if (applied && outcome is Outcome.Cancelled or Outcome.Error)
+                PerformanceMetrics.Count(Event.AfterTerminalApplied, outcome);
         }
-        if (campaign.Status != CampaignStatus.InProgress)
-            throw new DomainException("Обрабатывать доставки можно только у запущенной кампании.");
-
-        var request = new SendRequest(
-            delivery.Id,
-            delivery.CampaignId,
-            delivery.RecipientId,
-            delivery.RecipientEmail,
-            campaign.MessageText);
-
-        ct.ThrowIfCancellationRequested();
-        var result = await MeasuredOperation.Run(Operation.OperatorCall,
-            () => _messageSender.SendAsync(request, _policy.SimulateErrors, ct),
-            value => value.IsSuccess ? Outcome.Accepted : Outcome.Rejected, Event.OperatorFinished, time: _time);
-
-        ct.ThrowIfCancellationRequested();
-
-        var now = DateTime.UtcNow;
-        if (result.IsSuccess)
-            delivery.StatusFromInProgressToSent(now);
-        else
-            delivery.StatusFromInProgressToFailed(now);
-
-        if (!await MeasuredOperation.Run(Operation.ResultPersist,
-            () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, ct),
-            value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time))
-        {
-            attempt.Outcome = Outcome.StaleResult;
-            return;
-        }
-        attempt.Applied = true;
-        PerformanceMetrics.Count(Event.TerminalApplied,
-            delivery.DeliveryStatus == DeliveryStatus.Sent ? Outcome.Sent : Outcome.Failed);
-
-        ct.ThrowIfCancellationRequested();
-
-        await AppendMeasuredAsync(new StatusChangeEntry(
-            delivery.CampaignId,
-            delivery.Id,
-            previousStatus,
-            delivery.DeliveryStatus,
-            workerId,
-            now,
-            OperatorResult: result.Error ?? "AcceptedByProvider"), ct, Purpose.Terminal);
-
-        await CompleteCampaignIfFinishedAsync(delivery.CampaignId, ct);
     }
 
     /// <summary>
     /// Возвращает доставки с истёкшим сроком закрепления из "Отправляется" в "Ожидает".
+    /// Завершает активные кампании, в которых больше нет незавершённых доставок.
     /// </summary>
     /// <returns>Количество возвращённых доставок.</returns>
     public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct)
@@ -223,6 +222,10 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 OperatorResult: null), ct, Purpose.Recovery);
         }
 
+        var completed = await _campaignRepository.CompleteFinishedCampaignsAsync(ct);
+        if (completed > 0)
+            PerformanceMetrics.Count(Event.CampaignCompleted, value: completed);
+
         return released.Count;
     }
 
@@ -240,10 +243,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     {
         ct.ThrowIfCancellationRequested();
 
-        var campaigns = await _campaignRepository.Get(campaignId, ct);
-        var campaign = campaigns.SingleOrDefault()
-            ?? throw new KeyNotFoundException($"Кампания {campaignId} не найдена.");
-        if (campaign.Status != CampaignStatus.InProgress)
+        var campaign = await _campaignRepository.Get(campaignId, ct);
+        if (campaign is null || campaign.Status != CampaignStatus.InProgress)
             return false;
 
         ct.ThrowIfCancellationRequested();
@@ -266,8 +267,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
 
     private async Task<Campaign> GetCampaignAsync(Guid campaignId, CancellationToken ct)
     {
-        var campaigns = await _campaignRepository.Get(campaignId, ct);
-        return campaigns.SingleOrDefault()
+        return await _campaignRepository.Get(campaignId, ct)
             ?? throw new KeyNotFoundException($"Кампания {campaignId} не найдена.");
     }
 }

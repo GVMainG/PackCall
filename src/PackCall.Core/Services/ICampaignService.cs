@@ -17,12 +17,27 @@ public interface ICampaignService
     /// <remarks>
     /// При формировании доставок кампания имеет статус Forming и недоступна для изменения
     /// или запуска. Доставки сохраняются порциями; после завершения статус становится Draft.
-    /// При ошибке или отмене создания частичная кампания удаляется. Адрес получателя сохраняется как снимок.
+    /// При ошибке или отмене создания предпринимается попытка удалить частичную кампанию.
     /// Каждый вызов создаёт новую кампанию; повторный запрос не дедуплицируется.
     /// Название и сообщение проверяются при запуске, поэтому возможен незаполненный черновик.
     /// </remarks>
-    /// <exception cref="ArgumentException">У получателя отсутствует идентификатор или заполненный email.</exception>
+    /// <exception cref="CampaignFormationException">Не удалось сформировать кампанию.</exception>
     Task<Guid> CreateCampaignAsync(string name, string messageText, CancellationToken ct);
+
+    /// <summary>Создаёт черновик и доставки по снимку выборки. Null в contactIds означает все контакты.</summary>
+    Task<Campaign> CreateCampaignAsync(string name, string messageText,
+        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct);
+
+    /// <summary>Сохраняет кампанию в Forming вместе со снимком аудитории. Null в contactIds означает все контакты.</summary>
+    /// <exception cref="ArgumentException">Выборка или каналы некорректны либо контакт не найден.</exception>
+    Task<Guid> CreateCampaignSnapshotAsync(string name, string messageText,
+        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct);
+
+    /// <summary>Создаёт ожидающие доставки по снимку кампании в Forming и возвращает число доставок.</summary>
+    /// <remarks>Вызывается один раз для снимка. При повторной вставке пары хранилище отклоняет всю операцию.</remarks>
+    /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
+    /// <exception cref="InvalidOperationException">Кампания не находится в Forming.</exception>
+    Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct);
 
     /// <summary>Изменяет название и сообщение черновика и возвращает сохранённую кампанию.</summary>
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
@@ -39,22 +54,25 @@ public interface ICampaignService
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
     /// <exception cref="InvalidStatusTransitionException">Текущий статус не допускает запуск.</exception>
     /// <exception cref="ArgumentException">Название или сообщение не заполнены.</exception>
-    Task StartCampaignAsync(Guid campaignId, CancellationToken ct);
+    Task<Campaign> StartCampaignAsync(Guid campaignId, CancellationToken ct);
 
     /// <summary>Приостанавливает запущенную кампанию; уже начатые отправки могут завершиться.</summary>
     /// <remarks>Повторная пауза не меняет даты. Остальные доставки сохраняются для возобновления.</remarks>
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
     /// <exception cref="DomainException">Текущий статус не допускает паузу или изменился конкурентно.</exception>
-    Task PauseCampaignAsync(Guid campaignId, CancellationToken ct);
+    Task<Campaign> PauseCampaignAsync(Guid campaignId, CancellationToken ct);
 
     /// <summary>Возобновляет приостановленную кампанию, сохраняя дату первого запуска.</summary>
     /// <remarks>Если все доставки уже завершены, кампания завершается сразу.</remarks>
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
     /// <exception cref="DomainException">Текущий статус не допускает возобновление или изменился конкурентно.</exception>
-    Task ResumeCampaignAsync(Guid campaignId, CancellationToken ct);
+    Task<Campaign> ResumeCampaignAsync(Guid campaignId, CancellationToken ct);
 
     /// <summary>Возвращает кампанию или null, если она не найдена.</summary>
     Task<Campaign?> GetCampaignAsync(Guid campaignId, CancellationToken ct);
+
+    /// <summary>Возвращает кампанию и статистику в одном снимке данных или null.</summary>
+    Task<CampaignDetails?> GetCampaignDetailsAsync(Guid campaignId, CancellationToken ct);
 
     /// <summary>Возвращает доставку или null, если она не найдена.</summary>
     Task<Delivery?> GetDeliveryAsync(Guid deliveryId, CancellationToken ct);
@@ -63,15 +81,15 @@ public interface ICampaignService
     Task<DeliveryStatusCounts> GetDeliveryStatusCountsAsync(Guid campaignId, CancellationToken ct);
 
     /// <summary>Возвращает получателя или null, если он не найден.</summary>
-    Task<Recipient?> GetRecipientAsync(Guid recipientId, CancellationToken ct);
+    Task<Contact?> GetRecipientAsync(Guid recipientId, CancellationToken ct);
 
     /// <summary>Добавляет получателя в аудиторию будущих кампаний.</summary>
     /// <exception cref="ArgumentException">Email пуст или некорректен.</exception>
     /// <exception cref="DomainException">Получатель с таким email уже существует.</exception>
-    Task<Recipient> CreateRecipientAsync(string email, CancellationToken ct);
+    Task<Contact> CreateRecipientAsync(string email, CancellationToken ct);
 
     /// <summary>Возвращает страницу всех получателей в порядке Id.</summary>
-    Task<PageResult<Recipient>> GetRecipientsAsync(int pageNumber, int pageSize, CancellationToken ct);
+    Task<PageResult<Contact>> GetRecipientsAsync(int pageNumber, int pageSize, CancellationToken ct);
 
     /// <summary>Возвращает страницу кампаний в порядке Id и общее число кампаний.</summary>
     /// <exception cref="ArgumentOutOfRangeException">Номер или размер страницы меньше 1.</exception>
@@ -81,9 +99,4 @@ public interface ICampaignService
     /// <remarks>Для отсутствующей кампании возвращается пустая страница.</remarks>
     /// <exception cref="ArgumentOutOfRangeException">Номер или размер страницы меньше 1.</exception>
     Task<PageResult<Delivery>> GetDeliveriesAsync(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct);
-
-    /// <summary>Возвращает страницу уникальных получателей кампании в порядке Id и их общее число.</summary>
-    /// <remarks>Для отсутствующей кампании возвращается пустая страница.</remarks>
-    /// <exception cref="ArgumentOutOfRangeException">Номер или размер страницы меньше 1.</exception>
-    Task<PageResult<Recipient>> GetRecipientsAsync(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct);
 }

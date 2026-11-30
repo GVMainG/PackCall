@@ -3,7 +3,6 @@ using PackCall.Core.Exceptions;
 using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
-using System.Linq.Expressions;
 
 namespace PackCall.Core.Test;
 
@@ -21,14 +20,30 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     public int CreateCount { get; private set; }
     public int UpdateCount { get; private set; }
     public Action? OnGet { get; set; }
+    public Action? AfterCreate { get; set; }
     public Action? OnTryUpdateStatus { get; set; }
+    public Action<Campaign, Guid[]?, IReadOnlyList<string>>? OnCreateSnapshot { get; set; }
 
-    public Task<IEnumerable<Campaign>> Get(Guid id, CancellationToken ct)
+    public Task<Campaign?> Get(Guid id, CancellationToken ct)
     {
         OnGet?.Invoke();
-        return Task.FromResult(_store.TryGetValue(id, out var campaign)
-            ? new[] { campaign }.AsEnumerable()
-            : Enumerable.Empty<Campaign>());
+        return Task.FromResult(_store.GetValueOrDefault(id));
+    }
+
+    public Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
+    public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
+    {
+        var campaign = await Get(id, ct);
+        if (campaign is null)
+            return null;
+
+        var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0)
+            : await _deliveries.GetStatusCountsAsync(id, ct);
+        var rows = _deliveries?.Items.Where(delivery => delivery.CampaignId == id).ToArray() ?? [];
+        return new CampaignDetails(campaign, counts, rows.Select(delivery => delivery.ContactId).Distinct().LongCount(),
+            rows.Select(delivery => delivery.Channel).Distinct().Order(StringComparer.Ordinal).ToArray());
     }
 
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct)
@@ -48,8 +63,20 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         foreach (var delivery in campaign.Deliveries)
             _deliveries?.Add(delivery);
         CreateCount++;
+        AfterCreate?.Invoke();
         return Task.FromResult(campaign);
     }
+
+    public async Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
+        IReadOnlyList<string> channels, CancellationToken ct)
+    {
+        (OnCreateSnapshot ?? throw new NotSupportedException())(campaign, contactIds, channels);
+        await Create(campaign, ct);
+        return true;
+    }
+
+    public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
+        TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
 
     public Task<Campaign> Update(Campaign campaign, CancellationToken ct)
     {
@@ -70,42 +97,101 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         return true;
     }
 
-    public Task<bool> Delete(Guid id, CancellationToken ct)
+    public async Task<int> CompleteFinishedCampaignsAsync(CancellationToken ct)
     {
-        if (!_store.Remove(id))
-            return Task.FromResult(false);
+        ct.ThrowIfCancellationRequested();
+        var completed = 0;
+        foreach (var campaign in _store.Values.Where(campaign => campaign.Status == CampaignStatus.InProgress).ToArray())
+        {
+            IEnumerable<Delivery> deliveries = _deliveries is null ? campaign.Deliveries : _deliveries.Items;
+            if (deliveries.Any(delivery => delivery.CampaignId == campaign.Id &&
+                    delivery.DeliveryStatus is DeliveryStatus.Waiting or DeliveryStatus.InProgress))
+                continue;
+            campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
+            await Update(campaign, ct);
+            completed++;
+        }
+        return completed;
+    }
+
+    public Task<CampaignDeleteResult> DeleteIfInactiveAsync(Guid id, CancellationToken ct)
+    {
+        if (!_statuses.TryGetValue(id, out var status))
+            return Task.FromResult(CampaignDeleteResult.NotFound);
+        if (status is CampaignStatus.InProgress or CampaignStatus.Paused)
+            return Task.FromResult(CampaignDeleteResult.Active);
+        _store.Remove(id);
         _statuses.Remove(id);
         _deliveries?.RemoveByCampaign(id);
-        return Task.FromResult(true);
+        return Task.FromResult(CampaignDeleteResult.Deleted);
+    }
+
+    public async Task DeleteIfFormingAsync(Guid id, CancellationToken ct)
+    {
+        if (_statuses.TryGetValue(id, out var status) && status == CampaignStatus.Forming)
+            await DeleteIfInactiveAsync(id, ct);
     }
 }
 
-internal sealed class FakeRecipientRepository : IRecipientRepository
+internal sealed class EmailOperatorAvailability : IChannelOperatorAvailability
 {
-    public List<Recipient> Items { get; } = new();
+    public bool HasOperator(string channel) => channel == ContactChannel.Email;
+}
 
-    public Task<Recipient> CreateAsync(Recipient recipient, CancellationToken ct)
+internal sealed class FakeContactRepository : IContactRepository
+{
+    public List<Contact> Items { get; } = new();
+
+    public Task<Contact?> GetContactAsync(Guid id, CancellationToken ct) => GetAsync(id, ct);
+
+    public Task<PageResult<Contact>> GetContactsAsync(int pageNumber, int pageSize, CancellationToken ct) =>
+        Task.FromResult(new PageResult<Contact>(
+            Items.OrderBy(contact => contact.Id).Skip((int)Math.Min((pageNumber - 1L) * pageSize, Items.Count))
+                .Take(pageSize).ToList(), Items.Count));
+
+    public Task<Contact> CreateAsync(Contact recipient, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (Items.Any(item => string.Equals(item.Email, recipient.Email, StringComparison.OrdinalIgnoreCase)))
-            throw new RecipientAlreadyExistsException();
+        EnsureUnique(recipient.Id, recipient.Channels);
         Items.Add(recipient);
         return Task.FromResult(recipient);
     }
 
-    public Task<Recipient?> GetByEmailAsync(string email, CancellationToken ct) =>
+    public Task<Contact?> ReplaceAddressesAsync(Guid id,
+        IEnumerable<(string Channel, string? Address)> addresses, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var contact = Items.SingleOrDefault(item => item.Id == id);
+        if (contact is not null)
+        {
+            var now = DateTime.UtcNow;
+            var proposed = Contact.Create(addresses, now);
+            EnsureUnique(id, proposed.Channels);
+            contact.ReplaceAddresses(proposed.Channels.Select(c => (c.Channel, (string?)c.Address)), now);
+        }
+        return Task.FromResult(contact);
+    }
+
+    private void EnsureUnique(Guid ownId, IEnumerable<ContactChannel> addresses)
+    {
+        var existing = Items.Where(item => item.Id != ownId).SelectMany(item => item.Channels);
+        if (existing.Select(c => (c.Channel, c.Address)).Intersect(addresses.Select(c => (c.Channel, c.Address))).Any())
+            throw new ContactAddressConflictException();
+    }
+
+    public Task<Contact?> GetByEmailAsync(string email, CancellationToken ct) =>
         Task.FromResult(Items.FirstOrDefault(recipient =>
             string.Equals(recipient.Email, email, StringComparison.OrdinalIgnoreCase)));
 
-    public Task<IReadOnlyList<Recipient>> GetBatchAsync(int offset, int batchSize, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<Recipient>>(Items.DistinctBy(recipient => recipient.Id)
+    public Task<IReadOnlyList<Contact>> GetBatchAsync(int offset, int batchSize, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<Contact>>(Items.DistinctBy(recipient => recipient.Id)
             .OrderBy(recipient => recipient.Id).Skip(offset).Take(batchSize).ToList());
 
-    public Task<Recipient?> GetAsync(Guid id, CancellationToken ct) =>
+    public Task<Contact?> GetAsync(Guid id, CancellationToken ct) =>
         Task.FromResult(Items.FirstOrDefault(recipient => recipient.Id == id));
 
-    public Task<PageResult<Recipient>> GetPageAsync(int pageNumber, int pageSize, CancellationToken ct) =>
-        Task.FromResult(new PageResult<Recipient>(
+    public Task<PageResult<Contact>> GetPageAsync(int pageNumber, int pageSize, CancellationToken ct) =>
+        Task.FromResult(new PageResult<Contact>(
             Items.OrderBy(recipient => recipient.Id).Skip((pageNumber - 1) * pageSize).Take(pageSize).ToList(),
             Items.Count));
 }
@@ -121,8 +207,12 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     public IReadOnlyList<Delivery> Items => _store;
 
     public Func<IReadOnlyList<Delivery>, Task>? BeforeAddBatchAsync { get; set; }
+    public Func<Guid, int>? OnFormSnapshotDeliveries { get; set; }
 
-    public async Task AddBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct)
+    public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
+        Task.FromResult((OnFormSnapshotDeliveries ?? throw new NotSupportedException())(campaignId));
+
+    public async Task AddLegacyEmailBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct)
     {
         if (BeforeAddBatchAsync is not null)
             await BeforeAddBatchAsync(deliveries);
@@ -134,11 +224,8 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     public void RemoveByCampaign(Guid campaignId) =>
         _store.RemoveAll(delivery => delivery.CampaignId == campaignId);
 
-    public Task<IEnumerable<Delivery>> Get(Guid id, CancellationToken ct) =>
-        Task.FromResult(_store.Where(d => d.Id == id).ToList().AsEnumerable());
-
-    public Task<IEnumerable<Delivery>> Get(Guid campaignId, Expression<Func<Delivery, bool>> predicate, CancellationToken ct) =>
-        Task.FromResult(_store.AsQueryable().Where(d => d.CampaignId == campaignId).Where(predicate).ToList().AsEnumerable());
+    public Task<Delivery?> Get(Guid id, CancellationToken ct) =>
+        Task.FromResult(_store.SingleOrDefault(d => d.Id == id));
 
     public Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct)
     {
@@ -205,6 +292,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
 
     public Task<bool> HasPendingDeliveriesAsync(Guid campaignId, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         PendingChecks++;
         return Task.FromResult(_store.Any(d => d.CampaignId == campaignId &&
             d.DeliveryStatus is DeliveryStatus.Waiting or DeliveryStatus.InProgress));
@@ -217,12 +305,10 @@ internal sealed class FakeMessageSender : IMessageSender
     public Func<SendRequest, CancellationToken, Task<SendResult>>? AsyncHandler { get; set; }
 
     public List<SendRequest> Requests { get; } = new();
-    public List<bool> SimulateErrors { get; } = new();
 
-    public Task<SendResult> SendAsync(SendRequest request, bool simulateErrors, CancellationToken ct)
+    public Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
     {
         Requests.Add(request);
-        SimulateErrors.Add(simulateErrors);
         return AsyncHandler?.Invoke(request, ct) ??
             Task.FromResult(Handler?.Invoke(request) ?? SendResult.Success());
     }

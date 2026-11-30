@@ -3,14 +3,13 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core;
-using System.Diagnostics;
 using PackCall.Core.Entities;
 using PackCall.Core.Services;
 using ILogger = Serilog.ILogger;
 
 namespace PackCall.Worker.Background;
 
-/// <summary>Захватывает и обрабатывает доставки, отдельно возвращая просроченные закрепления.</summary>
+/// <summary>Обрабатывает доставки, отдельно возвращает просроченные закрепления и сверяет завершённость кампаний.</summary>
 public sealed class DeliveryWorker : BackgroundService
 {
     private readonly IServiceScopeFactory _scopeFactory;
@@ -34,8 +33,7 @@ public sealed class DeliveryWorker : BackgroundService
                 ["Параметры DeliveryWorker некорректны: Parallelism 1..64, BatchSize не менее 1, LockDuration не менее 10 секунд, " +
                  "все интервалы положительны, LockDuration + RecoveryInterval не более 2 минут."]);
 
-        var host = Environment.MachineName;
-        _workerId = identity?.Id ?? $"{host[..Math.Min(host.Length, 200)]}-{Guid.NewGuid():N}";
+        _workerId = identity?.Id ?? WorkerIdentity.CreateId();
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -44,21 +42,32 @@ public sealed class DeliveryWorker : BackgroundService
         _logger.Information("Фоновый обработчик доставок запущен. WorkerId={WorkerId}, Parallelism={Parallelism}, BatchSize={BatchSize}",
             _workerId, _options.Parallelism, _options.BatchSize);
 
+        // Восстановление идёт отдельно, чтобы возврат просроченных доставок не ждал конца отправки пакета.
         var processing = Enumerable.Range(0, _options.Parallelism)
-            .Select(lane => ProcessLoopAsync(lane, stoppingToken));
-        await Task.WhenAll(processing.Append(RecoveryLoopAsync(stoppingToken)));
+            .Select(lane => RunLoopAsync(lane, stoppingToken));
+        await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken)));
     }
 
-    private async Task ProcessLoopAsync(int lane, CancellationToken ct)
+    private async Task RunLoopAsync(int? processingLane, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             try
             {
+                // Свой scope на итерацию даёт каждой параллельной задаче отдельный DbContext.
                 await using var scope = _scopeFactory.CreateAsyncScope();
                 var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
-                var captured = await processor.CaptureBatchAsync(_options.BatchSize, _workerId, _options.LockDuration, ct);
+                if (processingLane is null)
+                {
+                    var released = await processor.ReleaseExpiredLocksAsync(ct);
+                    if (released > 0)
+                        _logger.Information("Возвращено просроченных доставок: {Count}", released);
 
+                    await Task.Delay(_options.RecoveryInterval, ct);
+                    continue;
+                }
+
+                var captured = await processor.CaptureBatchAsync(_options.BatchSize, _workerId, _options.LockDuration, ct);
                 if (captured.Count == 0)
                 {
                     await Task.Delay(_options.IdleDelay, ct);
@@ -77,8 +86,12 @@ public sealed class DeliveryWorker : BackgroundService
             }
             catch (Exception exception)
             {
-                _logger.Error(exception, "Ошибка обработки доставок. WorkerId={WorkerId}, Lane={Lane}",
-                    _workerId, lane);
+                if (processingLane is { } lane)
+                    _logger.Error(exception, "Ошибка обработки доставок. WorkerId={WorkerId}, Lane={Lane}",
+                        _workerId, lane);
+                else
+                    _logger.Error(exception, "Ошибка прохода recovery: возврат просроченных доставок и сверка кампаний");
+
                 await DelayAfterErrorAsync(ct);
             }
         }
@@ -104,6 +117,7 @@ public sealed class DeliveryWorker : BackgroundService
                 return;
             }
 
+            // Сокращаем остаток на время запроса к БД и запас перед истечением закрепления.
             var safetyMargin = TimeSpan.FromTicks(Math.Min(TimeSpan.FromSeconds(5).Ticks,
                 _options.LockDuration.Ticks / 10));
             var remaining = await MeasuredOperation.Run(Operation.LeaseCheck, async () =>
@@ -120,6 +134,7 @@ public sealed class DeliveryWorker : BackgroundService
                 return;
             }
 
+            // Запрашиваем отмену обработки при остановке воркера или исчерпании оставшегося времени.
             using var leaseCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
             leaseCancellation.CancelAfter(remaining);
             try
@@ -145,32 +160,6 @@ public sealed class DeliveryWorker : BackgroundService
         {
             if (!enteredService) PerformanceMetrics.Count(Event.ProcessingFinished, outcome);
             PerformanceMetrics.Duration(Operation.ProcessingTotal, outcome, _timeProvider.GetElapsedTime(start).TotalMilliseconds);
-        }
-    }
-
-    private async Task RecoveryLoopAsync(CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                await using var scope = _scopeFactory.CreateAsyncScope();
-                var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
-                var released = await processor.ReleaseExpiredLocksAsync(ct);
-                if (released > 0)
-                    _logger.Information("Возвращено просроченных доставок: {Count}", released);
-
-                await Task.Delay(_options.RecoveryInterval, ct);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception exception)
-            {
-                _logger.Error(exception, "Ошибка возврата просроченных доставок");
-                await DelayAfterErrorAsync(ct);
-            }
         }
     }
 

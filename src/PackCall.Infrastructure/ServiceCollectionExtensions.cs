@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using PackCall.Core.Entities;
 using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
@@ -26,7 +27,7 @@ namespace PackCall.Infrastructure
 
         private static IServiceCollection AddRepositories(this IServiceCollection services) => services
             .AddScoped<ICampaingRepository, CampaignRepository>()
-            .AddScoped<IRecipientRepository, RecipientRepository>()
+            .AddScoped<IContactRepository, ContactRepository>()
             .AddScoped<IDeliveryRepository, DeliveryRepository>();
 
         public static IServiceCollection AddCampaignManagement(this IServiceCollection services) => services
@@ -35,14 +36,28 @@ namespace PackCall.Infrastructure
         public static IServiceCollection AddDeliveryProcessing(this IServiceCollection services, Hosting.TestOperatorSettings settings)
         {
             services.AddRepositories()
-                .AddScoped<IDeliveryProcessingService, DeliveryProcessingService>()
+                .AddChannelOperators(settings)
+                .AddScoped<DeliveryProcessingService>(provider => new DeliveryProcessingService(
+                    provider.GetRequiredService<IDeliveryRepository>(),
+                    provider.GetRequiredService<ICampaingRepository>(),
+                    channel => provider.GetKeyedService<IMessageSender>(channel),
+                    provider.GetRequiredService<IDeliveryStatusJournal>(),
+                    provider.GetService<TimeProvider>()))
+                .AddScoped<IDeliveryProcessingService>(provider => provider.GetRequiredService<DeliveryProcessingService>())
                 .AddSingleton<PackCall.Core.ILeaseClock, PostgresLeaseClock>()
-                .AddSingleton<IDeliveryStatusJournal, DeliveryStatusJournal>()
-                .AddSingleton(new SendPolicy(settings.SimulateErrors));
+                .AddSingleton<IDeliveryStatusJournal, DeliveryStatusJournal>();
+            return services;
+        }
+
+        public static IServiceCollection AddChannelOperators(this IServiceCollection services, Hosting.TestOperatorSettings settings)
+        {
+            services.AddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
             if (settings.Mode == Hosting.TestSenderMode.Inprocess)
-                services.AddSingleton<IOperatorRandom, OperatorRandom>().AddSingleton<IMessageSender, MockEmailSender>();
+                services.AddSingleton<IOperatorRandom, OperatorRandom>()
+                    .AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (provider, _) =>
+                        new MockEmailSender(provider.GetRequiredService<IOperatorRandom>(), settings.SimulateErrors));
             else
-                services.AddSingleton<IMessageSender>(_ => new HttpTestEmailSender(settings));
+                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (_, _) => new HttpTestEmailSender(settings));
             return services;
         }
     }
