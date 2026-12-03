@@ -42,3 +42,46 @@ docker @telegramCompose down --volumes
 ```powershell
 dotnet test tests/PackCall.Test --filter 'FullyQualifiedName~TelegramOperator'
 ```
+
+## Живая проверка
+
+Откройте личный чат своего бота и нажмите `/start`. В игнорируемом Git файле
+`.env` задайте `TELEGRAM_BOT_TOKEN` и числовой `TELEGRAM_TEST_CHAT_ID` этого
+чата. Используйте отдельное имя Compose-проекта для пустой тестовой БД.
+
+```powershell
+$liveCompose = @('compose', '--env-file', 'docker-compose.env', '--env-file', '.env',
+    '-p', 'packcall-telegram-live', '-f', 'docker-compose.yml', '-f', 'docker-compose.telegram-live.yml')
+docker @liveCompose up --build -d --wait
+$api = 'http://' + (docker @liveCompose port packcall.api 8080)
+```
+
+API доступен на случайном порту loopback-интерфейса. Compose передаёт токен
+только Worker. Worker проверяет токен через `getMe` и завершает запуск с
+безопасным кодом ошибки, если Bot API не подтвердил его. HTTP-трассировка
+сетевого стека и полный вывод `docker compose config` могут включать токен,
+поэтому для приёмки достаточно журналов сервисов. [Telegram Bot API](https://core.telegram.org/bots/api#getme).
+
+В PowerShell укажите тот же chat ID, что в `.env`, и создайте кампанию с одним контактом.
+
+```powershell
+$chatId = 'числовой ID тестового чата'
+$contactBody = @{ channels = @(@{ channel = 'telegram'; address = $chatId }) } | ConvertTo-Json -Depth 4
+$contact = Invoke-RestMethod "$api/api/contacts" -Method Post -ContentType application/json -Body $contactBody
+$campaignBody = @{
+    name = 'Telegram live smoke'
+    messageText = 'PackCall Telegram live smoke'
+    selection = 'contactIds'
+    contactIds = @($contact.id)
+    channels = @('telegram')
+} | ConvertTo-Json -Depth 4
+$campaign = Invoke-RestMethod "$api/api/campaigns" -Method Post -ContentType application/json -Body $campaignBody
+Invoke-RestMethod "$api/api/campaigns/$($campaign.id)/start" -Method Post
+Invoke-RestMethod "$api/api/campaigns/$($campaign.id)/deliveries"
+docker @liveCompose logs packcall.worker
+```
+
+После обработки проверьте одну доставку `Sent` и запись Worker
+`Telegram accepted delivery … with message ID …` с тем же ID доставки.
+Запись содержит идентификаторы доставки и сообщения. Для адресов вне разрешённого
+чата Worker возвращает `TelegramChatNotAllowed` без вызова Bot API.

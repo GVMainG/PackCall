@@ -45,7 +45,9 @@ Wire-спеллинг (AD-7) использует PascalCase для статус
 ## Каналы кампании
 
 - `GET /api/channels` возвращает `200` и `["email","telegram"]`. Список отражает каналы модели.
-  Оператор `email` выбирается через `TEST_SENDER_MODE`. Оператор Telegram подключается в локальном режиме `fake`. [Настройка стенда](../../tests/acceptance/telegram/README.md).
+  Оператор `email` выбирается через `TEST_SENDER_MODE`. Telegram поддерживает
+  локальный режим `fake` и режим `live` для одного явно указанного тестового чата.
+  [Настройка стенда](../../tests/acceptance/telegram/README.md).
 - `POST /api/campaigns` принимает непустые `name` и `messageText`, обязательные
   `selection` (`all` или `contactIds`) и непустой массив `channels` (`email`, `telegram`).
   Режим `all` допускает отсутствие `contactIds` или `null`. Режим `contactIds` требует

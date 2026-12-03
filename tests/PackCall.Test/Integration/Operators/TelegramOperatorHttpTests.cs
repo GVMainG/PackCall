@@ -37,6 +37,26 @@ public class TelegramOperatorHttpTests
         Assert.Equal(SendResult.Success(), await sender.SendAsync(Request, default));
     }
 
+    [Fact]
+    public async Task LiveChatGuardOnlySendsToConfiguredChat()
+    {
+        var requests = 0;
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            Interlocked.Increment(ref requests);
+            using var body = await JsonDocument.ParseAsync(context.Request.Body);
+            Assert.Equal(12345L, body.RootElement.GetProperty("chat_id").GetInt64());
+            Assert.False(body.RootElement.TryGetProperty("allow_paid_broadcast", out _));
+            await context.Response.WriteAsync(SuccessBody);
+        });
+
+        using var sender = new TelegramSender(server.Url, 12345L);
+        Assert.Equal(SendResult.Failure("TelegramChatNotAllowed"), await sender.SendAsync(Request, default));
+        Assert.Equal(0, Volatile.Read(ref requests));
+        Assert.Equal(SendResult.Success(), await sender.SendAsync(Request with { Address = "12345" }, default));
+        Assert.Equal(1, Volatile.Read(ref requests));
+    }
+
     [Theory]
     [InlineData(400, "TelegramValidation")]
     [InlineData(403, "TelegramRejected")]

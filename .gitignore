@@ -391,3 +391,6 @@ FodyWeavers.xsd
 /docs/**/*.snk
 # Python tooling caches
 .pytest_cache/
+
+# Local secrets and Compose settings
+/.env

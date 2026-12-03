@@ -12,13 +12,15 @@ namespace PackCall.Core.Test;
 [Trait("Module", "Operators")]
 public class TelegramOperatorTests
 {
-    internal static TelegramOperatorSettings Parse(string? mode, string? url = null, string? token = null) =>
+    internal static TelegramOperatorSettings Parse(string? mode, string? url = null, string? token = null,
+        string? chatId = null) =>
         TelegramOperatorSettings.Parse(new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string, string?>
             {
                 ["TELEGRAM_SEND_MODE"] = mode,
                 ["TELEGRAM_API_BASE_URL"] = url,
-                ["TELEGRAM_BOT_TOKEN"] = token
+                ["TELEGRAM_BOT_TOKEN"] = token,
+                ["TELEGRAM_TEST_CHAT_ID"] = chatId
             }).Build());
 
     [Theory]
@@ -33,6 +35,39 @@ public class TelegramOperatorTests
         var availability = provider.GetRequiredService<IChannelOperatorAvailability>();
         Assert.False(availability.HasOperator(ContactChannel.Telegram));
         Assert.True(availability.HasOperator(ContactChannel.Email));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("https://api.telegram.org/")]
+    public void LiveApiAdvertisesTelegramWithoutCredentials(string? baseUrl)
+    {
+        var settings = Parse("live", baseUrl, chatId: "12345");
+        using var provider = new ServiceCollection()
+            .AddChannelOperators(new(TestSenderMode.Inprocess, false))
+            .AddTelegramOperator(settings)
+            .BuildServiceProvider();
+
+        Assert.Equal(12345L, settings.LiveChatId);
+        Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Email));
+        Assert.Null(provider.GetKeyedService<IMessageSender>(ContactChannel.Telegram));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("123:token-marker/unsafe-path")]
+    public async Task LiveWorkerRejectsMissingOrUnsafeTokenBeforeHttp(string? token)
+    {
+        var settings = Parse("live", chatId: "12345");
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["TELEGRAM_BOT_TOKEN"] = token }).Build();
+
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(
+            () => settings.ValidateLiveEndpointAsync(configuration));
+        Assert.Equal("TelegramInvalidBotToken", error.Message);
+        Assert.Null(error.InnerException);
     }
 
     [Theory]
@@ -54,7 +89,10 @@ public class TelegramOperatorTests
     [Theory]
     [InlineData("mode-marker", "http://localhost/path-marker", "token-marker", "TelegramInvalidMode")]
     [InlineData("", "http://localhost/path-marker", null, "TelegramInvalidMode")]
-    [InlineData("live", "https://api.telegram.org", "token-marker", "TelegramLiveUnsupported")]
+    [InlineData("live", null, "token-marker", "TelegramInvalidTestChatId")]
+    [InlineData("live", "http://api.telegram.org", "token-marker", "TelegramInvalidBaseUrl")]
+    [InlineData("live", "https://api.telegram.org/other", "token-marker", "TelegramInvalidBaseUrl")]
+    [InlineData("live", "https://localhost", "token-marker", "TelegramInvalidBaseUrl")]
     [InlineData("fake", "http://localhost/path-marker", "token-marker", "TelegramFakeTokenForbidden")]
     [InlineData("fake", "http://localhost/path-marker", " ", "TelegramFakeTokenForbidden")]
     [InlineData("fake", null, null, "TelegramInvalidBaseUrl")]

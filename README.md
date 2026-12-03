@@ -16,7 +16,8 @@ Worker захватывает доставки активных кампаний
 десятичной форме. Адрес уникален в пределах канала. Замена набора применяется целиком
 и сохраняет снимки сформированных доставок.
 
-Отправка через Telegram доступна на локальном стенде в режиме `fake`. [Запуск и проверка](tests/acceptance/telegram/README.md).
+Для демо без токена используйте [смешанную кампанию с тестовым email и Telegram fake](docs/evidence/beta4/offline-demo-sm4.md#повторить-один-сценарий).
+Для интеграционных проверок доступна [локальная приёмка Telegram](tests/acceptance/telegram/README.md).
 См. [контракт API контактов](docs/api/README.md#api-контактов).
 См. [контракт каналов кампании](docs/api/README.md#каналы-кампании).
 См. [решения по модели контактов и снимкам](docs/adr/0001-contact-model-selection-snapshot.md).
@@ -122,6 +123,14 @@ created=$(curl --fail-with-body -sS -i -H 'Content-Type: application/json' \
 `docker-compose.override.yml` публикует API на `8080` и БД на `5432`.
 Для проверок внешнего тестового email-оператора есть отдельные
 `docker-compose.test-http.yml` и `docker-compose.test-http.env`.
+
+Для локальных секретов скопируйте `docker-compose.env` в `.env` в корне проекта
+и заполните нужные переменные. Git и сборка Docker исключают `.env`. Compose
+читает его по умолчанию и передаёт сервисам переменные, перечисленные в их
+конфигурации. При запуске через `dotnet` переменные задаются в окружении процесса.
+Для одной живой тестовой отправки через Telegram настройте
+[`TELEGRAM_BOT_TOKEN` и `TELEGRAM_TEST_CHAT_ID`](tests/acceptance/telegram/README.md#живая-проверка).
+Режим `live` подключается отдельным файлом Compose.
 Более полный перечень проверок —
 [`tests/README.md`](tests/README.md); зависимости Python (`jsonschema`, `pytest`) —
 [`scripts/performance/requirements.txt`](scripts/performance/requirements.txt).

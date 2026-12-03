@@ -2,14 +2,19 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
+using PackCall.Infrastructure.Hosting;
 
 namespace PackCall.Infrastructure.Sending;
 
-public sealed class TelegramSender(Uri endpoint) : IMessageSender, IDisposable
+public sealed class TelegramSender(Uri endpoint, long? allowedChatId = null, ILogger<TelegramSender>? logger = null)
+    : IMessageSender, IDisposable
 {
-    private readonly OperatorHttpTransport _transport = new(endpoint, TimeSpan.FromSeconds(5), useProxy: false);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
+    private static readonly JsonDocumentOptions ResponseOptions = new() { AllowDuplicateProperties = false };
+    private readonly OperatorHttpTransport _transport = new(endpoint, RequestTimeout, useProxy: false);
 
     public async Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
     {
@@ -19,42 +24,79 @@ public sealed class TelegramSender(Uri endpoint) : IMessageSender, IDisposable
             || chatId == 0)
             throw new TestOperatorValidationException();
 
+        if (allowedChatId is { } allowed && chatId != allowed)
+            return SendResult.Failure("TelegramChatNotAllowed");
+
         return await _transport.SendAsync(
             () => new StringContent(JsonSerializer.Serialize(new { chat_id = chatId, text = request.MessageText }),
-                Encoding.UTF8, "application/json"), ReadResponseAsync, ct);
+                Encoding.UTF8, "application/json"),
+            (response, deadline, cancellationToken) => ReadResponseAsync(response, deadline, cancellationToken, request.DeliveryId), ct);
     }
 
-    private static async Task<SendResult> ReadResponseAsync(HttpResponseMessage response,
-        CancellationToken deadline, CancellationToken ct)
+    internal static async Task VerifyBotAsync(Uri endpoint, CancellationToken ct)
+    {
+        using var transport = new OperatorHttpTransport(endpoint, RequestTimeout, useProxy: false);
+        try
+        {
+            await transport.SendAsync(static () => new StringContent("{}", Encoding.UTF8, "application/json"),
+                ReadBotAsync, ct);
+        }
+        catch (TestOperatorException error)
+        {
+            throw new PackCallConfigurationException($"TelegramGetMeFailed ({error.Message})");
+        }
+    }
+
+    private static async Task<SendResult> ReadBotAsync(HttpResponseMessage response, CancellationToken deadline, CancellationToken ct)
+    {
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.NotFound)
+            throw new PackCallConfigurationException("TelegramBotTokenRejected");
+        if ((int)response.StatusCode >= 500) throw new TestOperatorServiceException();
+        if (response.StatusCode != HttpStatusCode.OK) throw new TestOperatorProtocolException();
+
+        using var json = await OperatorHttpTransport.ReadJsonAsync(response.Content, deadline, ResponseOptions);
+        ct.ThrowIfCancellationRequested();
+        if (TryReadResult(json.RootElement, out var bot)
+            && bot.TryGetProperty("is_bot", out var isBot) && isBot.ValueKind == JsonValueKind.True)
+            return SendResult.Success();
+        throw new TestOperatorProtocolException();
+    }
+
+    private async Task<SendResult> ReadResponseAsync(HttpResponseMessage response,
+        CancellationToken deadline, CancellationToken ct, Guid deliveryId)
     {
         var status = response.StatusCode;
         if ((int)status >= 500) throw new TestOperatorServiceException();
         if (status is not (HttpStatusCode.OK or HttpStatusCode.BadRequest or HttpStatusCode.Forbidden))
             throw new TestOperatorProtocolException();
 
-        using var json = await OperatorHttpTransport.ReadJsonAsync(response.Content, deadline,
-            new JsonDocumentOptions { AllowDuplicateProperties = false });
+        using var json = await OperatorHttpTransport.ReadJsonAsync(response.Content, deadline, ResponseOptions);
         ct.ThrowIfCancellationRequested();
-        return Classify(status, json.RootElement);
-    }
-
-    private static SendResult Classify(HttpStatusCode status, JsonElement root)
-    {
-        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("ok", out var ok))
-            throw new TestOperatorProtocolException();
-
-        if (status == HttpStatusCode.OK && ok.ValueKind == JsonValueKind.True
-            && root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object
+        var root = json.RootElement;
+        if (status == HttpStatusCode.OK && TryReadResult(root, out var result)
             && result.TryGetProperty("message_id", out var id) && id.ValueKind == JsonValueKind.Number
             && id.TryGetInt64(out var messageId) && messageId > 0)
+        {
+            logger?.LogInformation("Telegram accepted delivery {DeliveryId} with message ID {TelegramMessageId}",
+                deliveryId, messageId);
             return SendResult.Success();
+        }
 
-        if (status != HttpStatusCode.OK && ok.ValueKind == JsonValueKind.False
+        if (status != HttpStatusCode.OK && root.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False
             && root.TryGetProperty("error_code", out var error) && error.ValueKind == JsonValueKind.Number
             && error.TryGetInt32(out var errorCode) && errorCode == (int)status)
             return SendResult.Failure(status == HttpStatusCode.BadRequest ? "TelegramValidation" : "TelegramRejected");
 
         throw new TestOperatorProtocolException();
+    }
+
+    private static bool TryReadResult(JsonElement root, out JsonElement result)
+    {
+        result = default;
+        return root.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
+            && root.TryGetProperty("result", out result) && result.ValueKind == JsonValueKind.Object;
     }
 
     public void Dispose() => _transport.Dispose();
