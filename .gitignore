@@ -376,6 +376,8 @@ FodyWeavers.xsd
 
 /.agents
 /_bmad
+# Skills install lock stays local, like .agents/
+/skills-lock.json
 
 # --- Documentation and evidence are versioned proof (Story 1.1) ---
 # docs/** must stay committable: generic rules above (artifacts/, *.log) must not swallow
