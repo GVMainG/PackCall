@@ -191,6 +191,12 @@ beta3_compose up -d --build &&
 - [`docs/adr/`](docs/adr/) — архитектурные решения (ADR 0001–0003).
 - [`docs/api/openapi.v1.json`](docs/api/openapi.v1.json) — контракт API (baseline).
 
+### Локальное планирование BMAD
+
+PackCall использует BMAD 7.1.0 с модулями `core-tools` и `method`. В новом чате Codex из корня проекта вызови `$bmad status`. Для работы с инициативой и её тикетами используй `$bmad-agent-po` (Sofia).
+
+Активная инициатива — `_bmad-output/initiative-packcall/`. В ней находятся PRD, архитектура, дорожная карта, дерево `tickets/` и архив исходников `archive-v6/`. Установка, настройки и материалы планирования хранятся локально и исключены из Git.
+
 ## CI
 
 CI — GitHub Actions, workflow `.github/workflows/ci.yml`.
