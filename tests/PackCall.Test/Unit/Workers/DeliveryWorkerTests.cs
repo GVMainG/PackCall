@@ -132,7 +132,7 @@ public class DeliveryWorkerTests
             var now = DateTime.UtcNow;
             for (var i = 0; i < count; i++)
             {
-                var delivery = Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", now);
+                var delivery = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", now);
                 delivery.SetCapturedForTest(workerId, now + lockDuration, now);
                 deliveries.Add(delivery);
                 Captured.Add(delivery);
@@ -209,12 +209,12 @@ public class DeliveryWorkerTests
                 return Task.FromResult<IReadOnlyList<Delivery>>([]);
 
             var now = DateTime.UtcNow;
-            var delivery = Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", now);
+            var delivery = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", now);
             delivery.SetCapturedForTest(workerId, now + lockDuration, now);
             if (!firstSendFails)
                 return Task.FromResult<IReadOnlyList<Delivery>>([delivery]);
 
-            var first = Delivery.Create(delivery.CampaignId, Guid.NewGuid(), "first@example.com", now);
+            var first = DeliveryTestData.CreateDelivery(delivery.CampaignId, Guid.NewGuid(), "first@example.com", now);
             first.SetCapturedForTest(workerId, now + lockDuration, now);
             _failedDeliveryId = first.Id;
             return Task.FromResult<IReadOnlyList<Delivery>>([first, delivery]);

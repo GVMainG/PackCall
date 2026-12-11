@@ -185,7 +185,7 @@ public sealed class DeliveryMeasurementTests
         var campaign = Campaign.Create("synthetic", "synthetic");
         campaign.StatusFromDraftToInProgress();
         await campaigns.Create(campaign, default);
-        var delivery = Delivery.Create(campaign.Id, Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
+        var delivery = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         deliveries.Add(delivery);
         delivery.SetCapturedForTest("worker", DateTime.UtcNow.AddMinutes(2));
         return new(new(deliveries, campaigns, _ => sender, journal, time), deliveries, sender, journal, delivery, campaigns);

@@ -33,7 +33,7 @@ public class DeliveryProcessingServiceTests
 
     private Delivery AddWaitingDelivery(Campaign campaign)
     {
-        var delivery = Delivery.Create(campaign.Id, Guid.NewGuid(), "user@example.com", DateTime.UtcNow);
+        var delivery = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "user@example.com", DateTime.UtcNow);
         _deliveryRepository.Add(delivery);
         return delivery;
     }

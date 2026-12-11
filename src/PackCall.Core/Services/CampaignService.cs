@@ -18,7 +18,7 @@ public sealed class CampaignService(
         var (contacts, channelSnapshot) = ValidateSelection(contactIds, channels, ct);
         var campaign = CreateFormingCampaign(name, messageText);
         if (!await campaignRepository.CreateWithSnapshotAsync(campaign, contacts, channelSnapshot, ct))
-            throw new ArgumentException(CampaignContactsNotFoundException.Reason, nameof(contactIds));
+            throw new CampaignContactsNotFoundException();
         return campaign.Id;
     }
 

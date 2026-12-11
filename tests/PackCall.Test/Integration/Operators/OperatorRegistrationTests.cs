@@ -33,7 +33,7 @@ public class OperatorRegistrationTests : OperatorTestBase
         var deliveries=new FakeDeliveryRepository();var campaigns=new FakeCampaignRepository(deliveries);
         var campaign=Campaign.Create("Policy","text");campaign.StatusFromDraftToInProgress();
         await campaigns.Create(campaign,default);
-        var delivery=Delivery.Create(campaign.Id,Guid.NewGuid(),"test@example.test",DateTime.UtcNow);deliveries.Add(delivery);
+        var delivery=DeliveryTestData.CreateDelivery(campaign.Id,Guid.NewGuid(),"test@example.test",DateTime.UtcNow);deliveries.Add(delivery);
         var services=new ServiceCollection().AddDeliveryProcessing(settings);
         services.AddSingleton<IDeliveryRepository>(deliveries).AddSingleton<ICampaignRepository>(campaigns)
             .AddSingleton<IDeliveryStatusJournal>(new FakeJournal())

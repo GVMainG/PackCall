@@ -98,7 +98,7 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
 
         var campaign = _store[campaignId];
         var deliveries = contacts.Where(contact => contact.Channels.Any(channel => channel.Channel == ContactChannel.Email))
-            .Select(contact => Delivery.Create(campaign, contact, DateTime.UtcNow)).ToArray();
+            .Select(contact => DeliveryTestData.CreateDelivery(campaign, contact, DateTime.UtcNow)).ToArray();
         foreach (var delivery in deliveries)
             _deliveries!.Add(delivery);
         return Task.FromResult(deliveries.Length);
