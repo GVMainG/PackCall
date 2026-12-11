@@ -122,7 +122,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
         var id = await campaigns.CreateCampaignSnapshotAsync("Draft", "Text", [contact.Id], [ContactChannel.Email], default);
         var campaign = (await campaigns.GetCampaignAsync(id, default))!;
         campaign.StatusFromFormingToDraft();
-        var repository = scope.ServiceProvider.GetRequiredService<ICampaingRepository>();
+        var repository = scope.ServiceProvider.GetRequiredService<ICampaignRepository>();
         Assert.True(await repository.TryUpdateStatusAsync(campaign, CampaignStatus.Forming, default));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => campaigns.FormDeliveriesFromSnapshotAsync(id, default));
@@ -162,8 +162,8 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
         await using var writer = _provider!.CreateAsyncScope();
         var db = writer.ServiceProvider.GetRequiredService<AppDbContext>();
         await db.Database.OpenConnectionAsync(ct);
-        var repository = writer.ServiceProvider.GetRequiredService<ICampaingRepository>();
-        var campaign = (await repository.Get(id, ct))!;
+        var repository = writer.ServiceProvider.GetRequiredService<ICampaignRepository>();
+        var campaign = (await repository.GetAsync(id, ct))!;
         Assert.Equal(CampaignStatus.Forming, campaign.Status);
         campaign.StatusFromFormingToDraft();
         var transition = repository.TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
@@ -172,7 +172,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
         await transaction.RollbackAsync(ct);
         Assert.Equal(1, await formation);
         Assert.True(await transition);
-        Assert.Equal(CampaignStatus.Draft, (await repository.Get(id, ct))!.Status);
+        Assert.Equal(CampaignStatus.Draft, (await repository.GetAsync(id, ct))!.Status);
         Assert.Equal(DeliveryStatus.Waiting, (await db.Deliveries.AsNoTracking().SingleAsync(ct)).DeliveryStatus);
     }
 

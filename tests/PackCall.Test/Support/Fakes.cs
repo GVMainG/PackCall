@@ -6,7 +6,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Core.Test;
 
-internal sealed class FakeCampaignRepository : ICampaingRepository
+internal sealed class FakeCampaignRepository : ICampaignRepository
 {
     private readonly Dictionary<Guid, Campaign> _store = new();
     private readonly Dictionary<Guid, CampaignStatus> _statuses = new();
@@ -29,7 +29,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     public Action? OnTryUpdateStatus { get; set; }
     public Action<Campaign, Guid[]?, IReadOnlyList<string>>? OnCreateSnapshot { get; set; }
 
-    public Task<Campaign?> Get(Guid id, CancellationToken ct)
+    public Task<Campaign?> GetAsync(Guid id, CancellationToken ct)
     {
         OnGet?.Invoke();
         return Task.FromResult(_store.GetValueOrDefault(id));
@@ -40,7 +40,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
 
     public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
     {
-        var campaign = await Get(id, ct);
+        var campaign = await GetAsync(id, ct);
         if (campaign is null)
             return null;
 
@@ -107,7 +107,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
         TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
 
-    public Task<Campaign> Update(Campaign campaign, CancellationToken ct)
+    public Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct)
     {
         if (!_store.ContainsKey(campaign.Id))
             throw new KeyNotFoundException($"Кампания {campaign.Id} не найдена.");
@@ -122,7 +122,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         OnTryUpdateStatus?.Invoke();
         if (!_statuses.TryGetValue(campaign.Id, out var status) || status != expectedStatus)
             return false;
-        await Update(campaign, ct);
+        await UpdateAsync(campaign, ct);
         return true;
     }
 
@@ -137,7 +137,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
                     delivery.DeliveryStatus is DeliveryStatus.Waiting or DeliveryStatus.InProgress))
                 continue;
             campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
-            await Update(campaign, ct);
+            await UpdateAsync(campaign, ct);
             completed++;
         }
         return completed;

@@ -115,7 +115,7 @@ public sealed class DeliveryMeasurementTests
     {
         using var collector = Collector();
         var fixture = await Create(true);
-        var first = Assert.IsType<Campaign>(await fixture.Campaigns.Get(fixture.Delivery.CampaignId, default));
+        var first = Assert.IsType<Campaign>(await fixture.Campaigns.GetAsync(fixture.Delivery.CampaignId, default));
         fixture.Delivery.StatusFromInProgressToSent(DateTime.UtcNow);
         var second = Campaign.Create("second", "synthetic");
         second.StatusFromDraftToInProgress();
@@ -136,7 +136,7 @@ public sealed class DeliveryMeasurementTests
     {
         using var collector = Collector();
         var fixture = await Create(true);
-        var campaign = Assert.IsType<Campaign>(await fixture.Campaigns.Get(fixture.Delivery.CampaignId, default));
+        var campaign = Assert.IsType<Campaign>(await fixture.Campaigns.GetAsync(fixture.Delivery.CampaignId, default));
         campaign.StatusFromInProgressToPaused(DateTime.UtcNow);
         if (missingOwner) fixture.Delivery.SetCapturedForTest(null!, DateTime.UtcNow.AddMinutes(1));
         await fixture.Service.ProcessAsync(fixture.Delivery, default);

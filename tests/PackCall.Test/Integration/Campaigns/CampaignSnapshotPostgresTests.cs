@@ -58,7 +58,7 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
         Assert.Equal("Explicit", persisted.Name);
         Assert.Equal("Text", persisted.MessageText);
         persisted.StatusFromFormingToDraft();
-        var repository = observer.ServiceProvider.GetRequiredService<ICampaingRepository>();
+        var repository = observer.ServiceProvider.GetRequiredService<ICampaignRepository>();
         Assert.True(await repository.TryUpdateStatusAsync(persisted, CampaignStatus.Forming, default));
         await campaigns.UpdateCampaignAsync(id, "Edited", "Updated text", default);
         await AssertSnapshot(db, id, [chosen.Id], [ContactChannel.Email, ContactChannel.Telegram], CampaignStatus.Draft);

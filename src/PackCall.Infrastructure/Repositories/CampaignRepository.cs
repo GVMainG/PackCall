@@ -6,9 +6,9 @@ using PackCall.Core.Repositorys;
 
 namespace PackCall.Infrastructure.Repositories;
 
-public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory<AppDbContext> factory) : ICampaingRepository
+public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory<AppDbContext> factory) : ICampaignRepository
 {
-    public Task<Campaign?> Get(Guid id, CancellationToken ct) =>
+    public Task<Campaign?> GetAsync(Guid id, CancellationToken ct) =>
         dbContext.Campaigns
             .AsNoTracking()
             .SingleOrDefaultAsync(campaign => campaign.Id == id, ct);
@@ -16,7 +16,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
     public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var campaign = await Get(id, ct);
+        var campaign = await GetAsync(id, ct);
         if (campaign is null)
             return null;
 
@@ -79,7 +79,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return true;
     }
 
-    public async Task<Campaign> Update(Campaign campaign, CancellationToken ct)
+    public async Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(campaign);
 

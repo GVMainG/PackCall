@@ -7,7 +7,7 @@ namespace PackCall.Core.Services;
 
 // Управляет жизненным циклом кампании и формирует очередь доставок для её аудитории.
 public sealed class CampaignService(
-    ICampaingRepository campaignRepository,
+    ICampaignRepository campaignRepository,
     IDeliveryRepository deliveryRepository,
     IContactRepository recipientRepository,
     IChannelOperatorAvailability operators) : ICampaignService
@@ -98,7 +98,7 @@ public sealed class CampaignService(
         var campaign = await GetRequiredCampaignAsync(campaignId, ct);
         campaign.UpdateDetails(name, messageText, DateTime.UtcNow);
         ct.ThrowIfCancellationRequested();
-        return await campaignRepository.Update(campaign, ct);
+        return await campaignRepository.UpdateAsync(campaign, ct);
     }
 
     public async Task<bool> DeleteCampaignAsync(Guid campaignId, CancellationToken ct)
@@ -160,14 +160,14 @@ public sealed class CampaignService(
         if (await deliveryRepository.HasPendingDeliveriesAsync(saved.Id, CancellationToken.None))
             return saved;
 
-        var current = await campaignRepository.Get(saved.Id, CancellationToken.None);
+        var current = await campaignRepository.GetAsync(saved.Id, CancellationToken.None);
         if (current?.Status != CampaignStatus.InProgress)
             return current ?? saved;
 
         current.StatusFromInProgressToCompleted(DateTime.UtcNow);
         if (await campaignRepository.TryUpdateStatusAsync(current, CampaignStatus.InProgress, CancellationToken.None))
             return current;
-        return await campaignRepository.Get(saved.Id, CancellationToken.None) ?? saved;
+        return await campaignRepository.GetAsync(saved.Id, CancellationToken.None) ?? saved;
     }
 
     private async Task<Campaign> SaveStatusChangeAsync(Campaign campaign, CampaignStatus previousStatus, CancellationToken ct)
@@ -190,7 +190,7 @@ public sealed class CampaignService(
     public async Task<Campaign?> GetCampaignAsync(Guid campaignId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return await campaignRepository.Get(campaignId, ct);
+        return await campaignRepository.GetAsync(campaignId, ct);
     }
 
     public Task<CampaignDetails?> GetCampaignDetailsAsync(Guid campaignId, CancellationToken ct) =>

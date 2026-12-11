@@ -228,10 +228,10 @@ public class CampaignPausePostgresTests : PostgresTestBase
         var id = await CreateStartedCampaignAsync();
         await using var first = _provider!.CreateAsyncScope();
         await using var second = _provider!.CreateAsyncScope();
-        var firstRepository = first.ServiceProvider.GetRequiredService<ICampaingRepository>();
-        var secondRepository = second.ServiceProvider.GetRequiredService<ICampaingRepository>();
-        var paused = Assert.IsType<Campaign>(await firstRepository.Get(id, CancellationToken.None));
-        var completed = Assert.IsType<Campaign>(await secondRepository.Get(id, CancellationToken.None));
+        var firstRepository = first.ServiceProvider.GetRequiredService<ICampaignRepository>();
+        var secondRepository = second.ServiceProvider.GetRequiredService<ICampaignRepository>();
+        var paused = Assert.IsType<Campaign>(await firstRepository.GetAsync(id, CancellationToken.None));
+        var completed = Assert.IsType<Campaign>(await secondRepository.GetAsync(id, CancellationToken.None));
         paused.StatusFromInProgressToPaused(DateTime.UtcNow);
         completed.StatusFromInProgressToCompleted(DateTime.UtcNow);
 
@@ -240,7 +240,7 @@ public class CampaignPausePostgresTests : PostgresTestBase
             secondRepository.TryUpdateStatusAsync(completed, CampaignStatus.InProgress, CancellationToken.None));
 
         Assert.Single(results, updated => updated);
-        var current = Assert.IsType<Campaign>(await firstRepository.Get(id, CancellationToken.None));
+        var current = Assert.IsType<Campaign>(await firstRepository.GetAsync(id, CancellationToken.None));
         Assert.Equal(results[0] ? CampaignStatus.Paused : CampaignStatus.Completed, current.Status);
         Assert.False(await firstRepository.TryUpdateStatusAsync(results[0] ? completed : paused,
             CampaignStatus.InProgress, CancellationToken.None));
