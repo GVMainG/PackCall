@@ -22,7 +22,6 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
             deliveries.OnFormSnapshotDeliveries = FormEmailDeliveriesAsync;
     }
 
-    public int CreateCount { get; private set; }
     public int UpdateCount { get; private set; }
     public Action? OnGet { get; set; }
     public Action? AfterCreate { get; set; }
@@ -67,7 +66,6 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         _statuses[campaign.Id] = campaign.Status;
         foreach (var delivery in campaign.Deliveries)
             _deliveries?.Add(delivery);
-        CreateCount++;
         AfterCreate?.Invoke();
         return Task.FromResult(campaign);
     }
