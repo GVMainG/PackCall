@@ -51,7 +51,8 @@ public sealed class DeliveryRepository(
         int batchSize,
         string workerId,
         TimeSpan lockDuration,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? channel = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
@@ -62,7 +63,8 @@ public sealed class DeliveryRepository(
         var waiting = (int)DeliveryStatus.Waiting;
         var inProgress = (int)DeliveryStatus.InProgress;
         var campaignInProgress = (int)CampaignStatus.InProgress;
-        var channels = ContactChannel.SupportedChannels.Where(operators.HasOperator).ToArray();
+        var channels = ContactChannel.SupportedChannels.Where(registered =>
+            (channel is null || registered == channel) && operators.HasOperator(registered)).ToArray();
         if (channels.Length == 0)
             return [];
 
@@ -101,6 +103,23 @@ public sealed class DeliveryRepository(
                 """)
             .AsNoTracking()
             .ToListAsync(ct);
+    }
+
+    public async Task<bool> DeferCapturedAsync(
+        Guid deliveryId, string workerId, DateTime lockExpiresAt, TimeSpan retryAfter, CancellationToken ct)
+    {
+        var updated = await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            WITH locked AS MATERIALIZED (
+                SELECT id, lock_expires_at FROM deliveries
+                WHERE id = {deliveryId} AND delivery_status = {(int)DeliveryStatus.InProgress}
+                  AND worker_id = {workerId} AND lock_expires_at = {lockExpiresAt}
+                FOR UPDATE
+            )
+            UPDATE deliveries SET lock_expires_at = clock_timestamp() + {retryAfter},
+                                  updated_at = clock_timestamp()
+            FROM locked WHERE deliveries.id = locked.id AND locked.lock_expires_at > clock_timestamp()
+            """, ct);
+        return updated == 1;
     }
 
     public async Task<IReadOnlyList<Delivery>> ReleaseExpiredLocksAsync(

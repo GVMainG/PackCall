@@ -110,7 +110,7 @@ public sealed class WorkerMeasurementTests
             if (ProcessingObservation.Current is { } observation) observation.Outcome = Outcome.TerminalPathComplete;
             return Task.CompletedTask;
         }
-        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct) => throw new NotSupportedException();
+        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null) => throw new NotSupportedException();
         public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => throw new NotSupportedException();
         public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => throw new NotSupportedException();
     }

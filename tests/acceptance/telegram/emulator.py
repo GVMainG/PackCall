@@ -10,6 +10,7 @@ from threading import Lock
 
 SEND_PATH = "/botpackcall-fake/sendMessage"
 RATE_LIMITED, RATE_LIMITED_NO_DELAY, SLOW_REPLY, LOST_REPLY = range(900001, 900005)
+RATE_LIMITED_ONCE = 900005
 
 
 class Quotas:
@@ -21,10 +22,16 @@ class Quotas:
         self.chats = defaultdict(deque)
         self.message_id = 0
         self.tenths_of_stars = 0
+        self.retry_after_at = None
 
     def accept(self, chat_id, paid):
         with self.lock:
             now = self.clock()
+            if chat_id == RATE_LIMITED_ONCE:
+                if self.retry_after_at is None:
+                    self.retry_after_at = now + 2
+                if now < self.retry_after_at:
+                    return 429, error(429, math.ceil(self.retry_after_at - now))
             chat = self.chats[chat_id]
             group = chat_id < 0  # The fixture uses negative synthetic IDs for groups.
             for timestamps, retention in ((self.bot, 1), (chat, 60 if group else 1)):

@@ -17,7 +17,7 @@ namespace PackCall.Core.Repositorys
         /// и возвращает только успешно захваченные доставки.
         /// </summary>
         Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct);
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null);
 
         /// <summary>
         /// Атомарно возвращает доставки со статусом "Отправляется" и истёкшим сроком закрепления
@@ -30,6 +30,10 @@ namespace PackCall.Core.Repositorys
         /// <returns>Освобождённая доставка или null, если закрепление уже изменилось.</returns>
         Task<Delivery?> ReleaseCapturedAsync(
             Guid deliveryId, string workerId, DateTime lockExpiresAt, DateTime now, CancellationToken ct);
+
+        /// <summary>Назначает время возврата в очередь только для ещё действующего закрепления.</summary>
+        Task<bool> DeferCapturedAsync(
+            Guid deliveryId, string workerId, DateTime lockExpiresAt, TimeSpan retryAfter, CancellationToken ct);
 
         /// <summary>
         /// Сохраняет конечный результат только для исходного, ещё действующего закрепления.

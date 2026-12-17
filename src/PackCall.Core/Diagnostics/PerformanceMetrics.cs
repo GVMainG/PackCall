@@ -14,7 +14,7 @@ public enum Outcome
     Success, Error, Cancelled, Accepted, Rejected, Validation, Service, Protocol,
     Transport, Timeout, Other, Applied, NotApplied, TerminalPathComplete,
     StaleResult, PausedRelease, PausedNoRelease, LeaseSkipped, InvalidCapture,
-    Sent, Failed, Host, Lease
+    Sent, Failed, Host, Lease, Deferred
 }
 
 public enum Purpose { None, Capture, Terminal, Recovery, Pause }

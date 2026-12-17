@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -13,8 +14,11 @@ public sealed class TelegramSender(Uri endpoint, long? allowedChatId = null, ILo
     : IMessageSender, IDisposable
 {
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SendInterval = TimeSpan.FromMilliseconds(36);
     private static readonly JsonDocumentOptions ResponseOptions = new() { AllowDuplicateProperties = false };
     private readonly OperatorHttpTransport _transport = new(endpoint, RequestTimeout, useProxy: false);
+    private readonly SemaphoreSlim _sendGate = new(1);
+    private long _lastSend;
 
     public async Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
     {
@@ -27,10 +31,28 @@ public sealed class TelegramSender(Uri endpoint, long? allowedChatId = null, ILo
         if (allowedChatId is { } allowed && chatId != allowed)
             return SendResult.Failure("TelegramChatNotAllowed");
 
-        return await _transport.SendAsync(
-            () => new StringContent(JsonSerializer.Serialize(new { chat_id = chatId, text = request.MessageText }),
-                Encoding.UTF8, "application/json"),
-            (response, deadline, cancellationToken) => ReadResponseAsync(response, deadline, cancellationToken, request.DeliveryId), ct);
+        await _sendGate.WaitAsync(ct);
+        Task<SendResult> pending;
+        try
+        {
+            while (true)
+            {
+                var delay = SendInterval - Stopwatch.GetElapsedTime(_lastSend);
+                if (delay <= TimeSpan.Zero) break;
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), ct);
+            }
+            ct.ThrowIfCancellationRequested();
+            pending = _transport.SendAsync(
+                () => new StringContent(JsonSerializer.Serialize(new { chat_id = chatId, text = request.MessageText }),
+                    Encoding.UTF8, "application/json"),
+                (response, deadline, cancellationToken) => ReadResponseAsync(response, deadline, cancellationToken, request.DeliveryId), ct);
+            _lastSend = Stopwatch.GetTimestamp();
+        }
+        finally
+        {
+            _sendGate.Release();
+        }
+        return await pending;
     }
 
     internal static async Task VerifyBotAsync(Uri endpoint, CancellationToken ct)
@@ -67,7 +89,7 @@ public sealed class TelegramSender(Uri endpoint, long? allowedChatId = null, ILo
     {
         var status = response.StatusCode;
         if ((int)status >= 500) throw new TestOperatorServiceException();
-        if (status is not (HttpStatusCode.OK or HttpStatusCode.BadRequest or HttpStatusCode.Forbidden))
+        if (status is not (HttpStatusCode.OK or HttpStatusCode.BadRequest or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests))
             throw new TestOperatorProtocolException();
 
         using var json = await OperatorHttpTransport.ReadJsonAsync(response.Content, deadline, ResponseOptions);
@@ -77,8 +99,9 @@ public sealed class TelegramSender(Uri endpoint, long? allowedChatId = null, ILo
             && result.TryGetProperty("message_id", out var id) && id.ValueKind == JsonValueKind.Number
             && id.TryGetInt64(out var messageId) && messageId > 0)
         {
-            logger?.LogInformation("Telegram accepted delivery {DeliveryId} with message ID {TelegramMessageId}",
-                deliveryId, messageId);
+            if (allowedChatId is not null)
+                logger?.LogInformation("Telegram accepted delivery {DeliveryId} with message ID {TelegramMessageId}",
+                    deliveryId, messageId);
             return SendResult.Success();
         }
 
@@ -86,7 +109,18 @@ public sealed class TelegramSender(Uri endpoint, long? allowedChatId = null, ILo
             && root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False
             && root.TryGetProperty("error_code", out var error) && error.ValueKind == JsonValueKind.Number
             && error.TryGetInt32(out var errorCode) && errorCode == (int)status)
-            return SendResult.Failure(status == HttpStatusCode.BadRequest ? "TelegramValidation" : "TelegramRejected");
+        {
+            if (status != HttpStatusCode.TooManyRequests)
+                return SendResult.Failure(status == HttpStatusCode.BadRequest ? "TelegramValidation" : "TelegramRejected");
+            if (root.TryGetProperty("parameters", out var parameters) && parameters.ValueKind == JsonValueKind.Object
+                && parameters.TryGetProperty("retry_after", out var retry) && retry.ValueKind == JsonValueKind.Number
+                && retry.TryGetInt32(out var seconds) && seconds > 0)
+            {
+                logger?.LogInformation("TelegramRateLimited: доставка {DeliveryId}, повтор через {RetryAfterSeconds} с",
+                    deliveryId, seconds);
+                return SendResult.RateLimited(TimeSpan.FromSeconds(seconds));
+            }
+        }
 
         throw new TestOperatorProtocolException();
     }
@@ -99,5 +133,9 @@ public sealed class TelegramSender(Uri endpoint, long? allowedChatId = null, ILo
             && root.TryGetProperty("result", out result) && result.ValueKind == JsonValueKind.Object;
     }
 
-    public void Dispose() => _transport.Dispose();
+    public void Dispose()
+    {
+        _transport.Dispose();
+        _sendGate.Dispose();
+    }
 }

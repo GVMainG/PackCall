@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
@@ -73,6 +74,8 @@ public class TelegramOperatorHttpTests
 
     [Theory]
     [InlineData(429, """{"ok":false,"error_code":429}""", "TestOperatorProtocol")]
+    [InlineData(429, """{"ok":false,"error_code":429,"parameters":{"retry_after":-1}}""", "TestOperatorProtocol")]
+    [InlineData(429, """{"ok":true,"error_code":429,"parameters":{"retry_after":2}}""", "TestOperatorProtocol")]
     [InlineData(500, SuccessBody, "TestOperatorService")]
     [InlineData(201, SuccessBody, "TestOperatorProtocol")]
     [InlineData(400, """{"ok":false,"error_code":403}""", "TestOperatorProtocol")]
@@ -123,6 +126,36 @@ public class TelegramOperatorHttpTests
         using var sender = Sender(server.Url);
         await Assert.ThrowsAsync<TestOperatorProtocolException>(() => sender.SendAsync(Request, default));
         Assert.Equal(0, Volatile.Read(ref redirected));
+    }
+
+    [Fact]
+    public async Task RateLimitResponseCarriesProviderDelay()
+    {
+        await using var server = await OperatorServer.Start(context =>
+        {
+            context.Response.StatusCode = 429;
+            return context.Response.WriteAsync("""{"ok":false,"error_code":429,"parameters":{"retry_after":123}}""");
+        });
+        using var sender = Sender(server.Url);
+
+        var result = await sender.SendAsync(Request, default);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(TimeSpan.FromSeconds(123), result.RetryAfter);
+    }
+
+    [Fact]
+    public async Task ConcurrentSendsThroughOneOperatorArePaced()
+    {
+        await using var server = await OperatorServer.Start(context => context.Response.WriteAsync(SuccessBody));
+        using var sender = Sender(server.Url);
+        Assert.True((await sender.SendAsync(Request, default)).IsSuccess);
+
+        var started = Stopwatch.GetTimestamp();
+        var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => sender.SendAsync(Request, default)));
+
+        Assert.All(results, result => Assert.True(result.IsSuccess));
+        Assert.True(Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(165));
     }
 
     [Theory]

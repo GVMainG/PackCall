@@ -6,7 +6,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from emulator import LOST_REPLY, RATE_LIMITED, RATE_LIMITED_NO_DELAY, SLOW_REPLY
+from emulator import LOST_REPLY, RATE_LIMITED_NO_DELAY, RATE_LIMITED_ONCE, SLOW_REPLY
 
 
 def request(url, payload=None):
@@ -44,7 +44,7 @@ def main():
     def worker_logs():
         return compose("logs", "--no-color", "packcall.worker")
 
-    def check_campaign(case, chat_id, exception=None):
+    def check_campaign(case, chat_id, exception=None, *, completes_after_retry=False):
         email = f"telegram-{uuid4().hex}@example.test"
         contact = request(api + "/contacts", {"channels": [
             {"channel": "email", "address": email}, {"channel": "telegram", "address": str(chat_id)},
@@ -65,15 +65,16 @@ def main():
         request(path + "/start", {})
         if exception:
             wait_for(lambda: worker_logs().count(exception) > before, case)
-        expected = {email: "Sent", str(chat_id): "InProgress" if exception else "Sent"}
+        remains_pending = exception and not completes_after_retry
+        expected = {email: "Sent", str(chat_id): "InProgress" if remains_pending else "Sent"}
         wait_for(lambda: deliveries() == expected, f"{case} expected {expected}")
-        status = "InProgress" if exception else "Completed"
+        status = "InProgress" if remains_pending else "Completed"
         wait_for(lambda: request(path)["campaign"]["status"] == status, f"{case}: {status}")
         print(f"PASS {case}: {expected[email]} / {expected[str(chat_id)]}", flush=True)
 
     wait_for(lambda: request(api + "/channels") == ["email", "telegram"], "API readiness")
     check_campaign("mixed_success", 100000 + uuid4().int % 800000)
-    check_campaign("mixed_429_retry_after", RATE_LIMITED, "TestOperatorProtocolException")
+    check_campaign("mixed_429_retry_after", RATE_LIMITED_ONCE, "TelegramRateLimited", completes_after_retry=True)
     check_campaign("mixed_429_no_retry_after", RATE_LIMITED_NO_DELAY, "TestOperatorProtocolException")
     check_campaign("mixed_lost_reply", LOST_REPLY, "TestOperatorTransportException")
     check_campaign("mixed_timeout", SLOW_REPLY, "TestOperatorTimeoutException")

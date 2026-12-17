@@ -61,7 +61,8 @@ namespace PackCall.Infrastructure
                 services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (provider, _) =>
                     new TelegramSender(verifiedLiveEndpoint, chatId, provider.GetRequiredService<ILogger<TelegramSender>>()));
             else if (settings.Endpoint is { } endpoint)
-                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (_, _) => new TelegramSender(endpoint));
+                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (provider, _) =>
+                    new TelegramSender(endpoint, logger: provider.GetService<ILogger<TelegramSender>>()));
             else if (settings.LiveChatId is not null)
                 services.AddSingleton<IChannelOperatorAvailability>(provider =>
                     new KeyedChannelOperatorAvailability(provider.GetRequiredService<IServiceProviderIsKeyedService>(),

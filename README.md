@@ -18,6 +18,8 @@ Worker захватывает доставки активных кампаний
 
 Для демо без токена используйте [смешанную кампанию с тестовым email и Telegram fake](docs/evidence/beta4/offline-demo-sm4.md#повторить-один-сценарий).
 Для интеграционных проверок доступна [локальная приёмка Telegram](tests/acceptance/telegram/README.md).
+Telegram-оператор выдерживает паузу между запросами и откладывает повтор по
+`retry_after`, когда Bot API подтверждает ограничение ответом `429`.
 См. [контракт API контактов](docs/api/README.md#api-контактов).
 См. [контракт каналов кампании](docs/api/README.md#каналы-кампании).
 См. [решения по модели контактов и снимкам](docs/adr/0001-contact-model-selection-snapshot.md).

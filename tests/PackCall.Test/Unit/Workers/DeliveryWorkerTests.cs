@@ -8,6 +8,7 @@ using PackCall.Infrastructure.Sending;
 using PackCall.Worker.Background;
 using PackCall.Core;
 using PackCall.Core.Entities;
+using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using Serilog;
 
@@ -55,10 +56,10 @@ public class DeliveryWorkerTests
     }
 
     [Theory]
-    [InlineData(1, 10)]
-    [InlineData(2, 3)]
-    [InlineData(3, 1)]
-    public async Task Worker_ProcessesJsonConfiguredBatchesWithLimitedParallelism(int parallelism, int batchSize)
+    [InlineData(1, 10, true)]
+    [InlineData(2, 3, false)]
+    [InlineData(3, 1, true)]
+    public async Task Worker_ProcessesJsonConfiguredBatchesWithLimitedParallelism(int parallelism, int batchSize, bool telegramEnabled)
     {
         using var json = new MemoryStream(Encoding.UTF8.GetBytes($$"""
             { "DeliveryWorker": { "Parallelism": {{parallelism}}, "BatchSize": {{batchSize}} } }
@@ -72,13 +73,21 @@ public class DeliveryWorkerTests
             .BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
         using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
-            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger);
+            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
+            operators: telegramEnabled ? new BothOperators() : new EmailOperatorAvailability());
 
         await worker.StartAsync(CancellationToken.None);
         try
         {
             await processor.AllLanesStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(parallelism * batchSize, processor.Captured.Count);
+            if (telegramEnabled && parallelism > 1)
+            {
+                Assert.Single(processor.Channels, channel => channel == ContactChannel.Telegram);
+                Assert.Equal(parallelism - 1, processor.Channels.Count(channel => channel == ContactChannel.Email));
+            }
+            else
+                Assert.All(processor.Channels, channel => Assert.Null(channel));
 
             processor.ContinueProcessing.TrySetResult();
             await processor.AllProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -117,17 +126,19 @@ public class DeliveryWorkerTests
         public ConcurrentBag<Delivery> Captured { get; } = [];
         public ConcurrentBag<Guid> ProcessedIds { get; } = [];
         public ConcurrentBag<int> RequestedBatchSizes { get; } = [];
+        public ConcurrentBag<string?> Channels { get; } = [];
         public ConcurrentBag<int> ConcurrentProcessingCounts { get; } = [];
         public TaskCompletionSource AllLanesStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ContinueProcessing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AllProcessed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-            int requestedBatchSize, string workerId, TimeSpan lockDuration, CancellationToken ct)
+            int requestedBatchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null)
         {
             RequestedBatchSizes.Add(requestedBatchSize);
             var batch = Interlocked.Increment(ref _batches);
             var count = batch <= parallelism ? requestedBatchSize : batch == parallelism + 1 ? 1 : 0;
+            if (batch <= parallelism) Channels.Add(channel);
             var deliveries = new List<Delivery>();
             var now = DateTime.UtcNow;
             for (var i = 0; i < count; i++)
@@ -202,7 +213,7 @@ public class DeliveryWorkerTests
         public DeliveryStatus ProcessedStatus { get; private set; }
 
         public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct)
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null)
         {
             RequestedBatchSize = batchSize;
             if (Interlocked.Exchange(ref _captured, 1) != 0)
@@ -242,5 +253,10 @@ public class DeliveryWorkerTests
     private sealed class TestClock : ILeaseClock
     {
         public Task<DateTime> GetUtcNowAsync(CancellationToken ct) => Task.FromResult(DateTime.UtcNow);
+    }
+
+    private sealed class BothOperators : IChannelOperatorAvailability
+    {
+        public bool HasOperator(string channel) => ContactChannel.SupportedChannels.Contains(channel);
     }
 }

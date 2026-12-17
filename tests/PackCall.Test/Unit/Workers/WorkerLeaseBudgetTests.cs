@@ -109,7 +109,7 @@ public class WorkerLeaseBudgetTests
         public List<Delivery> Sent { get; } = [];
         public List<Delivery> Batch { get; } = [];
         public TaskCompletionSource NextCapture { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int size, string owner, TimeSpan duration, CancellationToken ct)
+        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int size, string owner, TimeSpan duration, CancellationToken ct, string? channel = null)
         {
             if (Interlocked.Increment(ref _capture) > 1)
             {
