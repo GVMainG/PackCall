@@ -1,5 +1,4 @@
 using System.Text.Json;
-using PackCall.Core.Sending;
 
 namespace PackCall.Infrastructure.Sending;
 
@@ -13,8 +12,8 @@ internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool
         AllowAutoRedirect = false, UseCookies = false, UseProxy = useProxy, ActivityHeadersPropagator = null
     });
 
-    public async Task<SendResult> SendAsync(Func<HttpContent> createContent,
-        Func<HttpResponseMessage, CancellationToken, CancellationToken, Task<SendResult>> readResponse,
+    public async Task<TResult> SendAsync<TResult>(Func<HttpContent> createContent,
+        Func<HttpResponseMessage, CancellationToken, CancellationToken, Task<TResult>> readResponse,
         CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);

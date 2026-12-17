@@ -22,6 +22,14 @@ namespace PackCall.Infrastructure
         {
             base.OnModelCreating(modelBuilder);
 
+            modelBuilder.SharedTypeEntity<Dictionary<string, object>>("TelegramBotQuota", entity =>
+            {
+                entity.ToTable("telegram_bot_quotas");
+                entity.IndexerProperty<long>("bot_id").ValueGeneratedNever();
+                entity.IndexerProperty<DateTime>("next_request_at");
+                entity.HasKey("bot_id");
+            });
+
             // Сопоставление кампании с таблицей
             modelBuilder.Entity<Campaign>(entity =>
             {

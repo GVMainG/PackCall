@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
@@ -17,7 +16,28 @@ public class TelegramOperatorHttpTests
         Channel = ContactChannel.Telegram, Address = "-9223372036854775808", MessageText = "Исходный <текст>\n🚀"
     };
 
-    private static TelegramSender Sender(Uri baseUrl) => new(TelegramOperatorTests.Parse("fake", baseUrl.AbsoluteUri).Endpoint!);
+    private static TelegramSender Sender(Uri baseUrl, TestQuota? quota = null) =>
+        new(TelegramOperatorTests.Parse("fake", baseUrl.AbsoluteUri).Endpoint!, quota ?? new TestQuota());
+
+    private sealed class TestQuota : ITelegramQuota
+    {
+        public int Permits { get; private set; }
+        public TimeSpan? RetryAfter { get; private set; }
+        public bool PauseFails { get; init; }
+
+        public Task WaitForPermitAsync(CancellationToken ct)
+        {
+            Permits++;
+            return Task.CompletedTask;
+        }
+
+        public Task PauseAsync(TimeSpan retryAfter, CancellationToken ct)
+        {
+            RetryAfter = retryAfter;
+            if (PauseFails) throw new Npgsql.NpgsqlException("test-quota-write");
+            return Task.CompletedTask;
+        }
+    }
 
     [Fact]
     public async Task SendsNumericChatIdAndOriginalTextToFixedEndpoint()
@@ -51,9 +71,11 @@ public class TelegramOperatorHttpTests
             await context.Response.WriteAsync(SuccessBody);
         });
 
-        using var sender = new TelegramSender(server.Url, 12345L);
+        var quota = new TestQuota();
+        using var sender = new TelegramSender(server.Url, quota, 12345L);
         Assert.Equal(SendResult.Failure("TelegramChatNotAllowed"), await sender.SendAsync(Request, default));
         Assert.Equal(0, Volatile.Read(ref requests));
+        Assert.Equal(0, quota.Permits);
         Assert.Equal(SendResult.Success(), await sender.SendAsync(Request with { Address = "12345" }, default));
         Assert.Equal(1, Volatile.Read(ref requests));
     }
@@ -128,34 +150,25 @@ public class TelegramOperatorHttpTests
         Assert.Equal(0, Volatile.Read(ref redirected));
     }
 
-    [Fact]
-    public async Task RateLimitResponseCarriesProviderDelay()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RateLimitResponseCarriesProviderDelayEvenIfRecordingSharedPauseFails(bool pauseFails)
     {
         await using var server = await OperatorServer.Start(context =>
         {
             context.Response.StatusCode = 429;
             return context.Response.WriteAsync("""{"ok":false,"error_code":429,"parameters":{"retry_after":123}}""");
         });
-        using var sender = Sender(server.Url);
+        var quota = new TestQuota { PauseFails = pauseFails };
+        using var sender = Sender(server.Url, quota);
 
         var result = await sender.SendAsync(Request, default);
 
         Assert.False(result.IsSuccess);
         Assert.Equal(TimeSpan.FromSeconds(123), result.RetryAfter);
-    }
-
-    [Fact]
-    public async Task ConcurrentSendsThroughOneOperatorArePaced()
-    {
-        await using var server = await OperatorServer.Start(context => context.Response.WriteAsync(SuccessBody));
-        using var sender = Sender(server.Url);
-        Assert.True((await sender.SendAsync(Request, default)).IsSuccess);
-
-        var started = Stopwatch.GetTimestamp();
-        var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => sender.SendAsync(Request, default)));
-
-        Assert.All(results, result => Assert.True(result.IsSuccess));
-        Assert.True(Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(165));
+        Assert.Equal(1, quota.Permits);
+        Assert.Equal(result.RetryAfter, quota.RetryAfter);
     }
 
     [Theory]

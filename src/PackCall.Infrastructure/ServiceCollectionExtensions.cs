@@ -55,14 +55,16 @@ namespace PackCall.Infrastructure
         }
 
         public static IServiceCollection AddTelegramOperator(this IServiceCollection services, Hosting.TelegramOperatorSettings settings,
-            Uri? verifiedLiveEndpoint = null)
+            (Uri Endpoint, long BotId)? liveBot = null)
         {
-            if (settings.LiveChatId is { } chatId && verifiedLiveEndpoint is not null)
+            if (settings.LiveChatId is { } chatId && liveBot is { } bot)
                 services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (provider, _) =>
-                    new TelegramSender(verifiedLiveEndpoint, chatId, provider.GetRequiredService<ILogger<TelegramSender>>()));
+                    new TelegramSender(bot.Endpoint, new PostgresTelegramQuota(provider.GetRequiredService<IDbContextFactory<AppDbContext>>(),
+                        bot.BotId), chatId, provider.GetRequiredService<ILogger<TelegramSender>>()));
             else if (settings.Endpoint is { } endpoint)
                 services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (provider, _) =>
-                    new TelegramSender(endpoint, logger: provider.GetService<ILogger<TelegramSender>>()));
+                    new TelegramSender(endpoint, new PostgresTelegramQuota(provider.GetRequiredService<IDbContextFactory<AppDbContext>>(),
+                        botId: 0), logger: provider.GetService<ILogger<TelegramSender>>()));
             else if (settings.LiveChatId is not null)
                 services.AddSingleton<IChannelOperatorAvailability>(provider =>
                     new KeyedChannelOperatorAvailability(provider.GetRequiredService<IServiceProviderIsKeyedService>(),

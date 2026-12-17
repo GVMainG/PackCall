@@ -294,6 +294,19 @@ namespace PackCall.Infrastructure.Migrations
                     b.ToTable("delivery_status_journal", (string)null);
                 });
 
+            modelBuilder.Entity("TelegramBotQuota", b =>
+                {
+                    b.Property<long>("bot_id")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("next_request_at")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("bot_id");
+
+                    b.ToTable("telegram_bot_quotas", (string)null);
+                });
+
             modelBuilder.Entity("PackCall.Core.Entities.CampaignChannel", b =>
                 {
                     b.HasOne("PackCall.Core.Entities.Campaign", null)
