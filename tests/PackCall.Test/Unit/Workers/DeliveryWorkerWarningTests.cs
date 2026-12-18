@@ -24,34 +24,21 @@ public sealed class DeliveryWorkerWarningTests
 {
     private readonly IDeliveryProcessingService _processor = A.Fake<IDeliveryProcessingService>(options => options.Strict());
 
-    [Fact]
-    public async Task InvalidCaptureWarningIsReadableRussian()
+    [Theory]
+    [InlineData("other", 60, "Захваченная доставка", "не закреплена за воркером")]
+    [InlineData("worker", -60, "Закрепление доставки", "истекает до начала обработки")]
+    public async Task WarningIsReadableRussian(string owner, double offsetSeconds, string expected1, string expected2)
     {
         var sink = new CaptureSink();
         using var services = new ServiceCollection().BuildServiceProvider();
         using var worker = CreateWorker(services, sink);
         var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
-        row.SetCapturedForTest("other", DateTime.UtcNow.AddMinutes(1));
+        row.SetCapturedForTest(owner, DateTime.UtcNow.AddSeconds(offsetSeconds));
 
         await Invoke(worker, _processor, new TestLeaseClock(), row, CancellationToken.None);
 
         Assert.Contains(sink.Messages, message =>
-            message.Contains("Захваченная доставка") && message.Contains("не закреплена за воркером"));
-    }
-
-    [Fact]
-    public async Task ExpiredLeaseWarningIsReadableRussian()
-    {
-        var sink = new CaptureSink();
-        using var services = new ServiceCollection().BuildServiceProvider();
-        using var worker = CreateWorker(services, sink);
-        var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
-        row.SetCapturedForTest("worker", DateTime.UtcNow.AddMinutes(-1));
-
-        await Invoke(worker, _processor, new TestLeaseClock(), row, CancellationToken.None);
-
-        Assert.Contains(sink.Messages, message =>
-            message.Contains("Закрепление доставки") && message.Contains("истекает до начала обработки"));
+            message.Contains(expected1) && message.Contains(expected2));
     }
 
     [Fact]
