@@ -73,9 +73,9 @@ public sealed class WorkerMeasurementTests
         Assert.Equal(1, window.Counters[new((int)Event.ProcessingFinished, invalidOwner ? Outcome.InvalidCapture : Outcome.LeaseSkipped, Purpose.None)].Delta);
     }
 
-    private static Task Invoke(DeliveryWorker worker, IDeliveryProcessingService processor, ILeaseClock clock, Delivery row) =>
+    private static Task Invoke(DeliveryWorker worker, IDeliveryProcessingService processor, ILeaseClock clock, Delivery row, CancellationToken token = default) =>
         (Task)typeof(DeliveryWorker).GetMethod("ProcessCapturedAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .Invoke(worker, [processor, clock, row, CancellationToken.None])!;
+            .Invoke(worker, [processor, clock, row, token])!;
 
     [Theory]
     [InlineData(false, false)]
@@ -106,8 +106,7 @@ public sealed class WorkerMeasurementTests
                 }
                 return waiting;
             });
-        var task = (Task)typeof(DeliveryWorker).GetMethod("ProcessCapturedAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .Invoke(worker, [_processor, new TestLeaseClock(() => dbNow), row, cancellation.Token])!;
+        var task = Invoke(worker, _processor, new TestLeaseClock(() => dbNow), row, cancellation.Token);
         if (afterStart) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
         else if (host) await Assert.ThrowsAsync<OperationCanceledException>(() => task);
         else await task.WaitAsync(TimeSpan.FromSeconds(5));

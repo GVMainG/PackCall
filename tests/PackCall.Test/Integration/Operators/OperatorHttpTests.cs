@@ -100,6 +100,9 @@ public class OperatorHttpTests
     [InlineData(200, "{\"result\":\"rejected\",\"code\":\"AcceptedByProvider\"}", "application/json", typeof(TestOperatorProtocolException))]
     [InlineData(200, "{\"result\":\"accepted\",\"code\":\"AcceptedByProvider\",\"extra\":1}", "application/json", typeof(TestOperatorProtocolException))]
     [InlineData(200, "{\"result\":\"accepted\",\"code\":\"AcceptedByProvider\"}", "text/plain", typeof(TestOperatorProtocolException))]
+    [InlineData(200, "{\"result\":\"accepted\",\"result\":\"accepted\",\"code\":\"AcceptedByProvider\"}", "application/json", typeof(TestOperatorProtocolException))]
+    [InlineData(200, "[]", "application/json", typeof(TestOperatorProtocolException))]
+    [InlineData(200, "{\"result\":1,\"code\":\"AcceptedByProvider\"}", "application/json", typeof(TestOperatorProtocolException))]
     public async Task ErrorsNeverBecomeConfirmedResults(int status, string body, string contentType, Type error)
     {
         await using var server = await OperatorServer.Start(async context => {
