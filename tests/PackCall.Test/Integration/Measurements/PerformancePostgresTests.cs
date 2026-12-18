@@ -92,7 +92,8 @@ public class PerformancePostgresTests : PostgresTestBase
         var confirmed = committed && scenario != "unknown_commit";
         var stored = await ReadDelivery(delivery.Id);
         Assert.Equal(committed ? scenario == "rejected" ? DeliveryStatus.Failed : DeliveryStatus.Sent : DeliveryStatus.InProgress, stored.DeliveryStatus);
-        Assert.Equal(confirmed ? 1 : 0, Count(Event.TerminalApplied, scenario == "rejected" ? Outcome.Failed : Outcome.Sent));
+        Assert.Equal(confirmed && scenario != "rejected" ? 1 : 0, Count(Event.TerminalApplied, Outcome.Sent));
+        Assert.Equal(confirmed && scenario == "rejected" ? 1 : 0, Count(Event.TerminalApplied, Outcome.Failed));
         Assert.Equal(scenario is "accepted" or "rejected" ? 1 : 0, Count(Event.ProcessingFinished, Outcome.TerminalPathComplete));
         Assert.Equal(scenario == "journal_error" ? 1 : 0, Count(Event.AfterTerminalApplied, Outcome.Error));
         if (scenario == "journal_error")
@@ -105,8 +106,6 @@ public class PerformancePostgresTests : PostgresTestBase
         else if (scenario == "journal_error") Assert.Equal("injected_terminal_journal_failure", Assert.IsType<IOException>(exception).Message);
         else if (scenario == "timeout") Assert.NotNull(exception);
         else Assert.Null(exception);
-        // A committed but unacknowledged result deliberately leaves a DB/telemetry difference of one.
-        Assert.Equal(scenario == "unknown_commit" ? 1 : 0, (committed ? 1 : 0) - (confirmed ? 1 : 0));
     }
 
     private sealed class FailingTerminalJournal(IDeliveryStatusJournal inner) : IDeliveryStatusJournal
