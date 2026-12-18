@@ -200,6 +200,10 @@ PackCall использует BMAD 7.1.0 с модулями `core-tools` и `me
 
 Активная инициатива — `_bmad-output/initiative-packcall/`. В ней находятся PRD, архитектура, дорожная карта, дерево `tickets/` и архив исходников `archive-v6/`. Установка, настройки и материалы планирования хранятся локально и исключены из Git.
 
+### Serena MCP в Codex
+
+В этой рабочей копии Serena 2.1.0 подключается только для PackCall через локальный `.codex/config.toml`. Настройки Serena для C# хранятся в `.serena/project.yml`. Оба файла исключены из Git. Для запуска нужен `uvx` в `PATH`. Открой новый сеанс Codex из доверенного корня PackCall. При первом запуске `uvx` скачает Serena и при необходимости Python 3.13.
+
 ## CI
 
 CI — GitHub Actions, workflow `.github/workflows/ci.yml`.
