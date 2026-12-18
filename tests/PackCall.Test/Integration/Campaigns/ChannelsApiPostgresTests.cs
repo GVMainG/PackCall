@@ -258,9 +258,6 @@ public sealed class ChannelsApiPostgresTests : PostgresTestBase
         var reasons = string.Join(" ", problem.GetProperty("errors").EnumerateObject()
             .SelectMany(field => field.Value.EnumerateArray()).Select(message => message.GetString()));
         Assert.Contains(reason, reasons);
-        Assert.False(await db.Campaigns.AnyAsync());
-        Assert.False(await db.CampaignContacts.AnyAsync());
-        Assert.False(await db.CampaignChannels.AnyAsync());
-        Assert.False(await db.Deliveries.AnyAsync());
+        await AssertEmptyCampaigns(db);
     }
 }

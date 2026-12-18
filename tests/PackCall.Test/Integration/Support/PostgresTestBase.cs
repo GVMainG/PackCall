@@ -120,6 +120,14 @@ public abstract class PostgresTestBase : IAsyncLifetime
         return id;
     }
 
+    private protected static async Task AssertEmptyCampaigns(AppDbContext db)
+    {
+        Assert.False(await db.Campaigns.AnyAsync());
+        Assert.False(await db.CampaignContacts.AnyAsync());
+        Assert.False(await db.CampaignChannels.AnyAsync());
+        Assert.False(await db.Deliveries.AnyAsync());
+    }
+
     private protected static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
     private protected static SendResult Result(bool success) => success ? SendResult.Success() : SendResult.Failure("declined");
     private protected async Task<Delivery> ReadDelivery(Guid id)

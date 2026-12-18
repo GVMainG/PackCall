@@ -464,12 +464,4 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
         Assert.Equal(skips, formation.GetProperty("skippedDeliveryCount").Deserialize<long?>());
         Assert.Equal(deliveries, details.GetProperty("deliveries").GetProperty("total").GetInt32());
     }
-
-    private static async Task AssertEmptyCampaigns(AppDbContext db)
-    {
-        Assert.False(await db.Campaigns.AnyAsync());
-        Assert.False(await db.CampaignContacts.AnyAsync());
-        Assert.False(await db.CampaignChannels.AnyAsync());
-        Assert.False(await db.Deliveries.AnyAsync());
-    }
 }
