@@ -213,22 +213,17 @@ public class TelegramOperatorHttpTests
     [Fact]
     public async Task TimeoutCoversResponseBodyAndPreservesCallerCancellation()
     {
-        var headersSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var server = await OperatorServer.Start(async context =>
-        {
-            await context.Response.WriteAsync("{");
-            headersSent.TrySetResult();
-            try { await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted); }
-            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
-        });
+        using var partialBodyWritten = new SemaphoreSlim(0);
+        await using var server = await OperatorServer.StartPartialResponse(partialBodyWritten);
         using var sender = Sender(server.Url);
         using var ct = new CancellationTokenSource();
         var pending = sender.SendAsync(Request, ct.Token);
-        await headersSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(await partialBodyWritten.WaitAsync(TimeSpan.FromSeconds(5)));
         ct.Cancel();
         var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.Equal(ct.Token, cancelled.CancellationToken);
         var error = await Assert.ThrowsAsync<TestOperatorTimeoutException>(() => sender.SendAsync(Request, default));
+        Assert.True(partialBodyWritten.Wait(0));
         Assert.Equal("TestOperatorTimeout", error.Message);
         Assert.Null(error.InnerException);
     }

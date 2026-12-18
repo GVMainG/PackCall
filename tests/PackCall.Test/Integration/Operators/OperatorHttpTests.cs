@@ -157,13 +157,7 @@ public class OperatorHttpTests
     public async Task TimeoutAndCancellationAfterPartialResponseBody()
     {
         using var partialBodyWritten = new SemaphoreSlim(0);
-        await using var server = await OperatorServer.Start(async context =>
-        {
-            context.Response.ContentType = "application/json";
-            await context.Response.WriteAsync("{", context.RequestAborted);
-            partialBodyWritten.Release();
-            await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted);
-        });
+        await using var server = await OperatorServer.StartPartialResponse(partialBodyWritten);
 
         using var shortDeadline = server.Sender(1);
         await Assert.ThrowsAsync<TestOperatorTimeoutException>(() =>

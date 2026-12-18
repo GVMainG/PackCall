@@ -24,6 +24,17 @@ internal sealed class OperatorServer(WebApplication app, Uri url) : IAsyncDispos
         var url=app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         return new(app,new Uri(url));
     }
+
+    public static Task<OperatorServer> StartPartialResponse(SemaphoreSlim partialBodyWritten) =>
+        Start(async context =>
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync("{", context.RequestAborted);
+            partialBodyWritten.Release();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted); }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
+        });
+
     private bool _disposed;
     public async ValueTask DisposeAsync() { if(_disposed)return; _disposed=true; await app.StopAsync(); await app.DisposeAsync(); }
 }
