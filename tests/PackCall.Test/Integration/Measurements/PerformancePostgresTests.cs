@@ -1,4 +1,5 @@
-using System.Reflection;
+using System.Text.Json;
+using FakeItEasy;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Diagnostics;
@@ -59,15 +60,32 @@ public class PerformancePostgresTests : PostgresTestBase
         });
         using var sender = server.Sender(scenario == "timeout" ? .1 : 5);
         await using var scope = _provider!.CreateAsyncScope();
-        var repository = DispatchProxy.Create<IDeliveryRepository, CommitObservationProxy>();
-        var proxy = (CommitObservationProxy)repository;
-        proxy.Target = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
-        proxy.Scenario = scenario;
+        var target = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var repository = A.Fake<IDeliveryRepository>(o => o.Wrapping(target));
+        var completion = A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._));
+        if (scenario is "stale" or "unknown_commit")
+        {
+            completion.ReturnsLazily(async (Delivery row, string? owner, DateTime? expiry, CancellationToken ct) =>
+            {
+                if (scenario == "stale") return false;
+                Assert.True(await target.TryCompleteAsync(row, owner, expiry, ct));
+                throw new IOException("injected_lost_acknowledgement");
+            });
+        }
         IDeliveryStatusJournal journal = scope.ServiceProvider.GetRequiredService<IDeliveryStatusJournal>();
         if (scenario == "journal_error") journal = new FailingTerminalJournal(journal);
         var service = new DeliveryProcessingService(repository, scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), _ => sender, journal);
         var delivery = Assert.Single(await service.CaptureBatchAsync(1, "performance-fixture", TimeSpan.FromSeconds(90), default));
-        var exception = await Record.ExceptionAsync(() => service.ProcessAsync(delivery, default));
+        var capturedOwner = delivery.WorkerId;
+        var capturedExpiry = delivery.LockExpiresAt;
+        using var processingCancellation = new CancellationTokenSource();
+        var processingToken = processingCancellation.Token;
+        var exception = await Record.ExceptionAsync(() => service.ProcessAsync(delivery, processingToken));
+        if (scenario is "stale" or "unknown_commit")
+        {
+            completion.MustHaveHappenedOnceExactly();
+            A.CallTo(() => repository.TryCompleteAsync(delivery, capturedOwner, capturedExpiry, processingToken)).MustHaveHappenedOnceExactly();
+        }
         var window = collector.Close()!;
         long Count(Event metric, Outcome outcome) => window.Counters.GetValueOrDefault(new((int)metric, outcome, Purpose.None))?.Delta ?? 0;
         var committed = scenario is "accepted" or "rejected" or "journal_error" or "unknown_commit";
@@ -77,31 +95,18 @@ public class PerformancePostgresTests : PostgresTestBase
         Assert.Equal(confirmed ? 1 : 0, Count(Event.TerminalApplied, scenario == "rejected" ? Outcome.Failed : Outcome.Sent));
         Assert.Equal(scenario is "accepted" or "rejected" ? 1 : 0, Count(Event.ProcessingFinished, Outcome.TerminalPathComplete));
         Assert.Equal(scenario == "journal_error" ? 1 : 0, Count(Event.AfterTerminalApplied, Outcome.Error));
-        if (scenario is "journal_error" or "unknown_commit" or "timeout") Assert.NotNull(exception);
+        if (scenario == "journal_error")
+        {
+            using var history = JsonDocument.Parse(await Journal(delivery.Id));
+            Assert.DoesNotContain(history.RootElement.EnumerateArray(), entry =>
+                (DeliveryStatus)entry.GetProperty("new_status").GetInt32() is DeliveryStatus.Sent or DeliveryStatus.Failed);
+        }
+        if (scenario == "unknown_commit") Assert.Equal("injected_lost_acknowledgement", Assert.IsType<IOException>(exception).Message);
+        else if (scenario == "journal_error") Assert.Equal("injected_terminal_journal_failure", Assert.IsType<IOException>(exception).Message);
+        else if (scenario == "timeout") Assert.NotNull(exception);
         else Assert.Null(exception);
         // A committed but unacknowledged result deliberately leaves a DB/telemetry difference of one.
         Assert.Equal(scenario == "unknown_commit" ? 1 : 0, (committed ? 1 : 0) - (confirmed ? 1 : 0));
-    }
-
-    public class CommitObservationProxy : DispatchProxy
-    {
-        public IDeliveryRepository Target = null!;
-        public string Scenario = "";
-        protected override object? Invoke(MethodInfo? method, object?[]? args)
-        {
-            if (method!.Name == nameof(IDeliveryRepository.TryCompleteAsync))
-            {
-                if (Scenario == "stale") return Task.FromResult(false);
-                var task = (Task<bool>)method.Invoke(Target, args)!;
-                return Scenario == "unknown_commit" ? LoseAcknowledgement(task) : task;
-            }
-            return method.Invoke(Target, args);
-        }
-        private static async Task<bool> LoseAcknowledgement(Task<bool> commit)
-        {
-            Assert.True(await commit);
-            throw new IOException("injected_lost_acknowledgement");
-        }
     }
 
     private sealed class FailingTerminalJournal(IDeliveryStatusJournal inner) : IDeliveryStatusJournal

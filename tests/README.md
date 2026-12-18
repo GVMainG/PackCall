@@ -28,6 +28,8 @@
 
 Фикстуры: HTTP servers и email JSON — `tests/acceptance/operators/fixtures/` и `tests/acceptance/operators/email-fixtures.json`; clock shim — `tests/acceptance/workers/coordination/fixtures/`. Общее C# окружение PostgreSQL и HTTP server — `tests/PackCall.Test/Integration/Support`; общие fake-объекты — `tests/PackCall.Test/Support`.
 
+Для простых подмен в `PackCall.Test` используйте FakeItEasy. Настраивайте строгие двойники через `A.Fake<T>(options => options.Strict())`, чтобы неожиданный вызов вызвал исключение. Отдельно проверяйте аргументы и число вызовов. Для одного ожидаемого вызова используйте `MustHaveHappenedOnceExactly()`, для отсутствия вызовов — `MustNotHaveHappened()`. Общие часы `TestTime` и `TestLeaseClock`, журнал `FakeJournal` и доступность операторов `TestOperators` лежат в `tests/PackCall.Test/Support`. В интеграционных тестах используйте реальные HTTP-фикстуры и PostgreSQL.
+
 Инструменты запуска, сбора и анализа, SQL, schema, examples и probe остаются в [scripts/performance](../scripts/performance/README.md). Исторические пути выходных артефактов `story-*` сохранены. Скрипты приёмки сохраняют прежние границы владения ресурсами; перед удалением стенда используйте инструкции соответствующего runner.
 
 Приёмка работает с контактами, email-каналами и снимками новой схемы. Публичный маршрут `/api/recipients` и поля `recipient_id` и `recipient_email` в запросе HTTP email-оператора сохраняют совместимость. [Контракт](../docs/api/README.md#совместимость-с-beta2). Для 300k подготовки без отправок и малого профиля см. [команды performance](../scripts/performance/README.md). Воспроизведение baseline beta.2 использует отдельный чистый checkout тега и отдельную тестовую БД.

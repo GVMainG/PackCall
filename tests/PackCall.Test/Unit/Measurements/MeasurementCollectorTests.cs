@@ -43,13 +43,20 @@ public sealed class MeasurementCollectorTests
     [Fact]
     public void MonotonicPartialAndEmptyWindowsPreserveTotalsDespiteWallClockJump()
     {
-        var clock = new Clock();
+        long ticks = 0;
+        var utc = DateTimeOffset.UnixEpoch;
+        var clock = new TestTime(() => ticks, utc: () => utc);
+        void Tick(int seconds)
+        {
+            ticks += seconds * 1000;
+            utc += TimeSpan.FromSeconds(seconds);
+        }
         using var collector = new MeasurementCollector(Options, clock);
         collector.Add(Counter, 3);
         collector.Observe(Duration, 0);
         collector.Observe(Duration, 100);
-        clock.Tick(2);
-        clock.Utc += TimeSpan.FromHours(1);
+        Tick(2);
+        utc += TimeSpan.FromHours(1);
         var first = collector.Close(true)!;
         Assert.Equal(2, first.DurationSeconds);
         Assert.True(first.ClockJump);
@@ -58,7 +65,7 @@ public sealed class MeasurementCollectorTests
         Assert.Equal(2, first.Histograms[Duration].Count);
         Assert.Equal(100, first.Histograms[Duration].Sum);
         Assert.Equal(1, first.Histograms[Duration].Buckets[0]);
-        clock.Tick(10);
+        Tick(10);
         var empty = collector.Close()!;
         Assert.Equal(new CounterWindow(0, 3), empty.Counters[Counter]);
         Assert.Equal(0, empty.Histograms[Duration].Count);
@@ -117,15 +124,5 @@ public sealed class MeasurementCollectorTests
         listener.Start();
         PerformanceMetrics.Count(Event.TerminalApplied);
         PerformanceMetrics.Duration(Operation.ResultPersist, Outcome.Applied, 1);
-    }
-
-    private sealed class Clock : TimeProvider
-    {
-        private long _ticks;
-        public DateTimeOffset Utc = DateTimeOffset.UnixEpoch;
-        public override long TimestampFrequency => 1000;
-        public override long GetTimestamp() => _ticks;
-        public override DateTimeOffset GetUtcNow() => Utc;
-        public void Tick(int seconds) { _ticks += seconds * 1000; Utc += TimeSpan.FromSeconds(seconds); }
     }
 }

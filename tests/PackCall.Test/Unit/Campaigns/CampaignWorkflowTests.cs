@@ -16,7 +16,7 @@ public class CampaignWorkflowTests
         var recipients = new FakeContactRepository();
         var campaigns = new FakeCampaignRepository(deliveries, recipients);
         recipients.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
-        var service = new CampaignService(campaigns, deliveries, recipients, new EmailOperatorAvailability());
+        var service = new CampaignService(campaigns, deliveries, recipients, new TestOperators(ContactChannel.Email));
         var sender = new FakeMessageSender();
         var processing = new DeliveryProcessingService(deliveries, campaigns, _ => sender, new FakeJournal());
         var campaign = await service.CreateCampaignAsync("Рассылка", "Сообщение", null, [ContactChannel.Email], default);
@@ -57,7 +57,7 @@ public class CampaignWorkflowTests
         recipients.Items.Add(Contact.Create([(ContactChannel.Email, "first@example.com")], DateTime.UtcNow));
         recipients.Items.Add(Contact.Create([(ContactChannel.Email, "second@example.com")], DateTime.UtcNow));
         ICampaignService campaignService = new CampaignService(campaigns, deliveries, recipients,
-            new EmailOperatorAvailability());
+            new TestOperators(ContactChannel.Email));
         var sender = new FakeMessageSender();
         var journal = new FakeJournal();
         IDeliveryProcessingService processing = new DeliveryProcessingService(deliveries, campaigns, _ => sender, journal);

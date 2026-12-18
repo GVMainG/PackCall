@@ -1,6 +1,5 @@
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
-using PackCall.Core.Journaling;
 using PackCall.Core.Services;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure.Sending;
@@ -91,13 +90,14 @@ public sealed class DeliveryMeasurementTests
     public async Task JournalDelayBelongsOnlyToJournalAndParentNotOperatorOrPersist()
     {
         using var collector = Collector();
-        var time = new Clock();
+        long ticks = 0;
+        var time = new TestTime(() => ticks);
         var fixture = await Create(true, time);
-        fixture.Sender.Handler = _ => { time.Advance(100); return SendResult.Success(); };
-        fixture.Deliveries.CompleteHandler = () => { time.Advance(200); return Task.FromResult(true); };
-        fixture.Journal.OnAppend = () => time.Advance(300);
-        fixture.Campaigns.OnGet = () => time.Advance(400);
-        fixture.Campaigns.OnTryUpdateStatus = () => time.Advance(500);
+        fixture.Sender.Handler = _ => { ticks += 100; return SendResult.Success(); };
+        fixture.Deliveries.CompleteHandler = () => { ticks += 200; return Task.FromResult(true); };
+        fixture.Journal.OnAppend = () => ticks += 300;
+        fixture.Campaigns.OnGet = () => ticks += 400;
+        fixture.Campaigns.OnTryUpdateStatus = () => ticks += 500;
         await fixture.Service.ProcessAsync(fixture.Delivery, default);
         var window = collector.Close()!;
         Assert.Equal(100, Sum(window, Operation.OperatorCall));
@@ -181,7 +181,7 @@ public sealed class DeliveryMeasurementTests
         var deliveries = new FakeDeliveryRepository();
         var campaigns = new FakeCampaignRepository(deliveries);
         var sender = new FakeMessageSender { Handler = _ => accepted ? SendResult.Success() : SendResult.Failure("SimulatedOperatorRejected") };
-        var journal = new Journal();
+        var journal = new FakeJournal();
         var campaign = Campaign.Create("synthetic", "synthetic");
         campaign.StatusFromDraftToInProgress();
         await campaigns.Create(campaign, default);
@@ -191,25 +191,5 @@ public sealed class DeliveryMeasurementTests
         return new(new(deliveries, campaigns, _ => sender, journal, time), deliveries, sender, journal, delivery, campaigns);
     }
 
-    private sealed record Fixture(DeliveryProcessingService Service, FakeDeliveryRepository Deliveries, FakeMessageSender Sender, Journal Journal, Delivery Delivery, FakeCampaignRepository Campaigns);
-    private sealed class Journal : IDeliveryStatusJournal
-    {
-        public bool Fail;
-        public Action? OnAppend;
-        public List<StatusChangeEntry> Entries = [];
-        public Task AppendAsync(StatusChangeEntry entry, CancellationToken ct)
-        {
-            OnAppend?.Invoke();
-            if (Fail) throw new IOException("secret-canary");
-            Entries.Add(entry);
-            return Task.CompletedTask;
-        }
-    }
-    private sealed class Clock : TimeProvider
-    {
-        private long _ticks;
-        public override long TimestampFrequency => 1000;
-        public override long GetTimestamp() => _ticks;
-        public void Advance(int milliseconds) => _ticks += milliseconds;
-    }
+    private sealed record Fixture(DeliveryProcessingService Service, FakeDeliveryRepository Deliveries, FakeMessageSender Sender, FakeJournal Journal, Delivery Delivery, FakeCampaignRepository Campaigns);
 }

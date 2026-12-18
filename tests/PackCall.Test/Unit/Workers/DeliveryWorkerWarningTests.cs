@@ -1,7 +1,8 @@
+using System.Collections.Concurrent;
 using System.Reflection;
+using FakeItEasy;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
 using PackCall.Core.Services;
 using PackCall.Infrastructure.Hosting;
@@ -21,6 +22,8 @@ namespace PackCall.Core.Test;
 [Trait("Module", "Workers")]
 public sealed class DeliveryWorkerWarningTests
 {
+    private readonly IDeliveryProcessingService _processor = A.Fake<IDeliveryProcessingService>(options => options.Strict());
+
     [Fact]
     public async Task InvalidCaptureWarningIsReadableRussian()
     {
@@ -30,7 +33,7 @@ public sealed class DeliveryWorkerWarningTests
         var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         row.SetCapturedForTest("other", DateTime.UtcNow.AddMinutes(1));
 
-        await Invoke(worker, new Processor(), new LeaseClock(), row, CancellationToken.None);
+        await Invoke(worker, _processor, new TestLeaseClock(), row, CancellationToken.None);
 
         Assert.Contains(sink.Messages, message =>
             message.Contains("Захваченная доставка") && message.Contains("не закреплена за воркером"));
@@ -45,7 +48,7 @@ public sealed class DeliveryWorkerWarningTests
         var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         row.SetCapturedForTest("worker", DateTime.UtcNow.AddMinutes(-1));
 
-        await Invoke(worker, new Processor(), new LeaseClock(), row, CancellationToken.None);
+        await Invoke(worker, _processor, new TestLeaseClock(), row, CancellationToken.None);
 
         Assert.Contains(sink.Messages, message =>
             message.Contains("Закрепление доставки") && message.Contains("истекает до начала обработки"));
@@ -58,9 +61,13 @@ public sealed class DeliveryWorkerWarningTests
         using var services = new ServiceCollection().BuildServiceProvider();
         using var worker = CreateWorker(services, sink);
         var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
-        row.SetCapturedForTest("worker", DateTime.UtcNow.AddSeconds(5.2));
+        var dbNow = DateTime.UtcNow;
+        row.SetCapturedForTest("worker", dbNow.AddSeconds(5.2));
 
-        await Invoke(worker, new Processor { WaitForCancellation = true }, new LeaseClock(), row, CancellationToken.None);
+        A.CallTo(() => _processor.ProcessAsync(row, A<CancellationToken>.That.Matches(ct => ct.CanBeCanceled)))
+            .ReturnsLazily((Delivery _, CancellationToken ct) => Task.Delay(Timeout.InfiniteTimeSpan, ct));
+        await Invoke(worker, _processor, new TestLeaseClock(() => dbNow), row, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        A.CallTo(_processor).MustHaveHappenedOnceExactly();
 
         Assert.Contains(sink.Messages, message =>
             message.Contains("Время закрепления доставки") && message.Contains("истекает; доставка"));
@@ -71,7 +78,7 @@ public sealed class DeliveryWorkerWarningTests
             Options.Create(new DeliveryWorkerOptions()),
             new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger(),
             new WorkerIdentity("worker"),
-            new Clock());
+            new TestTime(() => 0, utc: () => DateTimeOffset.UnixEpoch));
 
     private static Task Invoke(
         DeliveryWorker worker, IDeliveryProcessingService processor, ILeaseClock clock, Delivery row, CancellationToken token) =>
@@ -80,47 +87,8 @@ public sealed class DeliveryWorkerWarningTests
 
     private sealed class CaptureSink : ILogEventSink
     {
-        private readonly List<LogEvent> _events = [];
-
-        public IReadOnlyList<string> Messages
-        {
-            get
-            {
-                lock (_events) return _events.Select(entry => entry.RenderMessage()).ToArray();
-            }
-        }
-
-        public void Emit(LogEvent logEvent)
-        {
-            lock (_events) _events.Add(logEvent);
-        }
-    }
-
-    private sealed class Clock : TimeProvider
-    {
-        public override long TimestampFrequency => 1000;
-        public override long GetTimestamp() => 0;
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch;
-    }
-
-    private sealed class LeaseClock : ILeaseClock
-    {
-        public Task<DateTime> GetUtcNowAsync(CancellationToken ct) => Task.FromResult(DateTime.UtcNow);
-    }
-
-    private sealed class Processor : IDeliveryProcessingService
-    {
-        public bool WaitForCancellation;
-
-        public Task ProcessAsync(Delivery delivery, CancellationToken ct)
-        {
-            if (WaitForCancellation) return Task.Delay(Timeout.InfiniteTimeSpan, ct);
-            if (ProcessingObservation.Current is { } observation) observation.Outcome = Outcome.TerminalPathComplete;
-            return Task.CompletedTask;
-        }
-
-        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null) => throw new NotSupportedException();
-        public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => throw new NotSupportedException();
-        public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => throw new NotSupportedException();
+        private readonly ConcurrentQueue<LogEvent> _events = new();
+        public IEnumerable<string> Messages => _events.ToArray().Select(entry => entry.RenderMessage());
+        public void Emit(LogEvent logEvent) => _events.Enqueue(logEvent);
     }
 }
