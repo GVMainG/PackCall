@@ -125,7 +125,7 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
         await using var app = await StartApiAsync();
         using var client = CreateClient(app);
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contact = await campaigns.CreateRecipientAsync("email@example.com", ct);
         var id = await campaigns.CreateCampaignSnapshotAsync("Snapshot", "Text", [contact.Id], ["email"], ct);
 

@@ -105,6 +105,9 @@ public abstract class PostgresTestBase : IAsyncLifetime
         return new HttpClient { BaseAddress = new Uri(server.Features.Get<IServerAddressesFeature>()!.Addresses.Single()) };
     }
 
+    private protected static CampaignService GetCampaignService(AsyncServiceScope scope) =>
+        (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+
     private protected async Task<Guid> CreateStartedCampaignAsync(int recipients = 1)
     {
         await using var scope = _provider!.CreateAsyncScope();

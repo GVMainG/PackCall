@@ -3,7 +3,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
-using PackCall.Core.Services;
 using PackCall.Infrastructure;
 
 namespace PackCall.Core.Test;
@@ -16,7 +15,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task FormsExactlyTheSelectedPairsWithAddresses()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var both = await contacts.CreateAsync(Contact.Create(
             [(ContactChannel.Email, " Both@Example.com "), (ContactChannel.Telegram, " +00042 ")], DateTime.UtcNow), default);
@@ -65,7 +64,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task FormsFromFrozenAllSelectionAndReadsCurrentAddresses()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var contact = await contacts.CreateAsync(Contact.Create(
             [(ContactChannel.Email, "before@example.com"), (ContactChannel.Telegram, "42")], DateTime.UtcNow), default);
@@ -97,7 +96,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task FormationReturnsZeroWhenSelectedAddressWasRemovedBeforeFormation()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var contact = await contacts.CreateAsync(Contact.Create(
             [(ContactChannel.Email, "email@example.com"), (ContactChannel.Telegram, "42")], DateTime.UtcNow), default);
@@ -115,7 +114,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task RejectsMissingCampaignAndCampaignOutsideForming()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         await Assert.ThrowsAsync<KeyNotFoundException>(() => campaigns.FormDeliveriesFromSnapshotAsync(Guid.NewGuid(), default));
 
         var contact = await campaigns.CreateRecipientAsync("email@example.com", default);
@@ -137,7 +136,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
         using var deadline = new CancellationTokenSource(Timeout);
         var ct = deadline.Token;
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contact = await campaigns.CreateRecipientAsync("email@example.com", ct);
         var id = await campaigns.CreateCampaignSnapshotAsync("Locked", "Text", [contact.Id], [ContactChannel.Email], ct);
 
@@ -180,7 +179,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task DuplicatePairLeavesThePreviouslyStoredDeliverySetIntact()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var first = await campaigns.CreateRecipientAsync("first@example.com", default);
         var second = await contacts.CreateAsync(Contact.Create(
