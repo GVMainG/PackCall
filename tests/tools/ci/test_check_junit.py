@@ -1,6 +1,5 @@
 """Offline checks for the JUnit executed/skipped counter."""
 
-import os
 import pathlib
 import subprocess
 import sys
@@ -20,21 +19,19 @@ def junit(tests, skipped=0, failures=0, errors=0):
 
 
 class CheckJunitTests(unittest.TestCase):
-    def run_on(self, content, *arguments):
-        handle = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", suffix=".xml", delete=False
+    def run_gate(self, *arguments):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *arguments],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
         )
-        handle.write(content)
-        handle.close()
-        try:
-            return subprocess.run(
-                [sys.executable, str(SCRIPT), *arguments, handle.name],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-            )
-        finally:
-            os.unlink(handle.name)
+
+    def run_on(self, content, *arguments):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "report.xml"
+            path.write_text(content, encoding="utf-8")
+            return self.run_gate(*arguments, str(path))
 
     def test_executed_tests_pass(self):
         result = self.run_on(junit(2))
@@ -57,12 +54,7 @@ class CheckJunitTests(unittest.TestCase):
         self.assertIn("1 test(s) executed, 2 skipped", result.stdout)
 
     def test_missing_file_is_an_environment_error(self):
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), str(ROOT / "missing.xml")],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
+        result = self.run_gate(str(ROOT / "missing.xml"))
         self.assertEqual(2, result.returncode)
         self.assertIn("cannot read JUnit", result.stderr)
 

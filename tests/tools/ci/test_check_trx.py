@@ -1,6 +1,5 @@
 """Offline checks for the TRX executed/skipped counter."""
 
-import os
 import pathlib
 import subprocess
 import sys
@@ -33,14 +32,6 @@ def trx(*entries, counters=None):
 
 
 class CheckTrxTests(unittest.TestCase):
-    def with_fixture(self, content):
-        handle = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", suffix=".trx", delete=False
-        )
-        handle.write(content)
-        handle.close()
-        return handle.name
-
     def run_gate(self, *arguments):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *arguments],
@@ -50,11 +41,10 @@ class CheckTrxTests(unittest.TestCase):
         )
 
     def run_on(self, content, *arguments):
-        path = self.with_fixture(content)
-        try:
-            return self.run_gate(*arguments, path)
-        finally:
-            os.unlink(path)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "report.trx"
+            path.write_text(content, encoding="utf-8")
+            return self.run_gate(*arguments, str(path))
 
     def test_executed_tests_pass_and_are_counted(self):
         result = self.run_on(trx(("One", "Passed"), ("Two", "Passed")))
