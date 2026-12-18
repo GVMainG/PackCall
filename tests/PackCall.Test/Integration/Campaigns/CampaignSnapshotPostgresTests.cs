@@ -64,7 +64,7 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
         await campaigns.UpdateCampaignAsync(id, "Edited", "Updated text", default);
         await AssertSnapshot(db, id, [chosen.Id], [ContactChannel.Email, ContactChannel.Telegram], CampaignStatus.Draft);
         Assert.True(await campaigns.DeleteCampaignAsync(id, default));
-        await AssertNoCampaignData(db);
+        await AssertEmptyCampaigns(db);
     }
 
     [PostgresFact]
@@ -100,14 +100,14 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
         var emptyContacts = await Assert.ThrowsAsync<ArgumentException>(() =>
             campaigns.CreateCampaignSnapshotAsync("Invalid", "Text", [], [ContactChannel.Email], default));
         Assert.Equal("contactIds", emptyContacts.ParamName);
-        await AssertNoCampaignData(db);
+        await AssertEmptyCampaigns(db);
 
         foreach (string?[] channels in new string?[][] { [], ["sms"], ["Email"], [null] })
         {
             var invalidChannels = await Assert.ThrowsAsync<ArgumentException>(() =>
                 campaigns.CreateCampaignSnapshotAsync("Invalid", "Text", null, channels, default));
             Assert.Equal("channels", invalidChannels.ParamName);
-            await AssertNoCampaignData(db);
+            await AssertEmptyCampaigns(db);
         }
     }
 
@@ -124,7 +124,7 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
 
         await using var observer = _provider!.CreateAsyncScope();
         var db = observer.ServiceProvider.GetRequiredService<AppDbContext>();
-        await AssertNoCampaignData(db);
+        await AssertEmptyCampaigns(db);
         var id = await campaigns.CreateCampaignSnapshotAsync("Valid", "Text", [contact.Id], [ContactChannel.Email], default);
         await AssertSnapshot(db, id, [contact.Id], [ContactChannel.Email]);
         Assert.Equal(1, await db.Campaigns.CountAsync());
@@ -139,13 +139,5 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
         var actualChannels = await db.CampaignChannels.Where(c => c.CampaignId == id).Select(c => c.Channel).ToArrayAsync();
         Assert.Equal(channels.Order(StringComparer.Ordinal), actualChannels.Order(StringComparer.Ordinal));
         Assert.False(await db.Deliveries.AnyAsync(d => d.CampaignId == id));
-    }
-
-    private static async Task AssertNoCampaignData(AppDbContext db)
-    {
-        Assert.False(await db.Campaigns.AnyAsync());
-        Assert.False(await db.CampaignContacts.AnyAsync());
-        Assert.False(await db.CampaignChannels.AnyAsync());
-        Assert.False(await db.Deliveries.AnyAsync());
     }
 }
