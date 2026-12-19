@@ -374,9 +374,13 @@ FodyWeavers.xsd
 /tests/**/control/
 /tests/**/run-*/
 
-/.agents
+# Installed skills stay local. Keep the PackCall sync skill in the repository.
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/bmad-github-sync/
 /_bmad
-# Skills install lock stays local, like .agents/
+# Skills install lock stays local.
 /skills-lock.json
 
 # --- Documentation and evidence are versioned proof (Story 1.1) ---
