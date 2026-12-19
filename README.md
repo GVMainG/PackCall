@@ -204,49 +204,25 @@ PackCall использует BMAD 7.1.0 с модулями `core-tools` и `me
 
 В этой рабочей копии Serena 2.1.0 подключается только для PackCall через локальный `.codex/config.toml`. Настройки Serena для C# хранятся в `.serena/project.yml`. Оба файла исключены из Git. Для запуска нужен `uvx` в `PATH`. Открой новый сеанс Codex из доверенного корня PackCall. При первом запуске `uvx` скачает Serena и при необходимости Python 3.13.
 
-## CI
+## Локальные проверки
 
-CI — GitHub Actions, workflow `.github/workflows/ci.yml`.
-
-- Триггеры: pull request, push в `master`, теги `v*`, ручной запуск (`workflow_dispatch`).
-- Обязательный check: **`CI required`** — агрегирующий job. Он зелёный только тогда, когда все
-  обязательные job завершились успешно; упавший, пропущенный (skipped) или отсутствующий job —
-  ошибка, а не skip.
-- Job'ы и их отображаемые имена:
-  - `utf8_sources` — «Strict UTF-8 sources»: строгая UTF-8 исходников C#;
-  - `build_and_unit` — «Build and unit tests»: `dotnet build PackCall.slnx -c Release` и
-    unit-тесты (`--filter "Category=Unit"`); отдельный шаг проверяет по TRX, что тесты реально
-    исполнились, а не были отфильтрованы;
-  - `integration` — «Integration tests (PostgreSQL)»: сервис `postgres:18.6-alpine3.24`,
-    применение EF-миграций через `PackCall.Migrator` и интеграционные тесты
-    (`--filter "Category=Integration"`) с `PACKCALL_TEST_POSTGRES`; TRX-гейт требует
-    executed > 0 и **0 skipped**;
-  - `python_offline` — «Python offline checks»: `pip install -r scripts/performance/requirements.txt`
-    и `python -m pytest tests/tools/performance` (без внешних сервисов);
-  - `docker_build` — «Docker image builds»: сборка `PackCall.Api`, `PackCall.Worker`,
-    `PackCall.Migrator` и `PackCall.TestEmailOperator` (без push/логина);
-  - `ci_required` — «CI required»: агрегирующий обязательный check.
-- Логи и TRX: `ci-logs-<sha>-<run_id>` (сборка/unit), `integration-logs-<sha>-<run_id>`
-  (миграции/интеграционные тесты), `python-offline-logs-<sha>-<run_id>` и
-  `docker-build-logs-<sha>-<run_id>`; хранение 14 дней.
-- Локальные предпосылки: .NET SDK 10, Python 3.11+, Docker Engine.
-- Миграции применяются к схеме `public`; интеграционные тесты работают в собственных временных
-  схемах (`PostgresTestBase`). Факт применения миграции проверяет `MigrationAppliedTests`.
-- Включение обязательного check: GitHub Settings → Branches → защитить `master` и добавить
-  required check `CI required`. Это действие владельца, из репозитория не настраивается.
-
-### Тег релиза
-
-Тег выпускается только для коммита с зелёным `CI required`:
+Перед тегом проведите проверки из чистой копии целевого коммита. Нужны .NET SDK 10,
+Python 3.11+ и Docker Engine.
 
 ```bash
-export GITHUB_TOKEN=...   # не передавайте токен аргументом: он попадёт в историю shell и в ps
-python3 scripts/ci/release_gate.py --commit <40-hex-sha>
+dotnet build PackCall.slnx -c Release
+python scripts/ci/check_utf8_sources.py
+python -m unittest discover -s tests/tools/ci -p "test_*.py" -v
+python scripts/performance/postgres_tests.py
+python -m pip install -r scripts/performance/requirements.txt
+python -m pytest tests/tools/performance -q --junitxml=artifacts/python-offline.xml
+python scripts/ci/check_junit.py --forbid-skipped artifacts/python-offline.xml
+docker build -f src/PackCall.Api/Dockerfile -t packcall-api .
+docker build -f src/PackCall.Worker/Dockerfile -t packcall-worker .
+docker build -f src/PackCall.Migrator/Dockerfile -t packcall-migrator .
+docker build -f src/PackCall.TestEmailOperator/Dockerfile -t packcall-test-email-operator src/PackCall.TestEmailOperator
 ```
 
-Нужен scope `Checks: Read` (fine-grained token) или `repo` (classic PAT). Гейт падает (exit 1),
-если `CI required` отсутствует, опубликован не GitHub Actions, не завершён или не успешен, и
-(exit 2) при ошибке окружения: нет токена или репозитория, 401/403/5xx, сеть или некорректный JSON.
-Пока гейт красный, тег не ставится. Вывод гейта (check-run id, `html_url`, время завершения)
-сохраняется как evidence вехи в `docs/evidence/<tag>/`. Правила тегов и evidence —
-[`docs/EVIDENCE.md`](docs/EVIDENCE.md).
+Раннер PostgreSQL создаёт отдельную БД, применяет EF-миграции и запускает все .NET-тесты.
+Он сохраняет TRX в `artifacts/performance/<id>/full.trx` и отклоняет прогон с пропусками.
+Порядок допуска к тегу описан в [правилах выпуска](docs/releases/README.md).

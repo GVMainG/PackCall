@@ -45,7 +45,7 @@ HTTP 422, `No commit found for SHA: 15e5016dfe75f32209e57083ec4700efda094e4e`.
 `git ls-remote` не вернул тег, локальный `git show-ref` завершился с кодом 1.
 Результат `CI required` для кандидата неизвестен.
 Обычный push в `gv` сам по себе не запустит CI по текущему workflow.
-[Триггеры CI](../../../.github/workflows/ci.yml).
+[Триггеры CI на коммите выпуска](https://github.com/GVMainG/PackCall/blob/50a3ac33a6ba3cafa805bdda5b1646a5d45ffbd2/.github/workflows/ci.yml).
 
 По штатному регламенту перед тегом `release_gate.py` проверяет `CI required` на
 SHA кандидата. Согласованное выше исключение позволяет опубликовать `beta.2`
