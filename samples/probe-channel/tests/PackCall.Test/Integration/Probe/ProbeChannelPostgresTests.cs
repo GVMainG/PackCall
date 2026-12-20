@@ -34,8 +34,8 @@ namespace PackCall.Core.Test;
 [Trait("Module", "Probe")]
 public sealed class ProbeChannelPostgresTests : PostgresTestBase
 {
-    private static readonly OperatorKey AlphaKey = new("probe", "ProbeAlpha");
-    private static readonly OperatorKey BetaKey = new("probe", "ProbeBeta");
+    private static readonly OperatorKey AlphaKey = new("probe-demo", "ProbeAlpha");
+    private static readonly OperatorKey BetaKey = new("probe-demo", "ProbeBeta");
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(2);
 
     [PostgresFact]
@@ -47,14 +47,14 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         var channels = await client.GetFromJsonAsync<string[]>("/api/channels");
         Assert.NotNull(channels);
         Assert.Equal(ChannelRegistry.Names, channels);
-        Assert.Contains("probe", channels);
+        Assert.Contains("probe-demo", channels);
         var configured = app.Services.GetRequiredService<ConfiguredOperators>().Keys;
         Assert.Contains(AlphaKey, configured);
         Assert.Contains(BetaKey, configured);
 
         using var created = await client.PostAsJsonAsync("/api/contacts", new
         {
-            channels = new[] { new { channel = "probe", address = " Alpha-1 " } }
+            channels = new[] { new { channel = "probe-demo", address = " Alpha-1 " } }
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var contact = await created.Content.ReadFromJsonAsync<JsonElement>();
@@ -64,7 +64,7 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         {
             using var rejected = await client.PostAsJsonAsync("/api/contacts", new
             {
-                channels = new[] { new { channel = "probe", address = invalid } }
+                channels = new[] { new { channel = "probe-demo", address = invalid } }
             });
             Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
         }
@@ -75,8 +75,8 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
     {
         await using var app = await StartProbeApiAsync();
         using var client = CreateClient(app);
-        var withProbe = await CreateContactAsync(client, ("probe", "alpha-1"), ("email", "both@example.test"));
-        var probeOnly = await CreateContactAsync(client, ("probe", "beta-1"));
+        var withProbe = await CreateContactAsync(client, ("probe-demo", "alpha-1"), ("email", "both@example.test"));
+        var probeOnly = await CreateContactAsync(client, ("probe-demo", "beta-1"));
         await CreateContactAsync(client, ("email", "outside@example.test"));
 
         var alpha = await CreateCampaignAsync(client, "ProbeAlpha");
@@ -115,11 +115,11 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         await using var scope = _provider!.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var deliveries = await db.Deliveries.AsNoTracking().OrderBy(d => d.Id).ToListAsync(deadline.Token);
-        // Контакт без probe-адреса не даёт доставку; по две доставки на кампанию, все Sent.
+        // Контакт без probe-demo-адреса не даёт доставку; по две доставки на кампанию, все Sent.
         Assert.Equal(4, deliveries.Count);
         Assert.All(deliveries, d =>
         {
-            Assert.Equal("probe", d.Channel);
+            Assert.Equal("probe-demo", d.Channel);
             Assert.Equal(DeliveryStatus.Sent, d.DeliveryStatus);
             Assert.Equal(d.CampaignId == alpha ? "ProbeAlpha" : "ProbeBeta", d.Operator);
         });
@@ -141,16 +141,16 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
     {
         await using var app = await StartProbeApiAsync();
         using var client = CreateClient(app);
-        var both = await CreateContactAsync(client, ("probe", "keep-1"), ("email", "keep@example.test"));
-        var probeOnly = await CreateContactAsync(client, ("probe", "keep-2"));
+        var both = await CreateContactAsync(client, ("probe-demo", "keep-1"), ("email", "keep@example.test"));
+        var probeOnly = await CreateContactAsync(client, ("probe-demo", "keep-2"));
         var emailOnly = await CreateContactAsync(client, ("email", "later@example.test"));
 
         Guid id;
         using (var created = await client.PostAsJsonAsync("/api/campaigns", new
         {
             name = "Probe SM-2", messageText = "SM-2 message", selection = "contactIds",
-            contactIds = new[] { both, probeOnly, emailOnly }, channels = new[] { "probe" },
-            operators = new[] { new { channel = "probe", name = "ProbeAlpha" } }
+            contactIds = new[] { both, probeOnly, emailOnly }, channels = new[] { "probe-demo" },
+            operators = new[] { new { channel = "probe-demo", name = "ProbeAlpha" } }
         }))
         {
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -163,8 +163,8 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         Guid[] expectedContacts = [both, probeOnly];
         Assert.Equal(expectedContacts.Order().ToArray(), original.Select(d => d.ContactId).Order().ToArray());
 
-        await PatchContactAsync(client, both, ("probe", "changed-1"), ("email", "keep@example.test"));
-        await PatchContactAsync(client, emailOnly, ("email", "later@example.test"), ("probe", "added-1"));
+        await PatchContactAsync(client, both, ("probe-demo", "changed-1"), ("email", "keep@example.test"));
+        await PatchContactAsync(client, emailOnly, ("email", "later@example.test"), ("probe-demo", "added-1"));
         Assert.Equal(original.Select(Snapshot), (await ReadDraftAsync(db, id)).Select(Snapshot));
 
         var alphaFake = new FakeMessageSender();
@@ -195,7 +195,7 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         Assert.All(calls, call =>
         {
             Assert.Equal(id, call.CampaignId);
-            Assert.Equal("probe", call.Channel);
+            Assert.Equal("probe-demo", call.Channel);
             Assert.Equal("SM-2 message", call.MessageText);
             Assert.Equal(original.Single(d => d.Id == call.DeliveryId).AddressSnapshot, call.Address);
         });
@@ -379,9 +379,9 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
         var contact = await contacts.CreateAsync(
-            Contact.Create([("probe", "sm6-1")], DateTime.UtcNow), default);
+            Contact.Create([("probe-demo", "sm6-1")], DateTime.UtcNow), default);
         var campaign = await campaigns.CreateCampaignAsync("Probe SM-6", "text", [contact.Id],
-            ["probe"], default, [("probe", "ProbeAlpha")]);
+            ["probe-demo"], default, [("probe-demo", "ProbeAlpha")]);
         await campaigns.StartCampaignAsync(campaign.Id, default);
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var deliveryId = await db.Deliveries.AsNoTracking().Where(d => d.CampaignId == campaign.Id)
@@ -412,8 +412,8 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         using var response = await client.PostAsJsonAsync("/api/campaigns", new
         {
             name = $"Probe {operatorName}", messageText = "probe message", selection = "all",
-            channels = new[] { "probe" },
-            operators = new[] { new { channel = "probe", name = operatorName } }
+            channels = new[] { "probe-demo" },
+            operators = new[] { new { channel = "probe-demo", name = operatorName } }
         });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
@@ -433,7 +433,7 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         await using var scope = _provider!.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         return await db.CampaignChannels.AsNoTracking()
-            .Where(row => row.CampaignId == campaignId && row.Channel == "probe")
+            .Where(row => row.CampaignId == campaignId && row.Channel == "probe-demo")
             .Select(row => row.Operator).SingleAsync();
     }
 

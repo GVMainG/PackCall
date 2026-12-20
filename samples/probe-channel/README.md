@@ -1,25 +1,47 @@
-# Пробный канал probe — образец подключения
+# Пробный канал probe-demo — образец подключения
 
-Образцы для проверки расширяемости эпика 84 (E08-REQ-25): третий канал `probe` и два
+Образцы для проверки расширяемости эпика 84 (E08-REQ-25): третий канал `probe-demo` и два
 оператора `ProbeAlpha`/`ProbeBeta` подключаются **только новыми файлами**. Файлы из
 `samples/` не входят ни в один csproj и не компилируются в продукт; контракт продукта
 (`GET /api/channels` = email+telegram, OpenAPI) не меняется. Реальной отправки нет:
 отправители подтверждают приём в процессе и разрешены только в окружении `test`.
 
+Имя `probe-demo` выбрано уникальным: тестовый хук `ChannelRegistry.Register` в
+`ChannelRegistryTests`/`WorkerRoutePostgresTests`/`ChannelRegistryApiPostgresTests`
+регистрирует тестовый канал `probe`, и совпадение имён дало бы дубль при сканировании Core.
+
 ## Состав
 
 | Файл образца | Куда копируется | Назначение |
 | --- | --- | --- |
-| `src/PackCall.Core/Channels/ProbeChannel.cs` | `src/PackCall.Core/Channels/` | Стратегия канала `probe`: нормализация адреса (trim, нижний регистр, без пробелов), без лимита текста. Обнаруживается `ChannelRegistry` сканированием сборки Core. |
+| `src/PackCall.Core/Channels/ProbeChannel.cs` | `src/PackCall.Core/Channels/` | Стратегия канала `probe-demo`: нормализация адреса (trim, нижний регистр, без пробелов), без лимита текста. Обнаруживается `ChannelRegistry` сканированием сборки Core. |
 | `src/PackCall.Infrastructure/Sending/ProbeSender.cs` | `src/PackCall.Infrastructure/Sending/` | Тестовый отправитель: мгновенное подтверждение `SendResult.Success()`. |
-| `src/PackCall.Infrastructure/Sending/Modules/ProbeAlphaModule.cs` | `src/PackCall.Infrastructure/Sending/Modules/` | Модуль оператора `probe/ProbeAlpha`, флаг `Operators:ProbeAlpha:Enabled`, keyed `IMessageSender` под `OperatorKey`. |
-| `src/PackCall.Infrastructure/Sending/Modules/ProbeBetaModule.cs` | `src/PackCall.Infrastructure/Sending/Modules/` | Модуль оператора `probe/ProbeBeta`, независимый флаг `Operators:ProbeBeta:Enabled`. |
+| `src/PackCall.Infrastructure/Sending/Modules/ProbeAlphaModule.cs` | `src/PackCall.Infrastructure/Sending/Modules/` | Модуль оператора `probe-demo/ProbeAlpha`, флаг `Operators:ProbeAlpha:Enabled`, keyed `IMessageSender` под `OperatorKey`. |
+| `src/PackCall.Infrastructure/Sending/Modules/ProbeBetaModule.cs` | `src/PackCall.Infrastructure/Sending/Modules/` | Модуль оператора `probe-demo/ProbeBeta`, независимый флаг `Operators:ProbeBeta:Enabled`. |
 | `config/probe-operators.json` | фрагмент appsettings или переменные окружения | Включение обоих модулей. |
 | `tests/PackCall.Test/Integration/Probe/ProbeChannelPostgresTests.cs` | `tests/PackCall.Test/Integration/Probe/` | Проба: обнаружение канала/операторов, две кампании с явным выбором, эквиваленты SM-2 и SM-6. |
 
 Существующие классы регистрации, точки входа `Api/Program.cs` и `Worker/Program.cs`,
 списки модулей и API править не нужно: канал находится сканированием Core, модули —
 сканированием Infrastructure, ключи — пара `(Channel, Name)` в Keyed DI.
+
+## Стоимость расширения: точные контрактные проверки списка каналов
+
+Добавление канала в Core меняет `ChannelRegistry.Names`, поэтому **точные проверки списка
+каналов в существующих тестах требуют обновления** — это стоимость расширения
+(E08-REQ-28), а не правка продуктовых классов. На копии с подключёнными образцами без
+обновления этих проверок падают ровно три теста:
+
+- `ChannelRegistryTests.DiscoversCoreStrategiesAndResolvesExactNames` — ожидает `["email","telegram"]`;
+- `ChannelRegistryTests.RegisterRejectsExistingNameWithoutChangingRegistry` — ожидает `["email","telegram"]`;
+- `ChannelsApiPostgresTests.ListsSupportedChannelsInBothSenderModes` — ожидает `["email","telegram"]` от `GET /api/channels`.
+
+Обновление — добавить `probe-demo` в ожидаемые списки (или сверять с `ChannelRegistry.Names`).
+Коллизии `ChannelRegistry.Register` при уникальном имени нет: тесты с хуком
+(`RegisterAddsProbeAndDisposeRemovesIt`, `StaleRegistrationDoesNotRemoveReRegisteredChannel`,
+`WorkerRoutePostgresTests`, `ChannelRegistryApiPostgresTests`) проходят. Продуктовые
+классы, регистрация и точки входа не меняются; в продукте без образцов контракт
+`GET /api/channels` = email+telegram сохраняется.
 
 ## Подключение на свежей копии
 
@@ -50,15 +72,15 @@
 
 ```http
 POST /api/contacts
-{ "channels": [ { "channel": "probe", "address": "alpha-1" } ] }
+{ "channels": [ { "channel": "probe-demo", "address": "alpha-1" } ] }
 
 POST /api/campaigns
 { "name": "Probe A", "messageText": "text", "selection": "all",
-  "channels": ["probe"], "operators": [ { "channel": "probe", "name": "ProbeAlpha" } ] }
+  "channels": ["probe-demo"], "operators": [ { "channel": "probe-demo", "name": "ProbeAlpha" } ] }
 
 POST /api/campaigns
 { "name": "Probe B", "messageText": "text", "selection": "all",
-  "channels": ["probe"], "operators": [ { "channel": "probe", "name": "ProbeBeta" } ] }
+  "channels": ["probe-demo"], "operators": [ { "channel": "probe-demo", "name": "ProbeBeta" } ] }
 
 POST /api/campaigns/{id}/start
 ```
@@ -71,7 +93,7 @@ Worker захватывает доставки по закреплённой п�
 ## Гарантии на пробном канале
 
 - SM-2 (`SnapshotSurvivesAddressPatch_NoExtraOrRepeatCalls`): контакты без
-  probe-адреса не дают доставок; PATCH адреса после формирования не меняет снимок;
+  probe-demo-адреса не дают доставок; PATCH адреса после формирования не меняет снимок;
   вызовов ровно по числу доставок, без повторов и лишних.
 - SM-6 (`WorkerStopAndExpiredLease_RecoverWithoutFalseTerminal`,
   `LateResultAfterRecapture_IsNotApplied`): остановка Worker и устаревший результат
@@ -80,6 +102,7 @@ Worker захватывает доставки по закреплённой п�
 
 ## Стоимость подключения
 
-Стоимость пробы — diff свежей копии до/после: только новые файлы из таблицы.
-Чистые строки считаются без пустых строк и комментариев; методика и числа — в
-отчёте `docs/evidence/epic84/`.
+Стоимость пробы — diff свежей копии до/после: только новые файлы из таблицы, плюс
+раскрытое выше обновление точных контрактных проверок списка каналов. Чистые строки
+считаются без пустых строк и комментариев; методика и числа — в отчёте
+`docs/evidence/epic84/`.

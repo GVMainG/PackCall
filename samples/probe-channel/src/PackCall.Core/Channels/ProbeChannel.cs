@@ -5,7 +5,7 @@ namespace PackCall.Core.Channels;
 // Образец пробного канала: копируется в src/PackCall.Core/Channels, обнаруживается реестром при старте.
 public sealed class ProbeChannel : IChannel
 {
-    public string Name => "probe";
+    public string Name => "probe-demo";
 
     public int? MaxMessageLength => null;
 

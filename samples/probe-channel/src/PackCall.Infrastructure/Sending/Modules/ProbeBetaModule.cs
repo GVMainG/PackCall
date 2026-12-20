@@ -8,7 +8,7 @@ namespace PackCall.Infrastructure.Sending.Modules;
 // Второй образец оператора пробного канала: независимый флаг и собственный отправитель под ключом-парой.
 public sealed class ProbeBetaModule : IOperatorModule
 {
-    public OperatorKey Key => new("probe", "ProbeBeta");
+    public OperatorKey Key => new("probe-demo", "ProbeBeta");
 
     public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
 

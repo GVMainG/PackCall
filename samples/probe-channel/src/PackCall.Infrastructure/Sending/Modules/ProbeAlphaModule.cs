@@ -8,7 +8,7 @@ namespace PackCall.Infrastructure.Sending.Modules;
 // Образец оператора пробного канала: собственный флаг включения, обнаруживается сканированием Infrastructure.
 public sealed class ProbeAlphaModule : IOperatorModule
 {
-    public OperatorKey Key => new("probe", "ProbeAlpha");
+    public OperatorKey Key => new("probe-demo", "ProbeAlpha");
 
     public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
 
