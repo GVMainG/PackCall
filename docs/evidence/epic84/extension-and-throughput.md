@@ -13,10 +13,10 @@
 | Baseline (до эпика) | `fa4ff8eb91a99d35973c3360570a8fa45ca8cb1e` |
 | Итоговый код продукта эпика (baseline_revision плана) | `587144cefd8c205b74b95c9abb48014831a9d6ee` |
 | HEAD замеров и приёмки (продукт идентичен 587144c; добавлены только samples и evidence) | `86c58a17e52730cb63ef91114c0929841656b25d` |
-| Проба: worktree HEAD + только новые файлы образцов | `6822830f5c55f37dbc95551a7c1e25dcfc422459` |
-| Коммиты образцов | `91958d75e8f2dfbdac909bb9dc1db587d530d488`, `d00160a4ea9a16cb892a7f4903e4f751e77fa76a`, `6822830f5c55f37dbc95551a7c1e25dcfc422459` |
+| Проба: worktree HEAD + только новые файлы образцов (канал `probe-demo`) | `fe7b555410dc9add1c0bbcaffecaf44659ca5e5c` |
+| Коммиты образцов | `91958d75e8f2dfbdac909bb9dc1db587d530d488`, `d00160a4ea9a16cb892a7f4903e4f751e77fa76a`, `6822830f5c55f37dbc95551a7c1e25dcfc422459`, `fe7b555410dc9add1c0bbcaffecaf44659ca5e5c` |
 
-`git diff 587144c..86c58a1 -- src` пуст: проба и evidence не меняют продукт. Все прогоны
+`git diff 587144c..fe7b5554 -- src` пуст: проба и evidence не меняют продукт. Все прогоны
 выполнены на чистом дереве (`manifest.dirty=false`, SM-6 требует чистый checkout).
 Драйверы замера HEAD и baseline идентичны: `git diff fa4ff8e..86c58a1 -- scripts/performance` пуст.
 
@@ -72,25 +72,31 @@ baseline `fb2e773416a8c3f274ab0f829c078d9dc8d68d6cf42b028d3c65d3cd126f6972`.
 Образцы: `samples/probe-channel/` (в csproj не входят, продукт не меняется).
 Состав и инструкция подключения — [samples/probe-channel/README.md](../../../samples/probe-channel/README.md).
 
-Проба выполнена на свежем worktree HEAD `6822830`: образцы скопированы в `src`/`tests`,
-сборка Release в Docker `sdk:10.0`, тесты против отдельного PostgreSQL.
+Канал образцов называется **`probe-demo`** — уникальное имя: тестовый хук
+`ChannelRegistry.Register` в существующих тестах регистрирует канал `probe`, и совпадение
+имён дало бы дубль при сканировании Core (коллизия `Register`).
+
+Проба выполнена на свежем worktree HEAD `fe7b5554`: образцы скопированы в `src`/`tests`,
+сборка Release в Docker `sdk:10.0`, тесты против отдельного PostgreSQL (migrator применён).
 
 ```powershell
 # раннер пробы (сырой артефакт вне Git): artifacts/probe-channel/run-probe.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File artifacts/probe-channel/run-probe.ps1 -Worktree <worktree>
+# полный набор на пробной копии: тот же раннер с -FullSuite (добавляет migrator и снимает фильтр)
 # внутри контейнера sdk:10.0:
 dotnet build src/PackCall.Migrator -c Release
 dotnet build tests/PackCall.Test -c Release
+dotnet run --project src/PackCall.Migrator -c Release --no-build
 dotnet test tests/PackCall.Test -c Release --no-build --filter FullyQualifiedName~ProbeChannelPostgresTests
 ```
 
-Результат: **сборка 0 ошибок/предупреждений; 5/5 тестов Passed, 0 пропусков**
-(`artifacts/probe-channel/06eec75f-f884-447e-80a6-b3b6c145b911/probe.trx`, `probe-result.json`):
+Результат: **сборка 0 ошибок/предупреждений; проба 5/5 Passed, 0 пропусков**
+(`artifacts/probe-channel/708f9310-5d83-4c92-a7d6-dd60e1253bd9/full.trx`, `probe-result.json`):
 
 | Тест | Что подтверждает |
 | --- | --- |
-| `ProbeChannelAndBothOperators_AreDiscoveredAfterBuild` | канал `probe` и оба оператора обнаружены после сборки; `GET /api/channels` содержит probe; нормализация и валидация адреса |
-| `TwoCampaigns_ExplicitOperators_EachConfirmsItsDeliveries` | контакт→две кампании с явным `operators`→Sent каждым модулем; закреплённые маршруты не подменяются; журнал: одна терминальная запись на доставку; контакт без probe-адреса не даёт доставок |
+| `ProbeChannelAndBothOperators_AreDiscoveredAfterBuild` | канал `probe-demo` и оба оператора обнаружены после сборки; `GET /api/channels` содержит probe-demo; нормализация и валидация адреса |
+| `TwoCampaigns_ExplicitOperators_EachConfirmsItsDeliveries` | контакт→две кампании с явным `operators`→Sent каждым модулем; закреплённые маршруты не подменяются; журнал: одна терминальная запись на доставку; контакт без probe-demo-адреса не даёт доставок |
 | `SnapshotSurvivesAddressPatch_NoExtraOrRepeatCalls` | SM-2-эквивалент: снимок неизменен после PATCH, вызовов ровно по числу доставок, без повторов/лишних |
 | `WorkerStopAndExpiredLease_RecoverWithoutFalseTerminal` | SM-6-эквивалент: остановка Worker не создаёт ложных Sent/Failed; после истечения закрепления доставка возвращена и кампания завершена без ручной правки БД |
 | `LateResultAfterRecapture_IsNotApplied` | SM-6-эквивалент: устаревший результат не применяется (StaleResult), строка и журнал неизменны |
@@ -109,6 +115,25 @@ tests/PackCall.Test/Integration/Probe/ProbeChannelPostgresTests.cs | 482 +
 Существующие классы регистрации, точки входа Api/Worker и API не правились. Контракт
 продукта сохранён: `mixed.py` на HEAD без образцов проверяет
 `GET /api/channels == ["email","telegram"]` — PASS (раздел 6).
+
+**Раскрытая стоимость расширения (E08-REQ-28).** Добавление канала в Core меняет
+`ChannelRegistry.Names`, поэтому точные контрактные проверки списка каналов требуют
+обновления ожидаемых списков — это стоимость расширения, а не правка продуктовых классов.
+На пробной копии без обновления этих проверок падают ровно три теста:
+`ChannelRegistryTests.DiscoversCoreStrategiesAndResolvesExactNames`,
+`ChannelRegistryTests.RegisterRejectsExistingNameWithoutChangingRegistry`,
+`ChannelsApiPostgresTests.ListsSupportedChannelsInBothSenderModes` (ожидают
+`["email","telegram"]`). Коллизия `ChannelRegistry.Register` при уникальном имени устранена:
+тесты с хуком (`RegisterAddsProbeAndDisposeRemovesIt`,
+`StaleRegistrationDoesNotRemoveReRegisteredChannel`, `WorkerRoutePostgresTests`,
+`ChannelRegistryApiPostgresTests`) проходят. Полный набор на пробной копии (migrator
+применён) зафиксирован честно: **494 теста, 491 Passed, 3 Failed, 0 пропусков** — падают
+только три раскрытые проверки списка выше; проба 5/5; тесты с хуком Register,
+`WorkerRoutePostgresTests`, `ChannelRegistryApiPostgresTests`, `MigrationAppliedTests` —
+15/15 Passed (коллизия Register устранена). Evidence:
+`artifacts/probe-channel/708f9310-5d83-4c92-a7d6-dd60e1253bd9/full.trx`. Первый прогон
+раннера без migrator дал дополнительный сбой `MigrationAppliedTests` (артефакт раннера,
+устранён добавлением migrator; `artifacts/probe-channel/48fb1365-7858-4d0f-86f0-4a50485660c9/full.trx`).
 
 ## 5. Замер 50 000 доставок (E08-REQ-27, comparative)
 
@@ -210,10 +235,15 @@ PostgreSQL 18.6, runtime 10.0.15.
 | Продукт (канал + 2 модуля + отправитель) | 4 | 77 | **56** |
 | Тесты пробы (SM-2/SM-6 эквиваленты + путь) | 1 | 482 | **433** |
 | **Итого код пробы** | **5** | **559** | **489** |
-| Инструкция и параметры (README, config; служебные) | 2 | 91 | — |
+| Инструкция и параметры (README, config; служебные) | 2 | 114 | 91 |
 
 Стоимость рефакторинга и пробы разделена: рефакторинг — изменение существующего продукта
 (105 файлов), проба — только добавление 5 новых файлов без правок существующих классов.
+Дополнительная раскрытая стоимость расширения — обновление ожидаемых списков в трёх
+точных контрактных проверках (2 файла тестов, §4); в diff пробы не входит, продуктовые
+классы не меняются. Машиночитаемая сводка [cost-summary.json](cost-summary.json) повторяет
+разделение: рефакторинг без samples (105/+6237/−499), миграции отдельным списком
+(исключены из чистых строк продукта), проба и служебные образцы — отдельные бакеты.
 
 ## 8. Инструкция повторения замера
 
@@ -268,9 +298,14 @@ python scripts/performance/cleanup.py --session <session>
    `Operators__ProbeBeta__Enabled=true` (API и Worker) либо фрагмент
    `config/probe-operators.json`; окружение `PACKCALL_ENVIRONMENT=test`.
 3. Пересобрать продукт (обнаружение каналов/модулей — сканирование сборок при старте).
-4. Канал и операторы доступны без правок существующих классов; при двух включённых
-   операторах кампании передают `operators=[{channel:"probe",name:…}]` явно.
-5. Проверка: `dotnet test tests/PackCall.Test --filter FullyQualifiedName~ProbeChannelPostgresTests`
+4. Канал `probe-demo` и операторы доступны без правок существующих классов регистрации,
+   API и точек входа; при двух включённых операторах кампании передают
+   `operators=[{channel:"probe-demo",name:…}]` явно. Имя канала должно быть уникальным
+   (не `probe` — его регистрирует тестовый хук).
+5. Обновить точные контрактные проверки списка каналов (`ChannelRegistryTests`,
+   `ChannelsApiPostgresTests`) — раскрытая стоимость расширения (§4); продуктовые
+   классы не меняются.
+6. Проверка: `dotnet test tests/PackCall.Test --filter FullyQualifiedName~ProbeChannelPostgresTests`
    (нужен PostgreSQL, `PACKCALL_TEST_POSTGRES`).
 
 ## 10. Локальные проверки
@@ -284,7 +319,7 @@ python scripts/performance/cleanup.py --session <session>
 | `python -B tests/acceptance/telegram/mixed.py <project>` | PASS 5 сценариев |
 | `python -m unittest discover -s tests/tools/ci -p "test_*.py" -q` | OK: 21 тест |
 | `uv run --python 3.11 --with pytest==9.2.0 --with jsonschema==4.26.0 python -m pytest tests/tools/performance -q` | 77 passed + 79 subtests, 0 skipped (`check_junit.py --forbid-skipped` OK) |
-| Проба: сборка + тесты (раздел 4) | 0 ошибок/предупреждений; 5/5 Passed |
+| Проба: сборка + тесты (раздел 4) | 0 ошибок/предупреждений; проба 5/5; полный набор на пробной копии 491/494 Passed, 3 Failed — раскрытые проверки списка (§4) |
 | `run.py --profile small-http --count 50000 --workers 2` ×3 | completed; 50 000 уникальных Sent == БД; разброс 0,079% |
 
 ## 11. Риски и ограничения
@@ -297,5 +332,8 @@ python scripts/performance/cleanup.py --session <session>
 - Квантование окна опросом (~1–2 с при окне ~50–60 с) одинаково для всех прогонов;
   разброс серии 0,08–0,13% существенно ниже порога 5%.
 - `observed_repeat_captures` — нижняя оценка (журнал неатомарен).
+- Подключение канала к продукту требует обновления точных контрактных проверок списка
+  каналов (3 теста, §4) — раскрытая стоимость расширения; коллизия имён с тестовым хуком
+  `probe` устранена уникальным именем `probe-demo`.
 - Сырые артефакты хранятся локально вне Git (`artifacts/`); доказательность обеспечивают
   сводки, команды и SHA в этом отчёте (политика EVIDENCE.md).

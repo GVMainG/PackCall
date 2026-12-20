@@ -1,7 +1,8 @@
 {
+ "refactor_range": "fa4ff8e..6822830 (итоговый код продукта и тесты; evidence-документы story 8.6 и samples не входят)",
  "base": "fa4ff8eb91a99d35973c3360570a8fa45ca8cb1e",
  "head": "6822830f5c55f37dbc95551a7c1e25dcfc422459",
- "method": "git diff --numstat + пофайловый diff; чистые строки = без пустых и комментариев (C#: // /// /* * */; py/sh/ps1/yml: #; sql: --); код с хвостовым комментарием считается кодом; миграции исключены из чистых строк продукта; samples/docs/scripts/_bmad/корневые служебные — отдельно",
+ "method": "git diff --numstat + пофайловый diff; чистые строки = без пустых и комментариев (C#: // /// /* * */; py/sh/ps1/yml: #; sql: --); код с хвостовым комментарием считается кодом; миграции исключены из чистых строк продукта; рефакторинг БЕЗ samples; проба и служебные образцы — отдельные бакеты",
  "refactor_summary": {
   "other": {
    "files": 6,
@@ -16,13 +17,6 @@
    "removed": 111,
    "net_added": 928,
    "net_removed": 111
-  },
-  "samples": {
-   "files": 7,
-   "added": 650,
-   "removed": 0,
-   "net_added": 562,
-   "net_removed": 0
   },
   "scripts": {
    "files": 1,
@@ -51,6 +45,13 @@
    "removed": 216,
    "net_added": 2678,
    "net_removed": 214
+  },
+  "total": {
+   "files": 105,
+   "added": 6237,
+   "removed": 499,
+   "net_added": 5398,
+   "net_removed": 495
   }
  },
  "refactor_product_files": [
@@ -298,69 +299,6 @@
    "net_removed": 4
   },
   {
-   "path": "src/PackCall.Infrastructure/Migrations/20261220124053_EnvironmentMarker.Designer.cs",
-   "category": "migrations",
-   "ext": ".cs",
-   "added": 408,
-   "removed": 0,
-   "net_added": 314,
-   "net_removed": 0
-  },
-  {
-   "path": "src/PackCall.Infrastructure/Migrations/20261220124053_EnvironmentMarker.cs",
-   "category": "migrations",
-   "ext": ".cs",
-   "added": 34,
-   "removed": 0,
-   "net_added": 28,
-   "net_removed": 0
-  },
-  {
-   "path": "src/PackCall.Infrastructure/Migrations/20261220145000_CampaignChannelOperator.Designer.cs",
-   "category": "migrations",
-   "ext": ".cs",
-   "added": 413,
-   "removed": 0,
-   "net_added": 317,
-   "net_removed": 0
-  },
-  {
-   "path": "src/PackCall.Infrastructure/Migrations/20261220145000_CampaignChannelOperator.cs",
-   "category": "migrations",
-   "ext": ".cs",
-   "added": 29,
-   "removed": 0,
-   "net_added": 22,
-   "net_removed": 0
-  },
-  {
-   "path": "src/PackCall.Infrastructure/Migrations/20261220160000_DeliveryOperator.Designer.cs",
-   "category": "migrations",
-   "ext": ".cs",
-   "added": 418,
-   "removed": 0,
-   "net_added": 321,
-   "net_removed": 0
-  },
-  {
-   "path": "src/PackCall.Infrastructure/Migrations/20261220160000_DeliveryOperator.cs",
-   "category": "migrations",
-   "ext": ".cs",
-   "added": 29,
-   "removed": 0,
-   "net_added": 22,
-   "net_removed": 0
-  },
-  {
-   "path": "src/PackCall.Infrastructure/Migrations/AppDbContextModelSnapshot.cs",
-   "category": "migrations",
-   "ext": ".cs",
-   "added": 24,
-   "removed": 1,
-   "net_added": 17,
-   "net_removed": 1
-  },
-  {
    "path": "src/PackCall.Infrastructure/Repositories/CampaignRepository.cs",
    "category": "product_src",
    "ext": ".cs",
@@ -478,6 +416,78 @@
    "net_removed": 6
   }
  ],
+ "refactor_migration_files": [
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220124053_EnvironmentMarker.Designer.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 408,
+   "removed": 0,
+   "net_added": 314,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220124053_EnvironmentMarker.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 34,
+   "removed": 0,
+   "net_added": 28,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220145000_CampaignChannelOperator.Designer.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 413,
+   "removed": 0,
+   "net_added": 317,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220145000_CampaignChannelOperator.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 29,
+   "removed": 0,
+   "net_added": 22,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220160000_DeliveryOperator.Designer.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 418,
+   "removed": 0,
+   "net_added": 321,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220160000_DeliveryOperator.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 29,
+   "removed": 0,
+   "net_added": 22,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/AppDbContextModelSnapshot.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 24,
+   "removed": 1,
+   "net_added": 17,
+   "net_removed": 1
+  }
+ ],
+ "refactor_tests_summary": {
+  "files": 45,
+  "added": 3019,
+  "removed": 216,
+  "net_added": 2678,
+  "net_removed": 214
+ },
  "refactor_other_files": [
   {
    "path": "README.md",
@@ -588,69 +598,6 @@
    "net_removed": 105
   },
   {
-   "path": "samples/probe-channel/README.md",
-   "category": "samples",
-   "ext": ".md",
-   "added": 85,
-   "removed": 0,
-   "net_added": 67,
-   "net_removed": 0
-  },
-  {
-   "path": "samples/probe-channel/config/probe-operators.json",
-   "category": "samples",
-   "ext": ".json",
-   "added": 6,
-   "removed": 0,
-   "net_added": 6,
-   "net_removed": 0
-  },
-  {
-   "path": "samples/probe-channel/src/PackCall.Core/Channels/ProbeChannel.cs",
-   "category": "samples",
-   "ext": ".cs",
-   "added": 19,
-   "removed": 0,
-   "net_added": 14,
-   "net_removed": 0
-  },
-  {
-   "path": "samples/probe-channel/src/PackCall.Infrastructure/Sending/Modules/ProbeAlphaModule.cs",
-   "category": "samples",
-   "ext": ".cs",
-   "added": 23,
-   "removed": 0,
-   "net_added": 17,
-   "net_removed": 0
-  },
-  {
-   "path": "samples/probe-channel/src/PackCall.Infrastructure/Sending/Modules/ProbeBetaModule.cs",
-   "category": "samples",
-   "ext": ".cs",
-   "added": 23,
-   "removed": 0,
-   "net_added": 17,
-   "net_removed": 0
-  },
-  {
-   "path": "samples/probe-channel/src/PackCall.Infrastructure/Sending/ProbeSender.cs",
-   "category": "samples",
-   "ext": ".cs",
-   "added": 12,
-   "removed": 0,
-   "net_added": 8,
-   "net_removed": 0
-  },
-  {
-   "path": "samples/probe-channel/tests/PackCall.Test/Integration/Probe/ProbeChannelPostgresTests.cs",
-   "category": "samples",
-   "ext": ".cs",
-   "added": 482,
-   "removed": 0,
-   "net_added": 433,
-   "net_removed": 0
-  },
-  {
    "path": "scripts/load-test/run_migration_rehearsal.py",
    "category": "scripts",
    "ext": ".py",
@@ -660,14 +607,7 @@
    "net_removed": 1
   }
  ],
- "refactor_tests_summary": {
-  "files": 45,
-  "added": 3019,
-  "removed": 216,
-  "net_added": 2678,
-  "net_removed": 214
- },
- "probe": {
+ "probe_worktree_diff": {
   "worktree": "C:\\Users\\GV\\AppData\\Local\\Temp\\packcall-probe-008037394db94a58bbc28657c830361e",
   "head": "6822830f5c55f37dbc95551a7c1e25dcfc422459",
   "files": [
@@ -733,5 +673,20 @@
     "net_removed": 0
    }
   }
+ },
+ "probe_aux": {
+  "note": "инструкция и параметры образцов (служебные, не код пробы); состояние fe7b5554",
+  "files": [
+   {
+    "path": "samples/probe-channel/README.md",
+    "added": 108,
+    "net_added": 85
+   },
+   {
+    "path": "samples/probe-channel/config/probe-operators.json",
+    "added": 6,
+    "net_added": 6
+   }
+  ]
  }
 }
