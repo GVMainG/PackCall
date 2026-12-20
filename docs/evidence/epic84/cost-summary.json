@@ -1,0 +1,737 @@
+{
+ "base": "fa4ff8eb91a99d35973c3360570a8fa45ca8cb1e",
+ "head": "6822830f5c55f37dbc95551a7c1e25dcfc422459",
+ "method": "git diff --numstat + пофайловый diff; чистые строки = без пустых и комментариев (C#: // /// /* * */; py/sh/ps1/yml: #; sql: --); код с хвостовым комментарием считается кодом; миграции исключены из чистых строк продукта; samples/docs/scripts/_bmad/корневые служебные — отдельно",
+ "refactor_summary": {
+  "other": {
+   "files": 6,
+   "added": 65,
+   "removed": 23,
+   "net_added": 57,
+   "net_removed": 23
+  },
+  "docs": {
+   "files": 6,
+   "added": 954,
+   "removed": 111,
+   "net_added": 928,
+   "net_removed": 111
+  },
+  "samples": {
+   "files": 7,
+   "added": 650,
+   "removed": 0,
+   "net_added": 562,
+   "net_removed": 0
+  },
+  "scripts": {
+   "files": 1,
+   "added": 2,
+   "removed": 1,
+   "net_added": 2,
+   "net_removed": 1
+  },
+  "product_src": {
+   "files": 40,
+   "added": 842,
+   "removed": 147,
+   "net_added": 692,
+   "net_removed": 145
+  },
+  "migrations": {
+   "files": 7,
+   "added": 1355,
+   "removed": 1,
+   "net_added": 1041,
+   "net_removed": 1
+  },
+  "tests": {
+   "files": 45,
+   "added": 3019,
+   "removed": 216,
+   "net_added": 2678,
+   "net_removed": 214
+  }
+ },
+ "refactor_product_files": [
+  {
+   "path": "src/PackCall.Api/Controllers/CampaignsController.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 5,
+   "removed": 2,
+   "net_added": 5,
+   "net_removed": 2
+  },
+  {
+   "path": "src/PackCall.Api/Controllers/ChannelsController.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 2,
+   "removed": 2,
+   "net_added": 2,
+   "net_removed": 2
+  },
+  {
+   "path": "src/PackCall.Api/Middleware/ApiExceptionHandler.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 3,
+   "removed": 2,
+   "net_added": 3,
+   "net_removed": 2
+  },
+  {
+   "path": "src/PackCall.Api/Models/CampaignModels.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 45,
+   "removed": 5,
+   "net_added": 37,
+   "net_removed": 5
+  },
+  {
+   "path": "src/PackCall.Api/OpenApi/PackCallOpenApi.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 49,
+   "removed": 0,
+   "net_added": 46,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Api/Program.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 7,
+   "removed": 40,
+   "net_added": 6,
+   "net_removed": 40
+  },
+  {
+   "path": "src/PackCall.Core/Channels/ChannelRegistry.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 73,
+   "removed": 0,
+   "net_added": 62,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Core/Channels/EmailChannel.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 20,
+   "removed": 0,
+   "net_added": 17,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Core/Channels/IChannel.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 13,
+   "removed": 0,
+   "net_added": 7,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Core/Channels/TelegramChannel.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 21,
+   "removed": 0,
+   "net_added": 18,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Core/Entities/CampaignChannel.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 5,
+   "removed": 1,
+   "net_added": 3,
+   "net_removed": 1
+  },
+  {
+   "path": "src/PackCall.Core/Entities/ContactChannel.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 3,
+   "removed": 25,
+   "net_added": 3,
+   "net_removed": 24
+  },
+  {
+   "path": "src/PackCall.Core/Entities/Delivery.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 5,
+   "removed": 0,
+   "net_added": 1,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Core/Exceptions/CampaignRouteAmbiguousException.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 8,
+   "removed": 0,
+   "net_added": 6,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Core/Repositorys/ICampaignRepository.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 10,
+   "removed": 1,
+   "net_added": 5,
+   "net_removed": 1
+  },
+  {
+   "path": "src/PackCall.Core/Repositorys/IDeliveryRepository.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 4,
+   "removed": 1,
+   "net_added": 2,
+   "net_removed": 1
+  },
+  {
+   "path": "src/PackCall.Core/Sending/OperatorCatalog.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 10,
+   "removed": 0,
+   "net_added": 6,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Core/Services/CampaignService.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 68,
+   "removed": 15,
+   "net_added": 61,
+   "net_removed": 15
+  },
+  {
+   "path": "src/PackCall.Core/Services/DeliveryProcessingService.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 9,
+   "removed": 7,
+   "net_added": 8,
+   "net_removed": 7
+  },
+  {
+   "path": "src/PackCall.Core/Services/ICampaignService.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 9,
+   "removed": 1,
+   "net_added": 2,
+   "net_removed": 1
+  },
+  {
+   "path": "src/PackCall.Core/Services/IDeliveryProcessingService.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 2,
+   "removed": 1,
+   "net_added": 2,
+   "net_removed": 1
+  },
+  {
+   "path": "src/PackCall.Infrastructure/AppDbContext.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 11,
+   "removed": 0,
+   "net_added": 9,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Hosting/EnvironmentMarker.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 41,
+   "removed": 0,
+   "net_added": 34,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Hosting/MeasurementHost.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 21,
+   "removed": 6,
+   "net_added": 19,
+   "net_removed": 6
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Hosting/PackCallEnvironment.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 23,
+   "removed": 0,
+   "net_added": 19,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Hosting/SchemaGate.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 12,
+   "removed": 1,
+   "net_added": 10,
+   "net_removed": 1
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Hosting/TelegramOperatorSettings.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 3,
+   "removed": 5,
+   "net_added": 2,
+   "net_removed": 4
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220124053_EnvironmentMarker.Designer.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 408,
+   "removed": 0,
+   "net_added": 314,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220124053_EnvironmentMarker.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 34,
+   "removed": 0,
+   "net_added": 28,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220145000_CampaignChannelOperator.Designer.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 413,
+   "removed": 0,
+   "net_added": 317,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220145000_CampaignChannelOperator.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 29,
+   "removed": 0,
+   "net_added": 22,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220160000_DeliveryOperator.Designer.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 418,
+   "removed": 0,
+   "net_added": 321,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/20261220160000_DeliveryOperator.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 29,
+   "removed": 0,
+   "net_added": 22,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Migrations/AppDbContextModelSnapshot.cs",
+   "category": "migrations",
+   "ext": ".cs",
+   "added": 24,
+   "removed": 1,
+   "net_added": 17,
+   "net_removed": 1
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Repositories/CampaignRepository.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 52,
+   "removed": 2,
+   "net_added": 44,
+   "net_removed": 2
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Repositories/DeliveryRepository.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 13,
+   "removed": 7,
+   "net_added": 12,
+   "net_removed": 7
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Sending/IOperatorModule.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 15,
+   "removed": 0,
+   "net_added": 11,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Sending/Modules/EmailMockAgnosticHttpModule.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 47,
+   "removed": 0,
+   "net_added": 37,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Sending/Modules/EmailMockAgnosticModule.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 44,
+   "removed": 0,
+   "net_added": 34,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Sending/Modules/TelegramBotModule.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 26,
+   "removed": 0,
+   "net_added": 19,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Sending/OperatorCatalog.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 27,
+   "removed": 0,
+   "net_added": 22,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Sending/OperatorKey.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 7,
+   "removed": 0,
+   "net_added": 5,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/Sending/OperatorModules.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 84,
+   "removed": 0,
+   "net_added": 74,
+   "net_removed": 0
+  },
+  {
+   "path": "src/PackCall.Infrastructure/ServiceCollectionExtensions.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 29,
+   "removed": 12,
+   "net_added": 27,
+   "net_removed": 12
+  },
+  {
+   "path": "src/PackCall.Migrator/Program.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 4,
+   "removed": 2,
+   "net_added": 3,
+   "net_removed": 2
+  },
+  {
+   "path": "src/PackCall.Worker/Background/DeliveryWorker.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 6,
+   "removed": 3,
+   "net_added": 4,
+   "net_removed": 3
+  },
+  {
+   "path": "src/PackCall.Worker/Program.cs",
+   "category": "product_src",
+   "ext": ".cs",
+   "added": 6,
+   "removed": 6,
+   "net_added": 5,
+   "net_removed": 6
+  }
+ ],
+ "refactor_other_files": [
+  {
+   "path": "README.md",
+   "category": "other",
+   "ext": ".md",
+   "added": 31,
+   "removed": 5,
+   "net_added": 26,
+   "net_removed": 5
+  },
+  {
+   "path": "docker-compose.prod.yml",
+   "category": "other",
+   "ext": ".yml",
+   "added": 17,
+   "removed": 0,
+   "net_added": 15,
+   "net_removed": 0
+  },
+  {
+   "path": "docker-compose.telegram-live.yml",
+   "category": "other",
+   "ext": ".yml",
+   "added": 0,
+   "removed": 12,
+   "net_added": 0,
+   "net_removed": 12
+  },
+  {
+   "path": "docker-compose.test-telegram.yml",
+   "category": "other",
+   "ext": ".yml",
+   "added": 2,
+   "removed": 2,
+   "net_added": 2,
+   "net_removed": 2
+  },
+  {
+   "path": "docker-compose.test.yml",
+   "category": "other",
+   "ext": ".yml",
+   "added": 15,
+   "removed": 0,
+   "net_added": 14,
+   "net_removed": 0
+  },
+  {
+   "path": "docker-compose.yml",
+   "category": "other",
+   "ext": ".yml",
+   "added": 0,
+   "removed": 4,
+   "net_added": 0,
+   "net_removed": 4
+  },
+  {
+   "path": "docs/adr/0003-telegram-modes-1m-profile.md",
+   "category": "docs",
+   "ext": ".md",
+   "added": 5,
+   "removed": 0,
+   "net_added": 4,
+   "net_removed": 0
+  },
+  {
+   "path": "docs/adr/0008-modular-operators.md",
+   "category": "docs",
+   "ext": ".md",
+   "added": 84,
+   "removed": 0,
+   "net_added": 72,
+   "net_removed": 0
+  },
+  {
+   "path": "docs/adr/0009-environment-isolation.md",
+   "category": "docs",
+   "ext": ".md",
+   "added": 81,
+   "removed": 0,
+   "net_added": 70,
+   "net_removed": 0
+  },
+  {
+   "path": "docs/adr/README.md",
+   "category": "docs",
+   "ext": ".md",
+   "added": 4,
+   "removed": 0,
+   "net_added": 2,
+   "net_removed": 0
+  },
+  {
+   "path": "docs/api/README.md",
+   "category": "docs",
+   "ext": ".md",
+   "added": 20,
+   "removed": 6,
+   "net_added": 20,
+   "net_removed": 6
+  },
+  {
+   "path": "docs/api/openapi.v1.json",
+   "category": "docs",
+   "ext": ".json",
+   "added": 760,
+   "removed": 105,
+   "net_added": 760,
+   "net_removed": 105
+  },
+  {
+   "path": "samples/probe-channel/README.md",
+   "category": "samples",
+   "ext": ".md",
+   "added": 85,
+   "removed": 0,
+   "net_added": 67,
+   "net_removed": 0
+  },
+  {
+   "path": "samples/probe-channel/config/probe-operators.json",
+   "category": "samples",
+   "ext": ".json",
+   "added": 6,
+   "removed": 0,
+   "net_added": 6,
+   "net_removed": 0
+  },
+  {
+   "path": "samples/probe-channel/src/PackCall.Core/Channels/ProbeChannel.cs",
+   "category": "samples",
+   "ext": ".cs",
+   "added": 19,
+   "removed": 0,
+   "net_added": 14,
+   "net_removed": 0
+  },
+  {
+   "path": "samples/probe-channel/src/PackCall.Infrastructure/Sending/Modules/ProbeAlphaModule.cs",
+   "category": "samples",
+   "ext": ".cs",
+   "added": 23,
+   "removed": 0,
+   "net_added": 17,
+   "net_removed": 0
+  },
+  {
+   "path": "samples/probe-channel/src/PackCall.Infrastructure/Sending/Modules/ProbeBetaModule.cs",
+   "category": "samples",
+   "ext": ".cs",
+   "added": 23,
+   "removed": 0,
+   "net_added": 17,
+   "net_removed": 0
+  },
+  {
+   "path": "samples/probe-channel/src/PackCall.Infrastructure/Sending/ProbeSender.cs",
+   "category": "samples",
+   "ext": ".cs",
+   "added": 12,
+   "removed": 0,
+   "net_added": 8,
+   "net_removed": 0
+  },
+  {
+   "path": "samples/probe-channel/tests/PackCall.Test/Integration/Probe/ProbeChannelPostgresTests.cs",
+   "category": "samples",
+   "ext": ".cs",
+   "added": 482,
+   "removed": 0,
+   "net_added": 433,
+   "net_removed": 0
+  },
+  {
+   "path": "scripts/load-test/run_migration_rehearsal.py",
+   "category": "scripts",
+   "ext": ".py",
+   "added": 2,
+   "removed": 1,
+   "net_added": 2,
+   "net_removed": 1
+  }
+ ],
+ "refactor_tests_summary": {
+  "files": 45,
+  "added": 3019,
+  "removed": 216,
+  "net_added": 2678,
+  "net_removed": 214
+ },
+ "probe": {
+  "worktree": "C:\\Users\\GV\\AppData\\Local\\Temp\\packcall-probe-008037394db94a58bbc28657c830361e",
+  "head": "6822830f5c55f37dbc95551a7c1e25dcfc422459",
+  "files": [
+   {
+    "path": "src/PackCall.Core/Channels/ProbeChannel.cs",
+    "category": "product_src",
+    "ext": ".cs",
+    "added": 19,
+    "removed": 0,
+    "net_added": 14,
+    "net_removed": 0
+   },
+   {
+    "path": "src/PackCall.Infrastructure/Sending/Modules/ProbeAlphaModule.cs",
+    "category": "product_src",
+    "ext": ".cs",
+    "added": 23,
+    "removed": 0,
+    "net_added": 17,
+    "net_removed": 0
+   },
+   {
+    "path": "src/PackCall.Infrastructure/Sending/Modules/ProbeBetaModule.cs",
+    "category": "product_src",
+    "ext": ".cs",
+    "added": 23,
+    "removed": 0,
+    "net_added": 17,
+    "net_removed": 0
+   },
+   {
+    "path": "src/PackCall.Infrastructure/Sending/ProbeSender.cs",
+    "category": "product_src",
+    "ext": ".cs",
+    "added": 12,
+    "removed": 0,
+    "net_added": 8,
+    "net_removed": 0
+   },
+   {
+    "path": "tests/PackCall.Test/Integration/Probe/ProbeChannelPostgresTests.cs",
+    "category": "tests",
+    "ext": ".cs",
+    "added": 482,
+    "removed": 0,
+    "net_added": 433,
+    "net_removed": 0
+   }
+  ],
+  "summary": {
+   "product_src": {
+    "files": 4,
+    "added": 77,
+    "removed": 0,
+    "net_added": 56,
+    "net_removed": 0
+   },
+   "tests": {
+    "files": 1,
+    "added": 482,
+    "removed": 0,
+    "net_added": 433,
+    "net_removed": 0
+   }
+  }
+ }
+}
