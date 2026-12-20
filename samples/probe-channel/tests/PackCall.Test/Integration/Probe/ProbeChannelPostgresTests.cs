@@ -13,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using PackCall.Api.Controllers;
+using PackCall.Core.Channels;
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
@@ -44,6 +45,7 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         using var client = CreateClient(app);
 
         var channels = await client.GetFromJsonAsync<string[]>("/api/channels");
+        Assert.NotNull(channels);
         Assert.Equal(ChannelRegistry.Names, channels);
         Assert.Contains("probe", channels);
         var configured = app.Services.GetRequiredService<ConfiguredOperators>().Keys;
@@ -231,7 +233,7 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         Assert.Equal(DeliveryStatus.InProgress, afterStop.DeliveryStatus);
         Assert.Null(afterStop.CompletedAt);
         Assert.Equal(CampaignStatus.InProgress, await ReadCampaignStatusAsync(campaignId));
-        Assert.DoesNotContain(TerminalEntry, JournalEntries(await Journal(deliveryId)));
+        Assert.Empty(JournalEntries(await Journal(deliveryId)).Where(TerminalEntry));
 
         await ExpireLeaseAsync(stoppedProvider, deliveryId);
         await using var recoveredProvider = await BuildProbeWorkerProviderAsync();
