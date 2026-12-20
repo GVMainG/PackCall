@@ -137,6 +137,22 @@ public class OperatorRegistrationTests : OperatorTestBase
         Assert.Equal(delivery.Id, pairSender.Requests[0].DeliveryId);
         Assert.Empty(channelSender.Requests);
     }
+
+    [Fact]
+    public async Task CampaignManagementAloneResolvesDeliveryRepositoryAndAvailability()
+    {
+        // Availability регистрируется на уровне AddRepositories: AddCampaignManagement без операторного пути
+        // резолвит IDeliveryRepository и ICampaignService (резолв не открывает соединение с БД).
+        var services = new ServiceCollection();
+        services.AddStorage("Host=localhost;Database=unused;Username=unused;Password=unused")
+            .AddCampaignManagement();
+        services.AddOperatorRoute(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"), enabled: true);
+        await using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IDeliveryRepository>());
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<ICampaignService>());
+        Assert.False(scope.ServiceProvider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Email));
+    }
 }
 
 [Trait("Category", "Integration")]
