@@ -15,3 +15,8 @@ services:
   packcall.migrator:
     environment:
       PACKCALL_ENVIRONMENT: prod
+
+# Реальный Telegram доступен только в prod: сеть обычная (не internal), том отдельный за счёт имени проекта.
+networks:
+  default:
+    internal: false

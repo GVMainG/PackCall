@@ -128,7 +128,8 @@ try:
                 reports=RUN/'results';reports.mkdir()
                 sdk_container=project+'-sdk-tests'
                 try:
-                    cmd(['docker','run','--rm','--name',sdk_container,'--network',project+'_default','-w','/work',
+                    # internal default даёт доступ к БД; bridge подключается до старта ради внешнего NuGet restore (ADR 0009, 4Б).
+                    cmd(['docker','create','--name',sdk_container,'--network',project+'_default','-w','/work',
                          '-e','PACKCALL_TEST_POSTGRES=Host=packcall.db;Database=packcall;Username=packcall;Password=packcall;Pooling=false',
                          '-e','PACKCALL_ENVIRONMENT=test','-e','TEST_SENDER_MODE=inprocess',
                          '--mount',f'type=bind,source={ROOT},target=/source,readonly',
@@ -137,7 +138,9 @@ try:
                          "tar -C /source --exclude=bin --exclude=obj -cf /tmp/source.tar config src tests; "
                          "tar -xf /tmp/source.tar; "
                          "dotnet test tests/PackCall.Test --logger 'trx;LogFileName=full.trx' --results-directory /results"],
-                        timeout=600)
+                        timeout=600)  # create тянет SDK-образ при отсутствии; бюджет pull как у start -a
+                    cmd(['docker','network','connect','bridge',sdk_container])
+                    cmd(['docker','start','-a',sdk_container],timeout=600)
                 finally:
                     cmd(['docker','rm','-f',sdk_container],check=False)
                 counters=ET.parse(RUN/'results/full.trx').find('.//{*}Counters').attrib
