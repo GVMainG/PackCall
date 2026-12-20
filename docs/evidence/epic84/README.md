@@ -7,6 +7,9 @@
 - [extension-and-throughput.md](extension-and-throughput.md) — story 8.6: проба расширения
   пробным каналом, SM-2/SM-6, comparative-замер 50 000 доставок (HEAD против baseline
   `fa4ff8e`), отчёт стоимости рефакторинга и подключения канала, инструкции.
+- [capture-available-pairs.md](capture-available-pairs.md) — задача 9 (8.7): захват только
+  доступных пар, comparative-замер 50 000 с двумя Worker (`29ef2fc` против baseline
+  `6e94a89`), EXPLAIN захвата до/после, новые факты E08-REQ-20/23/24 и INV-2.
 
 Сырые артефакты прогонов хранятся вне Git в `artifacts/` (политика — [EVIDENCE.md](../../EVIDENCE.md)):
 сеансы замеров `artifacts/performance/epic84-50k/`, проба `artifacts/probe-channel/`,
