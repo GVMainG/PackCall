@@ -30,7 +30,7 @@ public class PerformancePostgresTests : PostgresTestBase
         expire.Parameters.AddWithValue("id", delivery.Id);
         await expire.ExecuteNonQueryAsync();
         var service = new DeliveryProcessingService(scope.ServiceProvider.GetRequiredService<IDeliveryRepository>(),
-            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), _ => _sender, new FailingRecoveryJournal());
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender, new FailingRecoveryJournal());
         await Assert.ThrowsAsync<IOException>(() => service.ReleaseExpiredLocksAsync(default));
         Assert.Equal(DeliveryStatus.Waiting, (await ReadDelivery(delivery.Id)).DeliveryStatus);
         var window = measurements.Close()!;
@@ -74,7 +74,7 @@ public class PerformancePostgresTests : PostgresTestBase
         }
         IDeliveryStatusJournal journal = scope.ServiceProvider.GetRequiredService<IDeliveryStatusJournal>();
         if (scenario == "journal_error") journal = new FailingTerminalJournal(journal);
-        var service = new DeliveryProcessingService(repository, scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), _ => sender, journal);
+        var service = new DeliveryProcessingService(repository, scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => sender, journal);
         var delivery = Assert.Single(await service.CaptureBatchAsync(1, "performance-fixture", TimeSpan.FromSeconds(90), default));
         var capturedOwner = delivery.WorkerId;
         var capturedExpiry = delivery.LockExpiresAt;

@@ -1,0 +1,525 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using PackCall.Api.Controllers;
+using PackCall.Core.Channels;
+using PackCall.Core.Diagnostics;
+using PackCall.Core.Entities;
+using PackCall.Core.Repositorys;
+using PackCall.Core.Sending;
+using PackCall.Core.Services;
+using PackCall.Infrastructure;
+using PackCall.Infrastructure.Hosting;
+using PackCall.Infrastructure.Sending;
+using PackCall.Worker.Background;
+using Serilog;
+
+namespace PackCall.Core.Test;
+
+// E08-REQ-20..24: захват по закреплённым парам, legacy NULL, третий канал, recovery/fence/429 на исходном маршруте.
+[Collection("ChannelRegistry")]
+[Trait("Category", "Integration")]
+[Trait("Module", "Workers")]
+public class WorkerRoutePostgresTests : PostgresTestBase
+{
+    private const string LocalName = "EmailMockAgnostic";
+    private const string HttpName = "EmailMockAgnosticHttp";
+    private static readonly OperatorKey LocalKey = new(ContactChannel.Email, LocalName);
+    private static readonly OperatorKey HttpKey = new(ContactChannel.Email, HttpName);
+    private static readonly OperatorKey TelegramKey = new(ContactChannel.Telegram, "telegram-bot");
+    private static readonly OperatorKey ProbeKey = new("probe", "probe-fake");
+    private static readonly TimeSpan Lease = TimeSpan.FromMinutes(2);
+
+    [PostgresFact]
+    public async Task PinnedPairsCaptureOnlyTheirDeliveriesAndUnavailablePairWaits()
+    {
+        var localSender = new FakeMessageSender();
+        var httpSender = new FakeMessageSender();
+        await using var local = BuildRouteProvider((LocalKey, localSender));
+        await using var http = BuildRouteProvider((HttpKey, httpSender));
+        await using var creator = BuildRouteProvider((LocalKey, localSender), (HttpKey, httpSender));
+
+        Guid localCampaignId, httpCampaignId;
+        await using (var scope = creator.CreateAsyncScope())
+        {
+            var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+            var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+            var contact = await contacts.CreateAsync(
+                Contact.Create([(ContactChannel.Email, "pair@example.test")], DateTime.UtcNow), default);
+            localCampaignId = (await campaigns.CreateCampaignAsync("Local", "text", [contact.Id],
+                [ContactChannel.Email], default, [(ContactChannel.Email, LocalName)])).Id;
+            httpCampaignId = (await campaigns.CreateCampaignAsync("Http", "text", [contact.Id],
+                [ContactChannel.Email], default, [(ContactChannel.Email, HttpName)])).Id;
+        }
+        await using (var scope = local.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<ICampaignService>().StartCampaignAsync(localCampaignId, default);
+        await using (var scope = http.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<ICampaignService>().StartCampaignAsync(httpCampaignId, default);
+
+        await using var localScope = local.CreateAsyncScope();
+        var localProcessor = localScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var localDelivery = Assert.Single(await localProcessor.CaptureBatchAsync(10, "worker-local", Lease, default));
+        Assert.Equal(localCampaignId, localDelivery.CampaignId);
+        Assert.Equal(LocalName, localDelivery.Operator);
+        Assert.Equal("pair@example.test", localDelivery.AddressSnapshot);
+        // Недоступная пара остаётся в очереди: второй захват того же воркера пуст.
+        Assert.Empty(await localProcessor.CaptureBatchAsync(10, "worker-local", Lease, default));
+        Assert.Equal(DeliveryStatus.Waiting, (await ReadDelivery(httpCampaignId, ContactChannel.Email)).DeliveryStatus);
+
+        await using var httpScope = http.CreateAsyncScope();
+        var httpProcessor = httpScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var httpDelivery = Assert.Single(await httpProcessor.CaptureBatchAsync(10, "worker-http", Lease, default));
+        Assert.Equal(httpCampaignId, httpDelivery.CampaignId);
+        Assert.Equal(HttpName, httpDelivery.Operator);
+        Assert.Empty(await httpProcessor.CaptureBatchAsync(10, "worker-http", Lease, default));
+
+        await localProcessor.ProcessAsync(localDelivery, default);
+        await httpProcessor.ProcessAsync(httpDelivery, default);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(localDelivery.Id)).DeliveryStatus);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(httpDelivery.Id)).DeliveryStatus);
+        Assert.Single(localSender.Requests);
+        Assert.Single(httpSender.Requests);
+        Assert.Equal(localDelivery.Id, localSender.Requests[0].DeliveryId);
+        Assert.Equal(httpDelivery.Id, httpSender.Requests[0].DeliveryId);
+    }
+
+    [PostgresFact]
+    public async Task LegacyNullRouteIsCapturedByBothWorkersWithoutOverlap()
+    {
+        var localSender = new FakeMessageSender();
+        var httpSender = new FakeMessageSender();
+        await using var local = BuildRouteProvider((LocalKey, localSender));
+        await using var http = BuildRouteProvider((HttpKey, httpSender));
+
+        Guid campaignId;
+        await using (var scope = local.CreateAsyncScope())
+        {
+            var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+            var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+            for (var i = 0; i < 4; i++)
+                await contacts.CreateAsync(Contact.Create([(ContactChannel.Email, $"legacy{i}@example.test")], DateTime.UtcNow), default);
+            campaignId = (await campaigns.CreateCampaignAsync("Legacy", "text", null, [ContactChannel.Email], default)).Id;
+            await campaigns.StartCampaignAsync(campaignId, default);
+        }
+        // Кампания, стартовавшая до закрепления маршрутов: ключи сняты, доставки обслужены по каналу.
+        await using (var scope = _provider!.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE campaign_channels SET operator = NULL WHERE campaign_id = {campaignId}");
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE deliveries SET operator = NULL WHERE campaign_id = {campaignId}");
+        }
+
+        await using var localScope = local.CreateAsyncScope();
+        var localBatch = await localScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>()
+            .CaptureBatchAsync(2, "worker-local", Lease, default);
+        await using var httpScope = http.CreateAsyncScope();
+        var httpBatch = await httpScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>()
+            .CaptureBatchAsync(2, "worker-http", Lease, default);
+        Assert.Equal(2, localBatch.Count);
+        Assert.Equal(2, httpBatch.Count);
+        Assert.All(localBatch.Concat(httpBatch), delivery => Assert.Null(delivery.Operator));
+        var ids = localBatch.Select(delivery => delivery.Id).Concat(httpBatch.Select(delivery => delivery.Id)).ToArray();
+        Assert.Equal(4, ids.Distinct().Count());
+        await using var verify = _provider!.CreateAsyncScope();
+        var stored = await verify.ServiceProvider.GetRequiredService<AppDbContext>().Deliveries.AsNoTracking()
+            .Where(delivery => delivery.CampaignId == campaignId).ToListAsync();
+        Assert.Equal(ids.Order(), stored.Select(delivery => delivery.Id).Order());
+        Assert.All(stored, delivery => Assert.Equal(DeliveryStatus.InProgress, delivery.DeliveryStatus));
+    }
+
+    [PostgresFact]
+    public async Task ThreeChannelsAtParallelism2_ServiceAllChannelsAndRecoveryWhileTelegramHeld()
+    {
+        using var registration = ChannelRegistry.Register(new ProbeChannel());
+        var emailSender = new FakeMessageSender();
+        var probeSender = new FakeMessageSender();
+        var telegramHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var telegramSender = new FakeMessageSender
+        {
+            AsyncHandler = async (_, ct) => { await telegramHold.Task.WaitAsync(ct); return SendResult.Success(); }
+        };
+        await using var provider = await BuildThreeChannelProvider(emailSender, telegramSender, probeSender);
+        var campaignIds = await CreateThreeChannelCampaignsAsync(provider);
+
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new DeliveryWorkerOptions
+            {
+                Parallelism = 2,
+                BatchSize = 10,
+                LockDuration = TimeSpan.FromSeconds(30),
+                IdleDelay = TimeSpan.FromMilliseconds(20),
+                RecoveryInterval = TimeSpan.FromMilliseconds(50),
+                ErrorDelay = TimeSpan.FromMilliseconds(20)
+            }), logger, operators: new TestOperators(ContactChannel.Email, ContactChannel.Telegram, "probe"));
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var emailId = await DeliveryId(campaignIds[ContactChannel.Email]);
+            var probeId = await DeliveryId(campaignIds["probe"]);
+            var telegramId = await DeliveryId(campaignIds[ContactChannel.Telegram]);
+            await WaitUntilAsync(async () =>
+                (await ReadDelivery(emailId)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(probeId)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(telegramId)).DeliveryStatus == DeliveryStatus.InProgress);
+            Assert.Single(emailSender.Requests);
+            Assert.Single(probeSender.Requests);
+            Assert.Equal("probe", probeSender.Requests[0].Channel);
+
+            // Пока полоса Telegram держится отправкой, отдельное восстановление возвращает просроченную доставку.
+            var extraTelegramId = await CreateExtraTelegramCampaignAsync(provider);
+            await using (var scope = provider.CreateAsyncScope())
+            {
+                var repository = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+                var expired = Assert.Single(await repository.CaptureBatchAsync(1, "expired-owner", TimeSpan.FromSeconds(30), default, ContactChannel.Telegram));
+                Assert.Equal(extraTelegramId, expired.Id);
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {expired.Id}");
+            }
+            await WaitUntilAsync(async () => (await ReadDelivery(extraTelegramId)).DeliveryStatus == DeliveryStatus.Waiting);
+            Assert.Equal(DeliveryStatus.InProgress, (await ReadDelivery(telegramId)).DeliveryStatus);
+            Assert.False(telegramHold.Task.IsCompleted);
+            telegramHold.TrySetResult();
+            await WaitUntilAsync(async () =>
+                (await ReadDelivery(telegramId)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(extraTelegramId)).DeliveryStatus == DeliveryStatus.Sent);
+            Assert.NotEmpty(telegramSender.Requests);
+        }
+        finally
+        {
+            telegramHold.TrySetResult();
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [PostgresFact]
+    public async Task ThreeChannelsAtParallelism1_AreAllServicedWithSeparateRecovery()
+    {
+        using var registration = ChannelRegistry.Register(new ProbeChannel());
+        var emailSender = new FakeMessageSender();
+        var probeSender = new FakeMessageSender();
+        var telegramSender = new FakeMessageSender
+        {
+            AsyncHandler = async (_, ct) => { await Task.Delay(300, ct); return SendResult.Success(); }
+        };
+        await using var provider = await BuildThreeChannelProvider(emailSender, telegramSender, probeSender);
+        var campaignIds = await CreateThreeChannelCampaignsAsync(provider);
+        var extraTelegramId = await CreateExtraTelegramCampaignAsync(provider);
+        // Просроченное закрепление дополнительной доставки: восстановление идёт отдельной полосой.
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var repository = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+            var batch = await repository.CaptureBatchAsync(10, "expired-owner", TimeSpan.FromSeconds(30), default, ContactChannel.Telegram);
+            var extra = Assert.Single(batch, delivery => delivery.Id == extraTelegramId);
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            // Просрочиваем весь захваченный пакет, чтобы воркер не ждал чужого закрепления.
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE worker_id = {"expired-owner"}");
+        }
+
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new DeliveryWorkerOptions
+            {
+                Parallelism = 1,
+                BatchSize = 10,
+                LockDuration = TimeSpan.FromSeconds(30),
+                IdleDelay = TimeSpan.FromMilliseconds(20),
+                RecoveryInterval = TimeSpan.FromMilliseconds(50),
+                ErrorDelay = TimeSpan.FromMilliseconds(20)
+            }), logger, operators: new TestOperators(ContactChannel.Email, ContactChannel.Telegram, "probe"));
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var emailId = await DeliveryId(campaignIds[ContactChannel.Email]);
+            var probeId = await DeliveryId(campaignIds["probe"]);
+            var telegramId = await DeliveryId(campaignIds[ContactChannel.Telegram]);
+            await WaitUntilAsync(async () =>
+                (await ReadDelivery(emailId)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(probeId)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(telegramId)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(extraTelegramId)).DeliveryStatus == DeliveryStatus.Sent);
+            Assert.Single(emailSender.Requests);
+            Assert.Single(probeSender.Requests);
+            Assert.Equal("probe", probeSender.Requests[0].Channel);
+            Assert.NotEmpty(telegramSender.Requests);
+            // Восстановление вернуло просроченную доставку в очередь до повторного захвата.
+            using var journal = JsonDocument.Parse(await Journal(extraTelegramId));
+            Assert.Contains(journal.RootElement.EnumerateArray(), entry =>
+                entry.GetProperty("previous_status").GetInt32() == (int)DeliveryStatus.InProgress &&
+                entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Waiting);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [PostgresFact]
+    public async Task ProdEmailCampaignStartReturns409AndWorkerCapturesNothing()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["PACKCALL_ENVIRONMENT"] = "prod"
+        }).Build();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddStorage(_connectionString).AddCampaignManagement();
+        await builder.Services.AddOperatorModules(configuration, OperatorHostRole.Api);
+        builder.Services.AddSingleton<ILogger>(Log.Logger);
+        builder.Services.AddControllers().AddApplicationPart(typeof(ContactsController).Assembly)
+            .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+        builder.Services.AddProblemDetails();
+        var handler = typeof(ContactsController).Assembly.GetType(
+            "PackCall.Api.Middleware.ApiExceptionHandler", throwOnError: true)!;
+        builder.Services.AddSingleton(typeof(IExceptionHandler), handler);
+        await using var app = builder.Build();
+        app.UseExceptionHandler();
+        app.UseStatusCodePages();
+        app.MapControllers();
+        await app.StartAsync();
+        using var client = CreateClient(app);
+
+        using var createdContact = await client.PostAsJsonAsync("/api/contacts", new
+        {
+            channels = new[] { new { channel = "email", address = "prod@example.test" } }
+        });
+        Assert.Equal(HttpStatusCode.Created, createdContact.StatusCode);
+        using var created = await client.PostAsJsonAsync("/api/campaigns", new
+        {
+            name = "Prod email", messageText = "text", selection = "all", channels = new[] { "email" }
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var campaignId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        using var started = await client.PostAsync($"/api/campaigns/{campaignId}/start", null);
+        Assert.Equal(HttpStatusCode.Conflict, started.StatusCode);
+        var problem = await started.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("email", problem.GetProperty("detail").GetString());
+
+        var services = new ServiceCollection();
+        services.AddStorage(_connectionString).AddDeliveryProcessing();
+        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await using var workerProvider = services.BuildServiceProvider();
+        await using var scope = workerProvider.CreateAsyncScope();
+        var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        Assert.Empty(await processor.CaptureBatchAsync(10, "prod-worker", Lease, default));
+        var delivery = await DeliveryId(campaignId);
+        var stored = await ReadDelivery(delivery);
+        Assert.Equal(DeliveryStatus.Waiting, stored.DeliveryStatus);
+        Assert.Null(stored.WorkerId);
+        Assert.Equal(CampaignStatus.Draft, (await scope.ServiceProvider.GetRequiredService<ICampaignRepository>()
+            .GetAsync(campaignId, default))!.Status);
+    }
+
+    [PostgresFact]
+    public async Task RecoveryPreservesPinnedOperatorAndRoute()
+    {
+        await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var delivery = Assert.Single(await processor.CaptureBatchAsync(1, "worker-A", Lease, default));
+        Assert.Equal(LocalName, delivery.Operator);
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {delivery.Id}");
+        Assert.Equal(1, await processor.ReleaseExpiredLocksAsync(default));
+        var recovered = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Waiting, recovered.DeliveryStatus);
+        Assert.Equal(LocalName, recovered.Operator);
+        Assert.Null(recovered.WorkerId);
+        Assert.Null(recovered.LockExpiresAt);
+
+        var recaptured = Assert.Single(await processor.CaptureBatchAsync(1, "worker-B", Lease, default));
+        Assert.Equal(delivery.Id, recaptured.Id);
+        Assert.Equal(LocalName, recaptured.Operator);
+        await processor.ProcessAsync(recaptured, default);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(delivery.Id)).DeliveryStatus);
+        Assert.Single(_sender.Requests);
+    }
+
+    [PostgresFact]
+    public async Task LateResultAfterRecaptureOnPinnedRouteIsNotApplied()
+    {
+        await CreateStartedCampaignAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<SendResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sender.AsyncHandler = (_, _) => { entered.TrySetResult(); return release.Task; };
+        await using var scope = _provider!.CreateAsyncScope();
+        var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var old = Assert.Single(await processor.CaptureBatchAsync(1, "old", Lease, default));
+        Assert.Equal(LocalName, old.Operator);
+        using var observation = new ProcessingObservation();
+        var late = processor.ProcessAsync(old, default);
+        await entered.Task.WaitAsync(Timeout);
+
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {old.Id}");
+        Assert.Equal(1, await processor.ReleaseExpiredLocksAsync(default));
+        var next = Assert.Single(await processor.CaptureBatchAsync(1, "new", Lease, default));
+        Assert.Equal(old.Id, next.Id);
+        Assert.Equal(LocalName, next.Operator);
+        _sender.AsyncHandler = null;
+        _sender.Handler = _ => SendResult.Success();
+        await processor.ProcessAsync(next, default);
+
+        var before = Snapshot(await ReadDelivery(old.Id));
+        var journal = await Journal(old.Id);
+        release.SetResult(SendResult.Success());
+        await late.WaitAsync(Timeout);
+        Assert.Equal(Outcome.StaleResult, observation.Outcome);
+        Assert.Equal(before, Snapshot(await ReadDelivery(old.Id)));
+        Assert.Equal(journal, await Journal(old.Id));
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(old.Id)).DeliveryStatus);
+    }
+
+    [PostgresFact]
+    public async Task RateLimitPauseIsSharedByWorkersAndPinnedRouteSurvives()
+    {
+        await CreateStartedCampaignAsync();
+        var delay = TimeSpan.FromSeconds(2);
+        _sender.Handler = _ => SendResult.RateLimited(delay);
+        await using var first = _provider!.CreateAsyncScope();
+        var service = first.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var original = Assert.Single(await service.CaptureBatchAsync(1, "first", Lease, default));
+        Assert.Equal(LocalName, original.Operator);
+        await service.ProcessAsync(original, default);
+        var deferred = await ReadDelivery(original.Id);
+        Assert.Equal(DeliveryStatus.InProgress, deferred.DeliveryStatus);
+        Assert.Equal(LocalName, deferred.Operator);
+
+        // Второй воркер той же пары соблюдает общую паузу: захват и восстановление пусты до её конца.
+        await using var second = _provider!.CreateAsyncScope();
+        var other = second.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        Assert.Empty(await other.CaptureBatchAsync(1, "second", Lease, default));
+        Assert.Equal(0, await other.ReleaseExpiredLocksAsync(default));
+        await Task.Delay(delay + TimeSpan.FromMilliseconds(300));
+        Assert.Equal(1, await other.ReleaseExpiredLocksAsync(default));
+        var recovered = await ReadDelivery(original.Id);
+        Assert.Equal(DeliveryStatus.Waiting, recovered.DeliveryStatus);
+        Assert.Equal(LocalName, recovered.Operator);
+
+        var captured = Assert.Single(await other.CaptureBatchAsync(1, "second", Lease, default));
+        Assert.Equal(original.Id, captured.Id);
+        Assert.Equal(LocalName, captured.Operator);
+        _sender.Handler = _ => SendResult.Success();
+        await other.ProcessAsync(captured, default);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(original.Id)).DeliveryStatus);
+        Assert.Equal(new[] { original.Id, original.Id }, _sender.Requests.Select(request => request.DeliveryId));
+    }
+
+    private ServiceProvider BuildRouteProvider(params (OperatorKey Key, FakeMessageSender Sender)[] pairs)
+    {
+        var services = new ServiceCollection();
+        services.AddStorage(_connectionString).AddDeliveryProcessing();
+        foreach (var (key, sender) in pairs)
+        {
+            services.AddOperatorRoute(key, enabled: true);
+            services.AddKeyedSingleton<IMessageSender>(key, sender);
+        }
+        services.AddScoped<ICampaignService, CampaignService>();
+        return services.BuildServiceProvider();
+    }
+
+    private async Task<ServiceProvider> BuildThreeChannelProvider(
+        FakeMessageSender emailSender, FakeMessageSender telegramSender, FakeMessageSender probeSender)
+    {
+        var services = new ServiceCollection();
+        services.AddStorage(_connectionString).AddDeliveryProcessing();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["PACKCALL_ENVIRONMENT"] = "test"
+        }).Build();
+        // Пробный оператор подключается модулем через явный список, без правок общей регистрации.
+        await services.AddOperatorModules(configuration, OperatorHostRole.Worker, [new ProbeOperatorModule(probeSender)]);
+        services.AddOperatorRoute(LocalKey, enabled: true);
+        services.AddKeyedSingleton<IMessageSender>(LocalKey, emailSender);
+        services.AddOperatorRoute(TelegramKey, enabled: true);
+        services.AddKeyedSingleton<IMessageSender>(TelegramKey, telegramSender);
+        services.AddScoped<ICampaignService, CampaignService>();
+        return services.BuildServiceProvider();
+    }
+
+    private async Task<Dictionary<string, Guid>> CreateThreeChannelCampaignsAsync(ServiceProvider provider)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var contact = await contacts.CreateAsync(Contact.Create([
+            (ContactChannel.Email, "route@example.test"), (ContactChannel.Telegram, "42"), ("probe", "42")
+        ], DateTime.UtcNow), default);
+        var ids = new Dictionary<string, Guid>();
+        foreach (var (channel, operatorName) in new[]
+        {
+            (ContactChannel.Email, LocalName), (ContactChannel.Telegram, "telegram-bot"), ("probe", "probe-fake")
+        })
+        {
+            var campaign = await campaigns.CreateCampaignAsync($"Route {channel}", "text", [contact.Id],
+                [channel], default, [(channel, operatorName)]);
+            await campaigns.StartCampaignAsync(campaign.Id, default);
+            ids[channel] = campaign.Id;
+        }
+        return ids;
+    }
+
+    private async Task<Guid> CreateExtraTelegramCampaignAsync(ServiceProvider provider)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var extraContact = await contacts.CreateAsync(
+            Contact.Create([(ContactChannel.Telegram, "43")], DateTime.UtcNow), default);
+        var extra = await campaigns.CreateCampaignAsync("Extra telegram", "text", [extraContact.Id],
+            [ContactChannel.Telegram], default, [(ContactChannel.Telegram, "telegram-bot")]);
+        await campaigns.StartCampaignAsync(extra.Id, default);
+        return await DeliveryId(extra.Id);
+    }
+
+    private async Task<Guid> DeliveryId(Guid campaignId)
+    {
+        await using var scope = _provider!.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<AppDbContext>().Deliveries.AsNoTracking()
+            .Where(delivery => delivery.CampaignId == campaignId).Select(delivery => delivery.Id).SingleAsync();
+    }
+
+    private async Task<Delivery> ReadDelivery(Guid campaignId, string channel)
+    {
+        await using var scope = _provider!.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<AppDbContext>().Deliveries.AsNoTracking()
+            .SingleAsync(delivery => delivery.CampaignId == campaignId && delivery.Channel == channel);
+    }
+
+    private static async Task WaitUntilAsync(Func<Task<bool>> probe)
+    {
+        using var deadline = new CancellationTokenSource(Timeout);
+        while (!await probe())
+            await Task.Delay(25, deadline.Token);
+    }
+
+    private sealed class ProbeOperatorModule(FakeMessageSender sender) : IOperatorModule
+    {
+        public OperatorKey Key => ProbeKey;
+        public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
+        public bool IsEnabled(IConfiguration configuration) => true;
+
+        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, OperatorHostRole role, CancellationToken ct)
+        {
+            services.AddKeyedSingleton<IMessageSender>(Key, sender);
+            return Task.CompletedTask;
+        }
+    }
+}

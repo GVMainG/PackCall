@@ -142,6 +142,7 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         if (!await TryUpdateStatusAsync(campaign, expectedStatus, ct))
             return false;
         var pinned = new List<(Guid CampaignId, string Channel)>();
+        var backfilled = new List<Delivery>();
         foreach (var (channel, operatorName) in routes)
         {
             var key = (campaign.Id, channel);
@@ -149,11 +150,21 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
             {
                 foreach (var applied in pinned)
                     _operators[applied] = null;
+                foreach (var delivery in backfilled)
+                    delivery.SetOperatorForTest(null);
                 _statuses[campaign.Id] = expectedStatus;
                 return false;
             }
             _operators[key] = operatorName;
             pinned.Add(key);
+            // Backfill как в БД: сформированные доставки наследуют закрепление маршрута.
+            if (_deliveries is not null)
+                foreach (var delivery in _deliveries.Items.Where(delivery =>
+                    delivery.CampaignId == campaign.Id && delivery.Channel == channel && delivery.Operator is null))
+                {
+                    delivery.SetOperatorForTest(operatorName);
+                    backfilled.Add(delivery);
+                }
         }
         return true;
     }
@@ -257,6 +268,9 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
 
     public IReadOnlyList<Delivery> Items => _store;
 
+    /// <summary>Каталог доступных пар: без него захват фильтрует только по каналу (legacy-поведение фейка).</summary>
+    public TestCatalog? Catalog { get; set; }
+
     public Func<Guid, CancellationToken, Task<int>>? OnFormSnapshotDeliveries { get; set; }
 
     public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
@@ -296,15 +310,24 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     }
 
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null)
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
+        string? excludeChannel = null)
     {
         var now = DateTime.UtcNow;
+        var routes = Catalog?.Routes.Where(route => route.Enabled &&
+            (channel is null || route.Channel == channel) &&
+            (excludeChannel is null || route.Channel != excludeChannel)).ToArray();
         var captured = new List<Delivery>();
         foreach (var delivery in _store)
         {
             if (captured.Count >= batchSize)
                 break;
             if (delivery.DeliveryStatus != DeliveryStatus.Waiting || channel is not null && delivery.Channel != channel)
+                continue;
+            if (excludeChannel is not null && delivery.Channel == excludeChannel)
+                continue;
+            if (routes is not null && !routes.Any(route => route.Channel == delivery.Channel &&
+                    (delivery.Operator is null || route.Name == delivery.Operator)))
                 continue;
             if (delivery.Campaign is not null && delivery.Campaign.Status != CampaignStatus.InProgress)
                 continue;

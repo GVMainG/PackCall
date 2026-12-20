@@ -21,7 +21,7 @@ public class OperatorPostgresTests : PostgresTestBase
 {
     private DeliveryProcessingService WithSender(IServiceProvider provider, IMessageSender sender) =>
         new(provider.GetRequiredService<IDeliveryRepository>(), provider.GetRequiredService<ICampaignRepository>(),
-            channel => channel == ContactChannel.Email ? sender : null, provider.GetRequiredService<IDeliveryStatusJournal>());
+            (channel, _) => channel == ContactChannel.Email ? sender : null, provider.GetRequiredService<IDeliveryStatusJournal>());
 
     [PostgresFact]
     public async Task RoutesPersistedAddressesToKeyedOperatorsAndLeavesUnregisteredChannelRecoverable()
@@ -33,7 +33,10 @@ public class OperatorPostgresTests : PostgresTestBase
         services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, email);
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, telegram);
-        // Канальный отправитель регистрируется напрямую: каталог маршрутов объявляет пару явно.
+        // Канальный отправитель регистрируется напрямую: каталог маршрутов объявляет пару явно,
+        // закреплённые доставки резолвятся по паре без fallback на канал.
+        services.AddKeyedSingleton<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"), email);
+        services.AddKeyedSingleton<IMessageSender>(new OperatorKey(ContactChannel.Telegram, "telegram-bot"), telegram);
         services.AddOperatorRoute(new OperatorKey(ContactChannel.Telegram, "telegram-bot"), enabled: true);
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();

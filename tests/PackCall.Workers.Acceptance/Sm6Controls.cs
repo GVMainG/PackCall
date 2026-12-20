@@ -5,6 +5,7 @@ using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
+using PackCall.Infrastructure.Sending;
 
 // Only the acceptance host registers these controls. All database work is delegated to the production service.
 sealed class Sm6Controls
@@ -30,6 +31,11 @@ sealed class Sm6Controls
 
         services.AddSingleton(new Sm6Controls(scenario));
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email,
+            (sp, _) => new Sm6Sender(sp.GetRequiredService<Sm6Controls>(), createSender()));
+        // Закреплённый маршрут резолвится по паре: сценарный отправитель доступен под обоими ключами Email-модулей.
+        services.AddKeyedSingleton<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"),
+            (sp, _) => new Sm6Sender(sp.GetRequiredService<Sm6Controls>(), createSender()));
+        services.AddKeyedSingleton<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnosticHttp"),
             (sp, _) => new Sm6Sender(sp.GetRequiredService<Sm6Controls>(), createSender()));
         services.RemoveAll<IDeliveryProcessingService>();
         services.AddScoped<IDeliveryProcessingService, CaptureBarrier>();
@@ -81,12 +87,13 @@ sealed class Sm6Controls
 
 sealed class CaptureBarrier(DeliveryProcessingService inner, Sm6Controls controls) : IDeliveryProcessingService
 {
-    public async Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null)
+    public async Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int batchSize, string workerId, TimeSpan lockDuration,
+        CancellationToken ct, string? channel = null, string? excludeChannel = null)
     {
         if (!controls.CanCapture)
             return [];
 
-        var captured = await inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, channel);
+        var captured = await inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, channel, excludeChannel);
         controls.RecordCapture(captured);
         return captured;
     }

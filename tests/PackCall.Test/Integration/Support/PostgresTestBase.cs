@@ -17,6 +17,7 @@ using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
+using PackCall.Infrastructure.Sending;
 using Serilog;
 using System.Text.Json;
 
@@ -66,6 +67,8 @@ public abstract class PostgresTestBase : IAsyncLifetime
             .AddDeliveryProcessing(new TestOperatorSettings(TestSenderMode.Inprocess, false));
         services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, _sender);
+        // Закреплённый маршрут резолвится по паре без fallback: тот же отправитель под ключом модуля.
+        services.AddKeyedSingleton<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"), _sender);
         services.AddScoped<ICampaignService, CampaignService>();
     }
 

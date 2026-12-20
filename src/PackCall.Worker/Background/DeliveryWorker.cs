@@ -49,13 +49,16 @@ public sealed class DeliveryWorker : BackgroundService
             _workerId, _options.Parallelism, _options.BatchSize);
 
         // Восстановление идёт отдельно, чтобы возврат просроченных доставок не ждал конца отправки пакета.
+        // Parallelism=1 — одна полоса всех каналов; иначе Telegram изолирован в полосе 0,
+        // остальные полосы обслуживают все прочие каналы (включая третий) через excludeChannel.
         var processing = Enumerable.Range(0, _options.Parallelism)
             .Select(lane => RunLoopAsync(lane, stoppingToken,
-                !_separateTelegram ? null : lane == 0 ? ContactChannel.Telegram : ContactChannel.Email));
+                channel: !_separateTelegram ? null : lane == 0 ? ContactChannel.Telegram : null,
+                excludeChannel: !_separateTelegram || lane == 0 ? null : ContactChannel.Telegram));
         await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, channel: null)));
     }
 
-    private async Task RunLoopAsync(int? processingLane, CancellationToken ct, string? channel)
+    private async Task RunLoopAsync(int? processingLane, CancellationToken ct, string? channel, string? excludeChannel = null)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -74,7 +77,7 @@ public sealed class DeliveryWorker : BackgroundService
                     continue;
                 }
 
-                var captured = await processor.CaptureBatchAsync(_options.BatchSize, _workerId, _options.LockDuration, ct, channel);
+                var captured = await processor.CaptureBatchAsync(_options.BatchSize, _workerId, _options.LockDuration, ct, channel, excludeChannel);
                 if (captured.Count == 0)
                 {
                     await Task.Delay(_options.IdleDelay, ct);

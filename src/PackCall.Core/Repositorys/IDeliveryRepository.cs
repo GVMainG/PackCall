@@ -15,9 +15,12 @@ namespace PackCall.Core.Repositorys
         /// только у запущенных кампаний,
         /// переводит их в "Отправляется", записывает идентификатор воркера и срок закрепления
         /// и возвращает только успешно захваченные доставки.
+        /// Закреплённые доставки отбираются по доступным парам канал/оператор,
+        /// legacy-доставки без оператора — по доступности канала.
         /// </summary>
         Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null);
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
+            string? excludeChannel = null);
 
         /// <summary>
         /// Атомарно возвращает доставки со статусом "Отправляется" и истёкшим сроком закрепления

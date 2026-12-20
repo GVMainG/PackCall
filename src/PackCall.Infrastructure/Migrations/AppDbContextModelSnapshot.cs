@@ -213,6 +213,11 @@ namespace PackCall.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("lock_expires_at");
 
+                    b.Property<string>("Operator")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("operator");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");

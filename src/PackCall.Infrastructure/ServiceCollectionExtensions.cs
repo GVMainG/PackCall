@@ -38,7 +38,9 @@ namespace PackCall.Infrastructure
             .AddScoped<DeliveryProcessingService>(provider => new DeliveryProcessingService(
                 provider.GetRequiredService<IDeliveryRepository>(),
                 provider.GetRequiredService<ICampaignRepository>(),
-                channel => provider.GetKeyedService<IMessageSender>(channel),
+                (channel, operatorName) => operatorName is null
+                    ? provider.GetKeyedService<IMessageSender>(channel)
+                    : provider.GetKeyedService<IMessageSender>(new Sending.OperatorKey(channel, operatorName)),
                 provider.GetRequiredService<IDeliveryStatusJournal>(),
                 provider.GetService<TimeProvider>()))
             .AddScoped<IDeliveryProcessingService>(provider => provider.GetRequiredService<DeliveryProcessingService>())

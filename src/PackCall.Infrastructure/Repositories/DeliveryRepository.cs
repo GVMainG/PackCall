@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using PackCall.Core;
-using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
@@ -9,7 +8,7 @@ namespace PackCall.Infrastructure.Repositories;
 
 // Здесь PostgreSQL координирует захват, возврат и фиксацию результата между несколькими воркерами.
 public sealed class DeliveryRepository(
-    AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory, IChannelOperatorAvailability operators) : IDeliveryRepository
+    AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory, IOperatorCatalog catalog) : IDeliveryRepository
 {
     public async Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct)
     {
@@ -25,9 +24,9 @@ public sealed class DeliveryRepository(
             throw new InvalidOperationException("Формирование доставок доступно только для кампании в статусе Forming.");
 
         var inserted = await context.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO deliveries (id, campaign_id, contact_id, channel, address_snapshot, delivery_status, created_at, updated_at)
+            INSERT INTO deliveries (id, campaign_id, contact_id, channel, operator, address_snapshot, delivery_status, created_at, updated_at)
             SELECT gen_random_uuid(), selected_contact.campaign_id, selected_contact.contact_id,
-                   selected_channel.channel, address.address, {(int)DeliveryStatus.Waiting},
+                   selected_channel.channel, selected_channel.operator, address.address, {(int)DeliveryStatus.Waiting},
                    statement_timestamp(), statement_timestamp()
             FROM campaign_contacts AS selected_contact
             INNER JOIN contact_channels AS address ON address.contact_id = selected_contact.contact_id
@@ -53,7 +52,8 @@ public sealed class DeliveryRepository(
         string workerId,
         TimeSpan lockDuration,
         CancellationToken ct,
-        string? channel = null)
+        string? channel = null,
+        string? excludeChannel = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
@@ -64,8 +64,12 @@ public sealed class DeliveryRepository(
         var waiting = (int)DeliveryStatus.Waiting;
         var inProgress = (int)DeliveryStatus.InProgress;
         var campaignInProgress = (int)CampaignStatus.InProgress;
-        var channels = ChannelRegistry.Names.Where(registered =>
-            (channel is null || registered == channel) && operators.HasOperator(registered)).ToArray();
+        // Доступные пары — включённые маршруты каталога полосы; legacy NULL обслуживается по каналу пары.
+        var routes = catalog.Routes.Where(route => route.Enabled &&
+            (channel is null || route.Channel == channel) &&
+            (excludeChannel is null || route.Channel != excludeChannel)).ToArray();
+        var channels = routes.Select(route => route.Channel).Distinct().ToArray();
+        var pairs = routes.Select(route => route.Channel + "/" + route.Name).ToArray();
         if (channels.Length == 0)
             return [];
 
@@ -79,7 +83,8 @@ public sealed class DeliveryRepository(
                     INNER JOIN campaigns AS campaign ON campaign.id = delivery.campaign_id
                     WHERE delivery.delivery_status = {{waiting}}
                       AND campaign.status = {{campaignInProgress}}
-                      AND delivery.channel = ANY ({{channels}})
+                      AND ((delivery.operator IS NULL AND delivery.channel = ANY ({{channels}}))
+                           OR (delivery.operator IS NOT NULL AND delivery.channel || '/' || delivery.operator = ANY ({{pairs}})))
                       AND delivery.address_snapshot IS NOT NULL
                       AND btrim(delivery.address_snapshot, U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') <> ''
                     ORDER BY delivery.id

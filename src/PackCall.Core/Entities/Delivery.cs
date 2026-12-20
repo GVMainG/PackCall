@@ -18,6 +18,11 @@ public sealed class Delivery
     public string? AddressSnapshot { get; private set; }
     public string Channel { get; private set; } = "email";
 
+    /// <summary>
+    /// Закреплённый оператор канала (маршрутные метаданные, не снимок); NULL — legacy-маршрут по каналу.
+    /// </summary>
+    public string? Operator { get; private set; }
+
     public DeliveryStatus DeliveryStatus { get; private set; }
     public DateTime CreatedAt { get; private set; }
     public DateTime UpdatedAt { get; private set; }

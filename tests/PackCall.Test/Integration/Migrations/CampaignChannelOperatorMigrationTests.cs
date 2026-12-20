@@ -76,7 +76,10 @@ public sealed class CampaignChannelOperatorMigrationTests : IAsyncLifetime
         var routes = await db.CampaignChannels.AsNoTracking().OrderBy(route => route.CampaignId).ToArrayAsync();
         Assert.Equal(3, routes.Length);
         Assert.All(routes, route => Assert.Null(route.Operator));
-        var deliveries = await db.Deliveries.AsNoTracking().OrderBy(delivery => delivery.Id).ToArrayAsync();
+        // Проекция без deliveries.operator: колонка появляется позже проверяемой миграции.
+        var deliveries = await db.Deliveries.AsNoTracking().OrderBy(delivery => delivery.Id)
+            .Select(delivery => new { delivery.Id, delivery.AddressSnapshot, delivery.DeliveryStatus })
+            .ToArrayAsync();
         Assert.Equal(3, deliveries.Length);
         Assert.All(deliveries, delivery => Assert.Equal("user@example.test", delivery.AddressSnapshot));
         Assert.Equal(new[] { 0, 0, 2 }, deliveries.Select(delivery => (int)delivery.DeliveryStatus));
