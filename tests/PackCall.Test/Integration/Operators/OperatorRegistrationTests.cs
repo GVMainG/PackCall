@@ -1,12 +1,16 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Core.Entities;
+using PackCall.Core.Exceptions;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Journaling;
+using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using Microsoft.AspNetCore.Http;
 using System.Text.Json;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
+using PackCall.Infrastructure.Sending;
 
 namespace PackCall.Core.Test;
 
@@ -43,4 +47,99 @@ public class OperatorRegistrationTests : OperatorTestBase
         Assert.Equal(simulate?DeliveryStatus.Failed:DeliveryStatus.Sent,delivery.DeliveryStatus);
     }
 
+    [Theory]
+    [InlineData("inprocess", "EmailMockAgnostic")]
+    [InlineData("http", "EmailMockAgnosticHttp")]
+    public async Task WrapperRegistersPairKeyAndPinnedDeliveryIsSent(string mode, string operatorName)
+    {
+        var requests = 0;
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            Interlocked.Increment(ref requests);
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync("{\"result\":\"accepted\",\"code\":\"AcceptedByProvider\"}");
+        });
+        var settings = TestOperatorSettings.Parse(Config(mode: mode, simulate: "false")) with { OperatorUrl = server.Url };
+        var deliveries = new FakeDeliveryRepository(); var campaigns = new FakeCampaignRepository(deliveries);
+        var campaign = Campaign.Create("Policy", "text"); campaign.StatusFromDraftToInProgress();
+        await campaigns.Create(campaign, default);
+        var delivery = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "test@example.test", DateTime.UtcNow, operatorName);
+        deliveries.Add(delivery);
+        var services = new ServiceCollection().AddDeliveryProcessing(settings);
+        services.AddSingleton<IDeliveryRepository>(deliveries).AddSingleton<ICampaignRepository>(campaigns)
+            .AddSingleton<IDeliveryStatusJournal>(new FakeJournal());
+        var pairKey = new OperatorKey(ContactChannel.Email, operatorName);
+        // Канальный ключ сохранён, но закреплённая доставка обязана резолвиться по паре.
+        Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(IMessageSender) && Equals(descriptor.ServiceKey, ContactChannel.Email));
+        Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(IMessageSender) && Equals(descriptor.ServiceKey, pairKey));
+        services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
+        await using var provider = services.BuildServiceProvider(); using var scope = provider.CreateScope();
+        Assert.Null(provider.GetKeyedService<IMessageSender>(ContactChannel.Email));
+        Assert.NotNull(provider.GetKeyedService<IMessageSender>(pairKey));
+        var processing = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var captured = Assert.Single(await processing.CaptureBatchAsync(1, "policy", TimeSpan.FromSeconds(90), default));
+        await processing.ProcessAsync(captured, default);
+        Assert.Equal(DeliveryStatus.Sent, delivery.DeliveryStatus);
+        Assert.Equal(mode == "http" ? 1 : 0, Volatile.Read(ref requests));
+    }
+
+    [Fact]
+    public async Task UnavailablePinnedPairFailsWithoutChannelFallback()
+    {
+        var deliveries = new FakeDeliveryRepository(); var campaigns = new FakeCampaignRepository(deliveries);
+        var campaign = Campaign.Create("Policy", "text"); campaign.StatusFromDraftToInProgress();
+        await campaigns.Create(campaign, default);
+        var delivery = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "test@example.test", DateTime.UtcNow, "SomeoneElse");
+        deliveries.Add(delivery);
+        var journal = new FakeJournal();
+        var services = new ServiceCollection().AddDeliveryProcessing(new TestOperatorSettings(TestSenderMode.Inprocess, false));
+        services.AddSingleton<IDeliveryRepository>(deliveries).AddSingleton<ICampaignRepository>(campaigns)
+            .AddSingleton<IDeliveryStatusJournal>(journal);
+        await using var provider = services.BuildServiceProvider(); using var scope = provider.CreateScope();
+        var processing = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var captured = Assert.Single(await processing.CaptureBatchAsync(1, "policy", TimeSpan.FromMilliseconds(50), default));
+        await Assert.ThrowsAsync<ChannelOperatorUnavailableException>(() => processing.ProcessAsync(captured, default));
+        // INV-2: без подмены канального отправителя доставка остаётся InProgress до возврата в очередь.
+        Assert.Equal(DeliveryStatus.InProgress, delivery.DeliveryStatus);
+        Assert.Equal("policy", delivery.WorkerId);
+        Assert.Single(journal.Entries);
+        Assert.Equal(DeliveryStatus.InProgress, journal.Entries[0].NewStatus);
+        await Task.Delay(100);
+        Assert.Equal(1, await processing.ReleaseExpiredLocksAsync(default));
+        Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus);
+    }
+}
+
+[Trait("Category", "Integration")]
+[Trait("Module", "Operators")]
+public class OperatorRegistrationPostgresTests : PostgresTestBase
+{
+    [PostgresFact]
+    public async Task WrapperRegistersTelegramPairKeyAndPinnedDeliveryIsSent()
+    {
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            using var body = await JsonDocument.ParseAsync(context.Request.Body);
+            Assert.Equal(42L, body.RootElement.GetProperty("chat_id").GetInt64());
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1}}""");
+        });
+        var services = new ServiceCollection();
+        AddServices(services);
+        services.AddTelegramOperator(TelegramOperatorTests.Parse("test", server.Url.AbsoluteUri));
+        await using var provider = services.BuildServiceProvider();
+        Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
+        Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(new OperatorKey(ContactChannel.Telegram, "telegram-bot")));
+        await using var scope = provider.CreateAsyncScope();
+        var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var contact = await contacts.CreateAsync(Contact.Create([(ContactChannel.Telegram, "42")], DateTime.UtcNow), default);
+        var campaign = await campaigns.CreateCampaignAsync("Telegram wrapper", "Message", [contact.Id], [ContactChannel.Telegram], default);
+        await campaigns.StartCampaignAsync(campaign.Id, default);
+        var processing = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var delivery = Assert.Single(await processing.CaptureBatchAsync(10, "worker", TimeSpan.FromMinutes(2), default));
+        Assert.Equal("telegram-bot", delivery.Operator);
+        await processing.ProcessAsync(delivery, default);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(delivery.Id)).DeliveryStatus);
+    }
 }

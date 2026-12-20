@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
@@ -11,6 +12,7 @@ namespace PackCall.Core.Test;
 
 [Trait("Category", "Unit")]
 [Trait("Module", "Operators")]
+[Collection("ChannelRegistry")]
 public class OperatorModuleTests
 {
     private static readonly OperatorKey LocalKey = new(ContactChannel.Email, "EmailMockAgnostic");
@@ -100,6 +102,39 @@ public class OperatorModuleTests
         Assert.Contains("sms/ProbeOperator", error.Message);
         Assert.False(module.Registered);
         Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender));
+    }
+
+    [Theory]
+    [InlineData(false, 32, 64, true)]
+    [InlineData(false, 33, 64, false)]
+    [InlineData(false, 32, 65, false)]
+    [InlineData(true, 32, 64, true)]
+    [InlineData(true, 33, 64, false)]
+    [InlineData(true, 32, 65, false)]
+    public async Task NameLimitsCountRunesAndRejectBeforeRegistration(bool astral, int channelLength, int nameLength, bool allowed)
+    {
+        // Астральные символы: 32 emoji — это 64 UTF-16 units, но 32 код-пойнта (runes).
+        var channel = astral ? string.Concat(Enumerable.Repeat("🚀", channelLength)) : new string('a', channelLength);
+        var name = astral ? string.Concat(Enumerable.Repeat("🎯", nameLength)) : new string('b', nameLength);
+        var module = new ProbeModule(channel, name);
+        var services = new ServiceCollection();
+        if (allowed)
+        {
+            using var registration = ChannelRegistry.Register(new NamedChannel(channel));
+            await services.AddOperatorModules(Config(), OperatorHostRole.Worker, [module]);
+            Assert.True(module.Registered);
+            Assert.Contains(services, descriptor => descriptor.ImplementationInstance is OperatorRoute route
+                && route.Channel == channel && route.Name == name && route.Enabled);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
+                services.AddOperatorModules(Config(), OperatorHostRole.Worker, [module]));
+            Assert.Contains(channelLength > 32 ? channel : name, error.Message);
+            Assert.False(module.Registered);
+            Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender));
+            Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(ConfiguredOperators));
+        }
     }
 
     [Fact]
@@ -290,6 +325,60 @@ public class OperatorModuleTests
         Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender));
     }
 
+    [Theory]
+    [InlineData("htpp")]
+    [InlineData("bogus")]
+    [InlineData("")]
+    public async Task InvalidTransitionalSenderModeStopsStartupBeforeRegistration(string mode)
+    {
+        var services = new ServiceCollection();
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
+            services.AddOperatorModules(Config(("TEST_SENDER_MODE", mode)), OperatorHostRole.Worker));
+        Assert.Equal("TEST_SENDER_MODE: invalid or missing configuration.", error.Message);
+        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender));
+        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(ConfiguredOperators));
+    }
+
+    [Fact]
+    public async Task MissingSenderModeWithEnabledFlagRegistersModule()
+    {
+        var services = new ServiceCollection();
+        await services.AddOperatorModules(Config(("TEST_SENDER_MODE", null),
+            ("Operators:EmailMockAgnostic:Enabled", "true")), OperatorHostRole.Worker);
+        await using var provider = services.BuildServiceProvider();
+        Assert.Equal(new[] { LocalKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
+        Assert.IsType<MockEmailSender>(provider.GetRequiredKeyedService<IMessageSender>(LocalKey));
+    }
+
+    [Fact]
+    public async Task TelegramRouteIsAddedOncePerRegistrationPath()
+    {
+        // Модульный путь: запись маршрута добавляет только оркестратор.
+        var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
+        await services.AddOperatorModules(BothEmailsAndFakeTelegram(), OperatorHostRole.Worker);
+        Assert.Single(services, descriptor => descriptor.ServiceType == typeof(OperatorRoute)
+            && descriptor.ImplementationInstance is OperatorRoute { Channel: ContactChannel.Telegram });
+        await using var provider = services.BuildServiceProvider();
+        var route = Assert.Single(provider.GetRequiredService<IOperatorCatalog>().Routes,
+            r => r.Channel == ContactChannel.Telegram);
+        Assert.Equal("telegram-bot", route.Name);
+        Assert.True(route.Enabled);
+
+        // Обёрточный путь: запись маршрута добавляет только обёртка; оба ключа резолвятся.
+        var wrapper = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test")
+            .AddChannelOperators(new TestOperatorSettings(TestSenderMode.Inprocess, false))
+            .AddTelegramOperator(TelegramOperatorTests.Parse("test", "http://127.0.0.1:8081"));
+        Assert.Single(wrapper, descriptor => descriptor.ServiceType == typeof(OperatorRoute)
+            && descriptor.ImplementationInstance is OperatorRoute { Channel: ContactChannel.Telegram });
+        await using var wrapperProvider = wrapper.BuildServiceProvider();
+        var wrapperRoute = Assert.Single(wrapperProvider.GetRequiredService<IOperatorCatalog>().Routes,
+            r => r.Channel == ContactChannel.Telegram);
+        Assert.Equal("telegram-bot", wrapperRoute.Name);
+        Assert.True(wrapperRoute.Enabled);
+        Assert.IsType<TelegramSender>(wrapperProvider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
+        Assert.IsType<TelegramSender>(wrapperProvider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
+    }
+
     [Fact]
     public async Task ProdWorkerRejectsMissingTokenBeforeHttp()
     {
@@ -345,5 +434,12 @@ public class OperatorModuleTests
             Registered = true;
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class NamedChannel(string name) : IChannel
+    {
+        public string Name => name;
+        public int? MaxMessageLength => null;
+        public string NormalizeAddress(string? address) => address ?? "";
     }
 }

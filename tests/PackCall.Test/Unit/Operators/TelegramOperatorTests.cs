@@ -56,6 +56,7 @@ public class TelegramOperatorTests
         Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
         Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Email));
         Assert.Null(provider.GetKeyedService<IMessageSender>(ContactChannel.Telegram));
+        Assert.Null(provider.GetKeyedService<IMessageSender>(new OperatorKey(ContactChannel.Telegram, "telegram-bot")));
     }
 
     [Theory]
@@ -88,6 +89,7 @@ public class TelegramOperatorTests
             .BuildServiceProvider();
         Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
+        Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(new OperatorKey(ContactChannel.Telegram, "telegram-bot")));
         Assert.IsType<MockEmailSender>(provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Email));
     }
 

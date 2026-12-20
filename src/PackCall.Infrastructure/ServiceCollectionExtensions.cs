@@ -52,13 +52,18 @@ namespace PackCall.Infrastructure
             services.AddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
             if (settings.Mode == Hosting.TestSenderMode.Inprocess)
             {
+                var key = new Sending.Modules.EmailMockAgnosticModule().Key;
                 Sending.Modules.EmailMockAgnosticModule.RegisterSender(services, ContactChannel.Email, settings);
-                services.AddOperatorRoute(new Sending.Modules.EmailMockAgnosticModule().Key, enabled: true);
+                // Закреплённые доставки резолвятся по паре; канальный ключ остаётся для legacy NULL.
+                Sending.Modules.EmailMockAgnosticModule.RegisterSender(services, key, settings);
+                services.AddOperatorRoute(key, enabled: true);
             }
             else
             {
+                var key = new Sending.Modules.EmailMockAgnosticHttpModule().Key;
                 Sending.Modules.EmailMockAgnosticHttpModule.RegisterSender(services, ContactChannel.Email, settings);
-                services.AddOperatorRoute(new Sending.Modules.EmailMockAgnosticHttpModule().Key, enabled: true);
+                Sending.Modules.EmailMockAgnosticHttpModule.RegisterSender(services, key, settings);
+                services.AddOperatorRoute(key, enabled: true);
             }
             return services;
         }
@@ -67,6 +72,14 @@ namespace PackCall.Infrastructure
             (Uri Endpoint, long BotId)? liveBot = null)
         {
             services.AddOperatorRoute(new Sending.Modules.TelegramBotModule().Key, enabled: true);
+            services.AddTelegramOperatorCore(settings, liveBot);
+            return services.AddKeyedTelegramSender(new Sending.Modules.TelegramBotModule().Key, settings, liveBot);
+        }
+
+        // Маршрут добавляет оркестратор модулей или публичная обёртка — ровно один раз на путь регистрации.
+        internal static IServiceCollection AddTelegramOperatorCore(this IServiceCollection services, Hosting.TelegramOperatorSettings settings,
+            (Uri Endpoint, long BotId)? liveBot)
+        {
             services.AddKeyedTelegramSender(ContactChannel.Telegram, settings, liveBot);
             if (settings.LiveChatId is not null && liveBot is null && settings.Endpoint is null)
                 services.AddSingleton<IChannelOperatorAvailability>(provider =>
