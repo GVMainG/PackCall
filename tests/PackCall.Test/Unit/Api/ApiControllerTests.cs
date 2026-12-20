@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using PackCall.Api.Controllers;
 using PackCall.Api.Models;
@@ -79,6 +80,75 @@ public class ApiControllerTests
         var updated = Assert.IsType<CampaignResponse>(Assert.IsType<OkObjectResult>(patched.Result).Value);
         Assert.Equal("Новое название", updated.Name);
         Assert.Equal("Текст", updated.MessageText);
+    }
+
+    [Fact]
+    public async Task GetCampaign_CountsUnknownStatusesAndOnlyOwnDeliveries()
+    {
+        var campaign = Campaign.Create("A", "Текст");
+        var other = Campaign.Create("B", "Текст");
+        await _campaigns.Create(campaign, default);
+        await _campaigns.Create(other, default);
+
+        await AssertStatistics(campaign, new(0, 0, 0, 0, 0));
+        AddDelivery(campaign, (DeliveryStatus)99);
+        await AssertStatistics(campaign, new(1, 0, 0, 0, 0));
+
+        AddDelivery(other, DeliveryStatus.Waiting);
+        AddDelivery(campaign, DeliveryStatus.Waiting);
+        for (var i = 0; i < 2; i++) AddDelivery(campaign, DeliveryStatus.InProgress);
+        AddDelivery(other, DeliveryStatus.Failed);
+        for (var i = 0; i < 3; i++) AddDelivery(campaign, DeliveryStatus.Sent);
+        for (var i = 0; i < 4; i++) AddDelivery(campaign, DeliveryStatus.Failed);
+
+        await AssertStatistics(campaign, new(11, 1, 2, 3, 4));
+        await AssertStatistics(other, new(2, 1, 0, 0, 1));
+    }
+
+    [Fact]
+    public async Task GetCampaign_CountsAllStatusesForLargeCampaign()
+    {
+        var campaign = Campaign.Create("Кампания", "Текст");
+        await _campaigns.Create(campaign, default);
+
+        for (var i = 0; i < 1024; i++)
+        {
+            AddDelivery(campaign, DeliveryStatus.Waiting);
+            AddDelivery(campaign, DeliveryStatus.InProgress);
+            AddDelivery(campaign, DeliveryStatus.Sent);
+            AddDelivery(campaign, DeliveryStatus.Failed);
+        }
+
+        await AssertStatistics(campaign, new(4096, 1024, 1024, 1024, 1024));
+    }
+
+    private void AddDelivery(Campaign campaign, DeliveryStatus status)
+    {
+        var delivery = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "user@example.com", DateTime.UnixEpoch);
+        typeof(Delivery).GetProperty(nameof(Delivery.DeliveryStatus))!.SetValue(delivery, status);
+        _deliveries.Add(delivery);
+    }
+
+    private async Task AssertStatistics(Campaign campaign, DeliveryStatusCounts expected)
+    {
+        (Guid Id, DeliveryStatus Status)[] Snapshot() =>
+            _deliveries.Items.Select(delivery => (delivery.Id, delivery.DeliveryStatus)).ToArray();
+
+        var before = Snapshot();
+        Assert.Equal(expected, _deliveries.CountStatuses(campaign.Id));
+        Assert.Equal(before, Snapshot());
+
+        var detail = await new CampaignsController(_service).GetCampaign(campaign.Id, default);
+        var response = Assert.IsType<CampaignDetailsResponse>(Assert.IsType<OkObjectResult>(detail.Result).Value);
+        var properties = JsonSerializer.SerializeToElement(response.Deliveries, JsonSerializerOptions.Web).EnumerateObject();
+        (string Name, int Count)[] counts =
+        [
+            ("total", expected.Total), ("waiting", expected.Waiting), ("inProgress", expected.InProgress),
+            ("sent", expected.Sent), ("failed", expected.Failed)
+        ];
+        Assert.Equal(counts, properties.Select(field => (field.Name, field.Value.GetInt32())).ToArray());
+        Assert.Equal(expected.Total, response.Formation.CreatedDeliveryCount);
+        Assert.Equal(before, Snapshot());
     }
 
     [Fact]

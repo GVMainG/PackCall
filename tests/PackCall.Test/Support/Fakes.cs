@@ -243,12 +243,20 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
 
     public DeliveryStatusCounts CountStatuses(Guid campaignId)
     {
-        var deliveries = _store.Where(delivery => delivery.CampaignId == campaignId).ToList();
-        return new DeliveryStatusCounts(deliveries.Count,
-            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Waiting),
-            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.InProgress),
-            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Sent),
-            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Failed));
+        var counts = new Dictionary<DeliveryStatus, int>();
+        var total = 0;
+        foreach (var delivery in _store)
+        {
+            if (delivery.CampaignId != campaignId) continue;
+            total++;
+            var status = delivery.DeliveryStatus;
+            counts[status] = counts.GetValueOrDefault(status) + 1;
+        }
+        return new DeliveryStatusCounts(total,
+            counts.GetValueOrDefault(DeliveryStatus.Waiting),
+            counts.GetValueOrDefault(DeliveryStatus.InProgress),
+            counts.GetValueOrDefault(DeliveryStatus.Sent),
+            counts.GetValueOrDefault(DeliveryStatus.Failed));
     }
 
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
