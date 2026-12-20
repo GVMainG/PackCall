@@ -23,6 +23,11 @@ public sealed class SchemaGate(IDbContextFactory<AppDbContext> factory, IHostApp
                 try
                 {
                     await using var db = await factory.CreateDbContextAsync(ct);
+                    // Маркер читается до ожидания схемы: чужое окружение отказывает сразу при любом состоянии схемы.
+                    var marker = await EnvironmentMarker.ReadAsync(db, ct);
+                    if (marker is not null && marker != expected)
+                        throw new PackCallConfigurationException(
+                            $"Database environment marker is '{marker}', but PACKCALL_ENVIRONMENT is '{expected}'.");
                     var known = db.Database.GetMigrations().Order().ToArray();
                     if (known.Length == 0)
                         throw new InvalidOperationException("Нет известных миграций схемы.");
@@ -32,12 +37,10 @@ public sealed class SchemaGate(IDbContextFactory<AppDbContext> factory, IHostApp
                         throw new InvalidOperationException("Схема содержит неизвестные миграции.");
                     if (applied.SequenceEqual(known))
                     {
-                        // Маркер пишет Migrator до старта хостов: отсутствие/несовпадение — немедленный отказ, не ожидание.
-                        var marker = await EnvironmentMarker.ReadAsync(db, ct);
-                        if (marker != expected)
-                            throw new PackCallConfigurationException(marker is null
-                                ? $"Database has no environment marker; run Migrator with --confirm-environment={expected}."
-                                : $"Database environment marker is '{marker}', but PACKCALL_ENVIRONMENT is '{expected}'.");
+                        // Маркер пишет Migrator до старта хостов: отсутствие после готовности схемы — немедленный отказ.
+                        if (marker is null)
+                            throw new PackCallConfigurationException(
+                                $"Database has no environment marker; run Migrator with --confirm-environment={expected}.");
                         logger.Information("Schema ready. Version={SchemaVersion}", known[^1]);
                         return;
                     }

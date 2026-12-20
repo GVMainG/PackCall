@@ -101,6 +101,22 @@ public sealed class EnvironmentMarkerTests : IAsyncLifetime
     }
 
     [PostgresFact]
+    public async Task SchemaGate_RejectsForeignMarkerBeforeSchemaWait()
+    {
+        // Отстающая схема: чужой маркер обязан отказывать сразу, а не через 60 с ожидания схемы.
+        await using var db = Context();
+        await db.GetService<IMigrator>().MigrateAsync(BeforeMarker);
+        await SqlAsync("CREATE TABLE packcall_environment (environment text PRIMARY KEY, bound_at timestamptz NOT NULL)");
+        await SqlAsync("INSERT INTO packcall_environment (environment, bound_at) VALUES ('prod', clock_timestamp())");
+        var gate = Gate("test");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => gate.StartingAsync(deadline.Token));
+        Assert.Contains("prod", error.Message);
+        Assert.Contains("test", error.Message);
+        Assert.False(deadline.IsCancellationRequested);
+    }
+
+    [PostgresFact]
     public async Task SchemaGate_AcceptsMatchingMarker()
     {
         await using var db = Context();

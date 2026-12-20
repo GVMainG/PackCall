@@ -55,10 +55,14 @@ dotnet test tests/PackCall.Test --filter 'FullyQualifiedName~TelegramOperator'
 не подмешивается). Тестовые `TEST_*` переменные в prod не нужны. Migrator свежей
 БД автоматически закрепляет маркер `prod`; существующая БД без маркера требует
 `--confirm-environment=prod`, несовпадение маркера всегда останавливает запуск.
+Используйте свежее уникальное имя проекта и новый том: не переиспользуйте имя
+`packcall-telegram-live` со старым томом — иначе владелец подтвердит старую
+test-БД как prod.
 
 ```powershell
+$liveProject = 'packcall-telegram-live-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 $liveCompose = @('compose', '--env-file', 'docker-compose.env', '--env-file', '.env',
-    '-p', 'packcall-telegram-live', '-f', 'docker-compose.yml', '-f', 'docker-compose.prod.yml')
+    '-p', $liveProject, '-f', 'docker-compose.yml', '-f', 'docker-compose.prod.yml')
 docker @liveCompose up --build -d --wait
 $api = 'http://' + (docker @liveCompose port packcall.api 8080)
 ```
