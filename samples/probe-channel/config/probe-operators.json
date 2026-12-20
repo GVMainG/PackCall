@@ -1,0 +1,6 @@
+{
+  "Operators": {
+    "ProbeAlpha": { "Enabled": true },
+    "ProbeBeta": { "Enabled": true }
+  }
+}
