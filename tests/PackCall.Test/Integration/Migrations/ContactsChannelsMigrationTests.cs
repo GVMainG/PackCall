@@ -68,7 +68,8 @@ public sealed class ContactsChannelsMigrationTests : IAsyncLifetime
         Assert.Equal(2, await db.Contacts.CountAsync());
         Assert.Equal("new@example.test", await db.ContactChannels.Where(c => c.ContactId == historical.ContactId).Select(c => c.Address).SingleAsync());
         Assert.Equal(deliveries.Select(d => d.ContactId), await db.CampaignContacts.Where(c => c.CampaignId == historical.CampaignId).OrderBy(c => c.ContactId).Select(c => c.ContactId).ToArrayAsync());
-        var channel = await db.CampaignChannels.SingleAsync();
+        // Проекция без operator: колонка появляется позже проверяемой миграции.
+        var channel = await db.CampaignChannels.Select(row => new { row.CampaignId, row.Channel }).SingleAsync();
         Assert.Equal((historical.CampaignId, "email"), (channel.CampaignId, channel.Channel));
         Assert.Equal(1L, await SqlAsync("SELECT count(*) FROM delivery_status_journal WHERE new_status=1"));
         Assert.Null(await SqlAsync("SELECT to_regclass('recipients')::text"));

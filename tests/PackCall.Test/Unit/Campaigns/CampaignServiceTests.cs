@@ -3,6 +3,7 @@ using PackCall.Api.Controllers;
 using PackCall.Api.Models;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
+using PackCall.Core.Sending;
 using PackCall.Core.Services;
 
 namespace PackCall.Core.Test;
@@ -14,17 +15,21 @@ public class CampaignServiceTests
     private readonly FakeCampaignRepository _campaignRepository;
     private readonly FakeDeliveryRepository _deliveryRepository = new();
     private readonly FakeContactRepository _recipientRepository = new();
+    private readonly TestCatalog _catalog = TestCatalog.WithEmail("EmailMockAgnostic");
     private readonly ICampaignService _service;
 
     public CampaignServiceTests()
     {
         _campaignRepository = new FakeCampaignRepository(_deliveryRepository, _recipientRepository);
         _service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository,
-            new TestOperators(ContactChannel.Email));
+            _catalog);
     }
 
     private async Task<Guid> CreateCampaignAsync(CancellationToken ct = default) =>
         (await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Email], ct)).Id;
+
+    private async Task<Guid> CreateCampaignWithOperatorsAsync(params (string Channel, string Name)[] operators) =>
+        (await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Email], default, operators)).Id;
 
     [Theory]
     [InlineData("")]
@@ -207,7 +212,7 @@ public class CampaignServiceTests
     public async Task StartHistoricalCampaign_WithoutChannelsCompletesWithNoOperatorsAvailable()
     {
         var service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository,
-            new TestOperators());
+            new TestCatalog());
         var campaign = Campaign.Create("Историческая кампания", "Текст");
         await _campaignRepository.Create(campaign, default);
 
@@ -267,5 +272,141 @@ public class CampaignServiceTests
         Assert.Equal(startedAt, resumed.StartedAt);
         Assert.NotNull(resumed.CompletedAt);
         Assert.Equal(CampaignStatus.Completed, (await _service.GetCampaignAsync(id, default))!.Status);
+    }
+
+    [Fact]
+    public async Task CreateCampaign_ExplicitOperators_PersistDifferentKeysPerCampaign()
+    {
+        _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnosticHttp", true));
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+
+        var first = await CreateCampaignWithOperatorsAsync((ContactChannel.Email, "EmailMockAgnostic"));
+        var second = await CreateCampaignWithOperatorsAsync((ContactChannel.Email, "EmailMockAgnosticHttp"));
+
+        Assert.Equal("EmailMockAgnostic", Assert.Single(await _campaignRepository.GetRoutesAsync(first, default)).Operator);
+        Assert.Equal("EmailMockAgnosticHttp", Assert.Single(await _campaignRepository.GetRoutesAsync(second, default)).Operator);
+        await _service.StartCampaignAsync(first, default);
+        await _service.StartCampaignAsync(second, default);
+        Assert.Equal("EmailMockAgnostic", Assert.Single(await _campaignRepository.GetRoutesAsync(first, default)).Operator);
+        Assert.Equal("EmailMockAgnosticHttp", Assert.Single(await _campaignRepository.GetRoutesAsync(second, default)).Operator);
+    }
+
+    [Fact]
+    public async Task CreateCampaign_UnknownOrForeignPair_RejectsBeforeCreation()
+    {
+        _catalog.Items.Add(new OperatorRoute(ContactChannel.Telegram, "telegram-bot", true));
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+
+        // Неизвестное имя, пара другого канала и канал вне channels — до создания кампании.
+        foreach (var operators in new (string Channel, string Name)[][]
+        {
+            [(ContactChannel.Email, "NoSuchOperator")],
+            [(ContactChannel.Email, "telegram-bot")],
+            [(ContactChannel.Telegram, "telegram-bot")]
+        })
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Email], default, operators));
+        }
+        Assert.Empty((await _service.GetCampaignsAsync(1, 10, default)).Items);
+        Assert.Empty(_deliveryRepository.Items);
+    }
+
+    [Fact]
+    public async Task CreateCampaign_DuplicateOperatorChannel_RejectsBeforeCreation()
+    {
+        _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnosticHttp", true));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Email], default,
+                [(ContactChannel.Email, "EmailMockAgnostic"), (ContactChannel.Email, "EmailMockAgnosticHttp")]));
+        Assert.Empty((await _service.GetCampaignsAsync(1, 10, default)).Items);
+    }
+
+    [Fact]
+    public async Task CreateCampaign_AmbiguousEnabledOperators_RejectsBeforeCreation()
+    {
+        _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnosticHttp", true));
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+
+        var error = await Assert.ThrowsAsync<CampaignRouteAmbiguousException>(() => CreateCampaignAsync());
+
+        Assert.Contains("EmailMockAgnostic", error.Message);
+        Assert.Contains("EmailMockAgnosticHttp", error.Message);
+        Assert.Empty((await _service.GetCampaignsAsync(1, 10, default)).Items);
+        Assert.Empty(_deliveryRepository.Items);
+    }
+
+    [Fact]
+    public async Task StartCampaign_AmbiguousAfterSettingsChange_KeepsDraftAndUnpinnedRoute()
+    {
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+        var id = await CreateCampaignAsync();
+        _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnosticHttp", true));
+
+        await Assert.ThrowsAsync<CampaignRouteAmbiguousException>(() => _service.StartCampaignAsync(id, default));
+
+        Assert.Equal(CampaignStatus.Draft, (await _service.GetCampaignAsync(id, default))!.Status);
+        Assert.Null(Assert.Single(await _campaignRepository.GetRoutesAsync(id, default)).Operator);
+        Assert.All(_deliveryRepository.Items, delivery => Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus));
+    }
+
+    [Fact]
+    public async Task StartCampaign_SingleEnabledOperator_PinsRouteOnFirstStart()
+    {
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+        var id = await CreateCampaignAsync();
+        Assert.Null(Assert.Single(await _campaignRepository.GetRoutesAsync(id, default)).Operator);
+
+        await _service.StartCampaignAsync(id, default);
+
+        Assert.Equal("EmailMockAgnostic", Assert.Single(await _campaignRepository.GetRoutesAsync(id, default)).Operator);
+    }
+
+    [Fact]
+    public async Task StartCampaign_DisabledPinnedOperator_RejectsWithoutSubstitution()
+    {
+        _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnosticHttp", true));
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+        var id = await CreateCampaignWithOperatorsAsync((ContactChannel.Email, "EmailMockAgnostic"));
+        _catalog.Items.Clear();
+        _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnostic", false));
+        _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnosticHttp", true));
+
+        await Assert.ThrowsAsync<ChannelOperatorUnavailableException>(() => _service.StartCampaignAsync(id, default));
+
+        var stored = await _service.GetCampaignAsync(id, default);
+        Assert.Equal(CampaignStatus.Draft, stored!.Status);
+        Assert.Null(stored.StartedAt);
+        Assert.Equal("EmailMockAgnostic", Assert.Single(await _campaignRepository.GetRoutesAsync(id, default)).Operator);
+    }
+
+    [Fact]
+    public async Task StartCampaign_ZeroEnabledOperators_DraftCreatedAndStartRejected()
+    {
+        var service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository, new TestCatalog());
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+
+        var id = (await service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Email], default)).Id;
+
+        Assert.Equal(CampaignStatus.Draft, (await service.GetCampaignAsync(id, default))!.Status);
+        await Assert.ThrowsAsync<ChannelOperatorUnavailableException>(() => service.StartCampaignAsync(id, default));
+        Assert.Equal(CampaignStatus.Draft, (await service.GetCampaignAsync(id, default))!.Status);
+    }
+
+    [Fact]
+    public async Task ResumeCampaign_AfterSettingsChange_KeepsPinnedRoute()
+    {
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+        var id = await CreateCampaignAsync();
+        await _service.StartCampaignAsync(id, default);
+        await _service.PauseCampaignAsync(id, default);
+        _catalog.Items.Clear();
+        _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnosticHttp", true));
+
+        await _service.ResumeCampaignAsync(id, default);
+
+        Assert.Equal(CampaignStatus.InProgress, (await _service.GetCampaignAsync(id, default))!.Status);
+        Assert.Equal("EmailMockAgnostic", Assert.Single(await _campaignRepository.GetRoutesAsync(id, default)).Operator);
     }
 }

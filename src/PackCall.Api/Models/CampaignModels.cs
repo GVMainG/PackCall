@@ -4,6 +4,9 @@ using PackCall.Core.Entities;
 
 namespace PackCall.Api.Models;
 
+/// <summary>Явный выбор оператора канала: пара channel/name из каталога подключённых модулей.</summary>
+public sealed record CampaignOperatorRequest(string Channel, string Name);
+
 /// <summary>Данные для создания кампании по снимку контактов и каналов.</summary>
 public sealed record CreateCampaignRequest : IValidatableObject
 {
@@ -30,6 +33,12 @@ public sealed record CreateCampaignRequest : IValidatableObject
     [MinLength(1, ErrorMessage = "Укажите хотя бы один канал.")]
     public string[] Channels { get; init; } = null!;
 
+    /// <summary>
+    /// Необязательный явный выбор операторов по каналам. Без него канал требует единственного
+    /// включённого оператора; несколько включённых без выбора дают ошибку неоднозначности.
+    /// </summary>
+    public CampaignOperatorRequest[]? Operators { get; init; }
+
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         if (Name.Contains('\0'))
@@ -50,6 +59,27 @@ public sealed record CreateCampaignRequest : IValidatableObject
             if (ChannelRegistry.Resolve(channel).MaxMessageLength is { } limit &&
                 MessageText.EnumerateRunes().Count() > limit)
                 yield return new($"Для {channel} текст сообщения должен содержать не более {limit} символов.", [nameof(MessageText)]);
+        }
+        if (Operators is not null)
+        {
+            var chosen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var selection in Operators)
+            {
+                if (selection is null || selection.Channel is null || !names.Contains(selection.Channel, StringComparer.Ordinal))
+                {
+                    yield return new($"Допустимые каналы: {FormatNames(names)}.", [nameof(Operators)]);
+                    continue;
+                }
+                if (string.IsNullOrWhiteSpace(selection.Name))
+                {
+                    yield return new("Укажите имя оператора.", [nameof(Operators)]);
+                    continue;
+                }
+                if (!Channels.Contains(selection.Channel, StringComparer.Ordinal))
+                    yield return new($"Канал '{selection.Channel}' выбран в operators, но отсутствует в channels.", [nameof(Operators)]);
+                if (!chosen.Add(selection.Channel))
+                    yield return new($"Канал '{selection.Channel}' выбран в operators более одного раза.", [nameof(Operators)]);
+            }
         }
     }
 

@@ -85,6 +85,7 @@ namespace PackCall.Infrastructure
             modelBuilder.Entity<CampaignChannel>(e => {
                 e.ToTable("campaign_channels"); e.HasKey(x => new { x.CampaignId, x.Channel });
                 e.Property(x => x.CampaignId).HasColumnName("campaign_id"); e.Property(x => x.Channel).HasColumnName("channel").HasMaxLength(32);
+                e.Property(x => x.Operator).HasColumnName("operator").HasMaxLength(64);
                 e.HasOne<Campaign>().WithMany().HasForeignKey(x => x.CampaignId);
             });
 

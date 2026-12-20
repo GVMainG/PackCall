@@ -33,6 +33,8 @@ public class OperatorPostgresTests : PostgresTestBase
         services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, email);
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, telegram);
+        // Канальный отправитель регистрируется напрямую: каталог маршрутов объявляет пару явно.
+        services.AddOperatorRoute(new OperatorKey(ContactChannel.Telegram, "telegram-bot"), enabled: true);
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
@@ -92,6 +94,7 @@ public class OperatorPostgresTests : PostgresTestBase
         var services = new ServiceCollection();
         AddServices(services);
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, new FakeMessageSender());
+        services.AddOperatorRoute(new OperatorKey(ContactChannel.Telegram, "telegram-bot"), enabled: true);
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();

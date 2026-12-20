@@ -20,7 +20,7 @@ public class ApiControllerTests
     {
         _campaigns = new FakeCampaignRepository(_deliveries, _recipients);
         _service = new CampaignService(_campaigns, _deliveries, _recipients,
-            new TestOperators(ContactChannel.Email));
+            TestCatalog.WithEmail("EmailMockAgnostic"));
     }
 
     [Fact]

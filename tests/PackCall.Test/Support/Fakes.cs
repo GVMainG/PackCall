@@ -11,6 +11,7 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     private readonly Dictionary<Guid, Campaign> _store = new();
     private readonly Dictionary<Guid, CampaignStatus> _statuses = new();
     private readonly Dictionary<Guid, (Contact[] Contacts, IReadOnlyList<string> Channels)> _snapshots = new();
+    private readonly Dictionary<(Guid CampaignId, string Channel), string?> _operators = new();
     private readonly FakeDeliveryRepository? _deliveries;
     private readonly FakeContactRepository? _contacts;
 
@@ -36,6 +37,13 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
 
     public Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
         Task.FromResult(_snapshots.GetValueOrDefault(id).Channels ?? []);
+
+    public Task<IReadOnlyList<(string Channel, string? Operator)>> GetRoutesAsync(Guid id, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<(string Channel, string? Operator)>>(
+            (_snapshots.GetValueOrDefault(id).Channels ?? [])
+            .Select(channel => (Channel: channel, Operator: _operators.GetValueOrDefault((id, channel))))
+            .OrderBy(route => route.Channel, StringComparer.Ordinal)
+            .ToArray());
 
     public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
     {
@@ -71,7 +79,8 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     }
 
     public async Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
-        IReadOnlyList<string> channels, CancellationToken ct)
+        IReadOnlyList<string> channels, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? operators = null)
     {
         ct.ThrowIfCancellationRequested();
         OnCreateSnapshot?.Invoke(campaign, contactIds, channels);
@@ -81,6 +90,8 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
             return false;
 
         _snapshots.Add(campaign.Id, (selected, channels.ToArray()));
+        foreach (var channel in channels)
+            _operators[(campaign.Id, channel)] = operators?.GetValueOrDefault(channel);
         await Create(campaign, ct);
         return true;
     }
@@ -124,6 +135,29 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         return true;
     }
 
+    public async Task<bool> TryStartAsync(Campaign campaign, CampaignStatus expectedStatus,
+        IReadOnlyList<(string Channel, string Operator)> routes, CancellationToken ct)
+    {
+        // Порядок как в БД: CAS статуса, затем закрепление; неудача закрепления откатывает статус и ключи.
+        if (!await TryUpdateStatusAsync(campaign, expectedStatus, ct))
+            return false;
+        var pinned = new List<(Guid CampaignId, string Channel)>();
+        foreach (var (channel, operatorName) in routes)
+        {
+            var key = (campaign.Id, channel);
+            if (!_operators.TryGetValue(key, out var current) || current is not null)
+            {
+                foreach (var applied in pinned)
+                    _operators[applied] = null;
+                _statuses[campaign.Id] = expectedStatus;
+                return false;
+            }
+            _operators[key] = operatorName;
+            pinned.Add(key);
+        }
+        return true;
+    }
+
     public async Task<int> CompleteFinishedCampaignsAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -150,6 +184,8 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         _store.Remove(id);
         _statuses.Remove(id);
         _snapshots.Remove(id);
+        foreach (var key in _operators.Keys.Where(key => key.CampaignId == id).ToArray())
+            _operators.Remove(key);
         _deliveries?.RemoveByCampaign(id);
         return Task.FromResult(CampaignDeleteResult.Deleted);
     }
@@ -356,6 +392,16 @@ internal sealed class FakeJournal : IDeliveryStatusJournal
 internal sealed class TestOperators(params string[] channels) : IChannelOperatorAvailability
 {
     public bool HasOperator(string channel) => channels.Contains(channel);
+}
+
+// Каталог пар для unit-тестов: Items изменяется, имитируя смену настроек между операциями.
+internal sealed class TestCatalog(params OperatorRoute[] routes) : IOperatorCatalog
+{
+    public List<OperatorRoute> Items { get; } = [.. routes];
+    public IReadOnlyList<OperatorRoute> Routes => Items;
+
+    public static TestCatalog WithEmail(params string[] names) =>
+        new(names.Select(name => new OperatorRoute(ContactChannel.Email, name, true)).ToArray());
 }
 
 internal sealed class TestLeaseClock(Func<DateTime>? read = null) : ILeaseClock

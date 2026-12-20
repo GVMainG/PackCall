@@ -22,8 +22,10 @@ public interface ICampaignService
     /// <exception cref="ArgumentException">Выборка контактов или каналов некорректна.</exception>
     /// <exception cref="CampaignFormationException">Не удалось сформировать кампанию.</exception>
     /// <exception cref="CampaignContactsNotFoundException">Один или несколько выбранных контактов отсутствуют.</exception>
+    /// <exception cref="CampaignRouteAmbiguousException">Канал имеет несколько включённых операторов без явного выбора.</exception>
     Task<Campaign> CreateCampaignAsync(string name, string messageText,
-        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct);
+        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct,
+        IReadOnlyList<(string Channel, string Name)>? operators = null);
 
     /// <summary>Изменяет название и сообщение черновика и возвращает сохранённую кампанию.</summary>
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
@@ -37,9 +39,15 @@ public interface ICampaignService
     Task<bool> DeleteCampaignAsync(Guid campaignId, CancellationToken ct);
 
     /// <summary>Запускает черновик; повторный запуск запущенной кампании не изменяет даты или доставки.</summary>
+    /// <remarks>
+    /// Закреплённый оператор должен оставаться включённым; незакреплённый маршрут закрепляется
+    /// единственным включённым оператором канала. Возобновление закреплённый выбор не меняет.
+    /// </remarks>
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
     /// <exception cref="InvalidStatusTransitionException">Текущий статус не допускает запуск.</exception>
     /// <exception cref="ArgumentException">Название или сообщение не заполнены.</exception>
+    /// <exception cref="ChannelOperatorUnavailableException">Выбранный оператор канала выключен или отсутствует.</exception>
+    /// <exception cref="CampaignRouteAmbiguousException">Канал имеет несколько включённых операторов без закреплённого выбора.</exception>
     Task<Campaign> StartCampaignAsync(Guid campaignId, CancellationToken ct);
 
     /// <summary>Приостанавливает запущенную кампанию; уже начатые отправки могут завершиться.</summary>

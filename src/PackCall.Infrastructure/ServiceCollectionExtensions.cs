@@ -49,15 +49,22 @@ namespace PackCall.Infrastructure
         {
             services.AddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
             if (settings.Mode == Hosting.TestSenderMode.Inprocess)
+            {
                 Sending.Modules.EmailMockAgnosticModule.RegisterSender(services, ContactChannel.Email, settings);
+                services.AddOperatorRoute(new Sending.Modules.EmailMockAgnosticModule().Key, enabled: true);
+            }
             else
+            {
                 Sending.Modules.EmailMockAgnosticHttpModule.RegisterSender(services, ContactChannel.Email, settings);
+                services.AddOperatorRoute(new Sending.Modules.EmailMockAgnosticHttpModule().Key, enabled: true);
+            }
             return services;
         }
 
         public static IServiceCollection AddTelegramOperator(this IServiceCollection services, Hosting.TelegramOperatorSettings settings,
             (Uri Endpoint, long BotId)? liveBot = null)
         {
+            services.AddOperatorRoute(new Sending.Modules.TelegramBotModule().Key, enabled: true);
             services.AddKeyedTelegramSender(ContactChannel.Telegram, settings, liveBot);
             if (settings.LiveChatId is not null && liveBot is null && settings.Endpoint is null)
                 services.AddSingleton<IChannelOperatorAvailability>(provider =>

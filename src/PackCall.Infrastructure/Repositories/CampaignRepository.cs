@@ -45,16 +45,28 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         await dbContext.CampaignChannels.Where(channel => channel.CampaignId == id)
             .Select(channel => channel.Channel).ToListAsync(ct);
 
+    public async Task<IReadOnlyList<(string Channel, string? Operator)>> GetRoutesAsync(Guid id, CancellationToken ct)
+    {
+        var rows = await dbContext.CampaignChannels.AsNoTracking()
+            .Where(row => row.CampaignId == id)
+            .OrderBy(row => row.Channel)
+            .Select(row => new { row.Channel, row.Operator })
+            .ToListAsync(ct);
+        return rows.Select(row => (row.Channel, row.Operator)).ToArray();
+    }
+
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct) =>
         Pagination.ReadPageAsync(dbContext.Campaigns.AsNoTracking(), campaign => campaign.Id, pageNumber, pageSize, ct);
 
     public async Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
-        IReadOnlyList<string> channels, CancellationToken ct)
+        IReadOnlyList<string> channels, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? operators = null)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         db.Campaigns.Add(campaign);
-        db.CampaignChannels.AddRange(channels.Select(channel => new CampaignChannel(campaign.Id, channel)));
+        db.CampaignChannels.AddRange(channels.Select(channel => new CampaignChannel(campaign.Id, channel,
+            operators?.GetValueOrDefault(channel))));
         await db.SaveChangesAsync(ct);
 
         if (contactIds is null)
@@ -100,6 +112,32 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
                 .SetProperty(row => row.StartedAt, campaign.StartedAt)
                 .SetProperty(row => row.CompletedAt, campaign.CompletedAt), ct);
         return updated == 1;
+    }
+
+    public async Task<bool> TryStartAsync(Campaign campaign, CampaignStatus expectedStatus,
+        IReadOnlyList<(string Channel, string Operator)> routes, CancellationToken ct)
+    {
+        // Внешняя транзакция контекста (тестовые гонки) сохраняется; в обычной работе создаётся своя.
+        await using var transaction = dbContext.Database.CurrentTransaction is null
+            ? await dbContext.Database.BeginTransactionAsync(ct)
+            : null;
+        // Сначала CAS статуса (блокировка campaigns, как у DeleteIfInactiveAsync), затем закрепление:
+        // единый порядок блокировок исключает AB-BA deadlock конкурентных старта и удаления.
+        if (!await TryUpdateStatusAsync(campaign, expectedStatus, ct))
+            return false;
+        foreach (var (channel, operatorName) in routes)
+        {
+            var pinned = await dbContext.CampaignChannels
+                .Where(row => row.CampaignId == campaign.Id && row.Channel == channel && row.Operator == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Operator, operatorName), ct);
+            // Неудача закрепления: своя транзакция откатывает статус, внешняя остаётся владельцу.
+            if (pinned != 1)
+                return false;
+        }
+        ct.ThrowIfCancellationRequested();
+        if (transaction is not null)
+            await transaction.CommitAsync(CancellationToken.None);
+        return true;
     }
 
     public Task<int> CompleteFinishedCampaignsAsync(CancellationToken ct) =>
