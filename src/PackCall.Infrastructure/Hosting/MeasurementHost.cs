@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using PackCall.Core.Diagnostics;
+using PackCall.Infrastructure.Sending;
 using System.Text.Json;
 
 namespace PackCall.Infrastructure.Hosting;
@@ -9,7 +10,7 @@ namespace PackCall.Infrastructure.Hosting;
 public static class MeasurementHosting
 {
     public static IServiceCollection AddPerformanceMeasurement(this IServiceCollection services, IConfiguration configuration,
-        TestOperatorSettings sender, string role, string? workerId = null)
+        string role, string? workerId = null)
     {
         var section = configuration.GetSection("PerformanceMeasurement");
         var options = new MeasurementOptions
@@ -24,13 +25,27 @@ public static class MeasurementHosting
         {
             var worker = new DeliveryWorkerOptions();
             configuration.GetSection(DeliveryWorkerOptions.SectionName).Bind(worker);
-            var effective = new EffectiveMeasurementSettings(worker.Parallelism, worker.BatchSize,
-                worker.LockDuration.TotalSeconds, worker.RecoveryInterval.TotalSeconds,
-                worker.IdleDelay.TotalSeconds, worker.ErrorDelay.TotalSeconds,
-                sender.Timeout?.TotalSeconds ?? 5, sender.SimulateErrors, sender.Mode.ToString().ToLowerInvariant());
-            services.AddSingleton<IHostedService>(_ => new MeasurementHost(options, role, workerId, effective));
+            services.AddSingleton<IHostedService>(provider =>
+            {
+                var sender = EnabledOperatorSettings(provider);
+                var effective = new EffectiveMeasurementSettings(worker.Parallelism, worker.BatchSize,
+                    worker.LockDuration.TotalSeconds, worker.RecoveryInterval.TotalSeconds,
+                    worker.IdleDelay.TotalSeconds, worker.ErrorDelay.TotalSeconds,
+                    sender?.Timeout?.TotalSeconds ?? 5, sender?.SimulateErrors ?? false,
+                    (sender?.Mode ?? TestSenderMode.Inprocess).ToString().ToLowerInvariant());
+                return new MeasurementHost(options, role, workerId, effective);
+            });
         }
         return services;
+    }
+
+    // Настройки включённого HTTP-модуля приоритетнее локального; без модулей — inprocess/false/5.
+    private static TestOperatorSettings? EnabledOperatorSettings(IServiceProvider provider)
+    {
+        var slices = provider.GetService<ConfiguredOperators>()?.Keys
+            .Select(key => provider.GetKeyedService<TestOperatorSettings>(key))
+            .Where(settings => settings is not null).ToArray() ?? [];
+        return slices.FirstOrDefault(settings => settings!.Mode == TestSenderMode.Http) ?? slices.FirstOrDefault();
     }
 }
 

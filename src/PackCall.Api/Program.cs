@@ -3,14 +3,15 @@ using PackCall.Api.Middleware;
 using PackCall.Api.OpenApi;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
+using PackCall.Infrastructure.Sending;
 
 try
 {
     var builder = WebApplication.CreateBuilder(args);
 
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
-    var operatorSettings = TestOperatorSettings.Parse(builder.Configuration);
-    var telegramSettings = TelegramOperatorSettings.Parse(builder.Configuration);
+    // Страж окружения до 8.3: собственные срезы проверяют модули операторов.
+    TestOperatorSettings.Parse(builder.Configuration);
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Api");
 
     builder.Services.AddControllers().AddJsonOptions(options =>
@@ -21,10 +22,9 @@ try
 
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     builder.Services.AddCampaignManagement();
-    builder.Services.AddChannelOperators(operatorSettings);
-    builder.Services.AddTelegramOperator(telegramSettings);
+    await builder.Services.AddOperatorModules(builder.Configuration, OperatorHostRole.Api);
     builder.Services.AddSchemaGate();
-    builder.Services.AddPerformanceMeasurement(builder.Configuration, operatorSettings, "api");
+    builder.Services.AddPerformanceMeasurement(builder.Configuration, "api");
 
     var app = builder.Build();
 

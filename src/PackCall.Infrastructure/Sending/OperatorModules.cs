@@ -1,0 +1,73 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using PackCall.Core.Channels;
+using PackCall.Core.Sending;
+using PackCall.Infrastructure.Hosting;
+
+namespace PackCall.Infrastructure.Sending;
+
+// Включённые пары операторов; Api читает настроенные маршруты без создания отправителей.
+public sealed class ConfiguredOperators(IReadOnlyList<OperatorKey> keys)
+{
+    public IReadOnlyList<OperatorKey> Keys { get; } = keys;
+}
+
+public static class OperatorModules
+{
+    public static Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
+        IConfiguration configuration, OperatorHostRole role, CancellationToken ct = default) =>
+        services.AddOperatorModules(configuration, role, Discover(), ct);
+
+    // Явный список — для тестов: порядок обхода не влияет ни на разрешение, ни на текст ошибки.
+    public static async Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
+        IConfiguration configuration, OperatorHostRole role, IReadOnlyList<IOperatorModule> modules, CancellationToken ct = default)
+    {
+        var ordered = modules.OrderBy(module => module.Key.Channel, StringComparer.Ordinal)
+            .ThenBy(module => module.Key.Name, StringComparer.Ordinal).ToArray();
+        var channels = ChannelRegistry.Names.ToHashSet(StringComparer.Ordinal);
+        var keys = new HashSet<OperatorKey>();
+        foreach (var module in ordered)
+        {
+            if (!channels.Contains(module.Key.Channel))
+                throw new PackCallConfigurationException($"Unknown channel '{module.Key.Channel}' for operator module {module.Key}.");
+            if (!keys.Add(module.Key))
+                throw new PackCallConfigurationException($"Duplicate operator module key {module.Key}.");
+        }
+        services.TryAddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
+        var enabled = new List<OperatorKey>();
+        foreach (var module in ordered)
+        {
+            if (!module.IsEnabled(configuration)) continue;
+            await module.RegisterAsync(services, configuration, role, ct);
+            enabled.Add(module.Key);
+        }
+        services.AddSingleton(new ConfiguredOperators(enabled));
+        return services;
+    }
+
+    internal static bool EnabledFlag(IConfiguration configuration, string key, bool legacy)
+    {
+        var raw = configuration[key];
+        if (raw is null) return legacy;
+        if (!bool.TryParse(raw.Trim(), out var value))
+            throw new PackCallConfigurationException($"{key}: invalid or missing configuration.");
+        return value;
+    }
+
+    internal static string LegacySenderMode(IConfiguration configuration) =>
+        configuration["TEST_SENDER_MODE"]?.Trim().ToLowerInvariant() ?? "";
+
+    private static IReadOnlyList<IOperatorModule> Discover()
+    {
+        var modules = new List<IOperatorModule>();
+        foreach (var type in typeof(OperatorModules).Assembly.GetTypes())
+        {
+            if (type.IsAbstract || type.IsInterface || !typeof(IOperatorModule).IsAssignableFrom(type)
+                || type.GetConstructor(Type.EmptyTypes) is null)
+                continue;
+            modules.Add((IOperatorModule)Activator.CreateInstance(type)!);
+        }
+        return modules;
+    }
+}

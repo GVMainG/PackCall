@@ -30,9 +30,11 @@ namespace PackCall.Infrastructure
         public static IServiceCollection AddCampaignManagement(this IServiceCollection services) => services
             .AddRepositories().AddScoped<ICampaignService, CampaignService>();
 
-        public static IServiceCollection AddDeliveryProcessing(this IServiceCollection services, Hosting.TestOperatorSettings settings) => services
+        public static IServiceCollection AddDeliveryProcessing(this IServiceCollection services, Hosting.TestOperatorSettings settings) =>
+            services.AddDeliveryProcessing().AddChannelOperators(settings);
+
+        public static IServiceCollection AddDeliveryProcessing(this IServiceCollection services) => services
             .AddRepositories()
-            .AddChannelOperators(settings)
             .AddScoped<DeliveryProcessingService>(provider => new DeliveryProcessingService(
                 provider.GetRequiredService<IDeliveryRepository>(),
                 provider.GetRequiredService<ICampaignRepository>(),
@@ -47,28 +49,34 @@ namespace PackCall.Infrastructure
         {
             services.AddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
             if (settings.Mode == Hosting.TestSenderMode.Inprocess)
-                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (provider, key) =>
-                    new MockEmailSender(settings.SimulateErrors, provider.GetKeyedService<Func<double>>(key)));
+                Sending.Modules.EmailMockAgnosticModule.RegisterSender(services, ContactChannel.Email, settings);
             else
-                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (_, _) => new HttpTestEmailSender(settings));
+                Sending.Modules.EmailMockAgnosticHttpModule.RegisterSender(services, ContactChannel.Email, settings);
             return services;
         }
 
         public static IServiceCollection AddTelegramOperator(this IServiceCollection services, Hosting.TelegramOperatorSettings settings,
             (Uri Endpoint, long BotId)? liveBot = null)
         {
-            if (settings.LiveChatId is { } chatId && liveBot is { } bot)
-                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (provider, _) =>
-                    new TelegramSender(bot.Endpoint, new PostgresTelegramQuota(provider.GetRequiredService<IDbContextFactory<AppDbContext>>(),
-                        bot.BotId), chatId, provider.GetRequiredService<ILogger<TelegramSender>>()));
-            else if (settings.Endpoint is { } endpoint)
-                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (provider, _) =>
-                    new TelegramSender(endpoint, new PostgresTelegramQuota(provider.GetRequiredService<IDbContextFactory<AppDbContext>>(),
-                        botId: 0), logger: provider.GetService<ILogger<TelegramSender>>()));
-            else if (settings.LiveChatId is not null)
+            services.AddKeyedTelegramSender(ContactChannel.Telegram, settings, liveBot);
+            if (settings.LiveChatId is not null && liveBot is null && settings.Endpoint is null)
                 services.AddSingleton<IChannelOperatorAvailability>(provider =>
                     new KeyedChannelOperatorAvailability(provider.GetRequiredService<IServiceProviderIsKeyedService>(),
                         telegramLiveConfigured: true));
+            return services;
+        }
+
+        internal static IServiceCollection AddKeyedTelegramSender(this IServiceCollection services, object key,
+            Hosting.TelegramOperatorSettings settings, (Uri Endpoint, long BotId)? liveBot)
+        {
+            if (settings.LiveChatId is { } chatId && liveBot is { } bot)
+                services.AddKeyedSingleton<IMessageSender>(key, (provider, _) =>
+                    new TelegramSender(bot.Endpoint, new PostgresTelegramQuota(provider.GetRequiredService<IDbContextFactory<AppDbContext>>(),
+                        bot.BotId), chatId, provider.GetRequiredService<ILogger<TelegramSender>>()));
+            else if (settings.Endpoint is { } endpoint)
+                services.AddKeyedSingleton<IMessageSender>(key, (provider, _) =>
+                    new TelegramSender(endpoint, new PostgresTelegramQuota(provider.GetRequiredService<IDbContextFactory<AppDbContext>>(),
+                        botId: 0), logger: provider.GetService<ILogger<TelegramSender>>()));
             return services;
         }
     }

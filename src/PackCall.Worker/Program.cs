@@ -2,23 +2,23 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
+using PackCall.Infrastructure.Sending;
 using PackCall.Worker.Background;
 
 try
 {
     var builder = Host.CreateApplicationBuilder(args);
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
-    var operatorSettings = TestOperatorSettings.Parse(builder.Configuration);
-    var telegramSettings = TelegramOperatorSettings.Parse(builder.Configuration);
+    // Страж окружения до 8.3: собственные срезы проверяют модули операторов.
+    TestOperatorSettings.Parse(builder.Configuration);
     var workerId = WorkerIdentity.CreateId();
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Worker", workerId);
     builder.Services.AddSingleton(new WorkerIdentity(workerId));
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
-    builder.Services.AddDeliveryProcessing(operatorSettings);
-    var telegramLiveBot = await telegramSettings.ValidateLiveEndpointAsync(builder.Configuration);
-    builder.Services.AddTelegramOperator(telegramSettings, telegramLiveBot);
+    builder.Services.AddDeliveryProcessing();
+    await builder.Services.AddOperatorModules(builder.Configuration, OperatorHostRole.Worker);
     builder.Services.AddSchemaGate();
-    builder.Services.AddPerformanceMeasurement(builder.Configuration, operatorSettings, "worker", workerId);
+    builder.Services.AddPerformanceMeasurement(builder.Configuration, "worker", workerId);
     builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(30));
     builder.Services.AddOptions<DeliveryWorkerOptions>()
         .Bind(builder.Configuration.GetSection(DeliveryWorkerOptions.SectionName))
