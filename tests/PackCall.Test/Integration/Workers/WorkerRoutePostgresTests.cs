@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
@@ -388,7 +389,7 @@ public class WorkerRoutePostgresTests : PostgresTestBase
     }
 
     [PostgresFact]
-    public async Task RateLimitPauseIsSharedByWorkersAndPinnedRouteSurvives()
+    public async Task RateLimitDefersLeaseAndPinnedRouteSurvivesRetry()
     {
         await CreateStartedCampaignAsync();
         var delay = TimeSpan.FromSeconds(2);
@@ -402,7 +403,7 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         Assert.Equal(DeliveryStatus.InProgress, deferred.DeliveryStatus);
         Assert.Equal(LocalName, deferred.Operator);
 
-        // Второй воркер той же пары соблюдает общую паузу: захват и восстановление пусты до её конца.
+        // Второй воркер той же пары не обгоняет отложенное закрепление: захват и восстановление пусты до конца паузы.
         await using var second = _provider!.CreateAsyncScope();
         var other = second.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
         Assert.Empty(await other.CaptureBatchAsync(1, "second", Lease, default));
@@ -422,7 +423,123 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         Assert.Equal(new[] { original.Id, original.Id }, _sender.Requests.Select(request => request.DeliveryId));
     }
 
-    private ServiceProvider BuildRouteProvider(params (OperatorKey Key, FakeMessageSender Sender)[] pairs)
+    [PostgresFact]
+    public async Task StartBackfillsExplicitlyPinnedDraftWithDeliveriesFormedBeforeOperatorColumn()
+    {
+        var sender = new FakeMessageSender();
+        await using var worker = BuildRouteProvider((LocalKey, sender));
+        Guid campaignId;
+        await using (var scope = worker.CreateAsyncScope())
+        {
+            var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+            var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+            var contact = await contacts.CreateAsync(
+                Contact.Create([(ContactChannel.Email, "pre85@example.test")], DateTime.UtcNow), default);
+            // Маршрут закреплён при создании (8.4); доставки искусственно обнулены — формирование до 8.5.
+            campaignId = (await campaigns.CreateCampaignAsync("Pre-8.5", "text", [contact.Id],
+                [ContactChannel.Email], default, [(ContactChannel.Email, LocalName)])).Id;
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE deliveries SET operator = NULL WHERE campaign_id = {campaignId}");
+            await campaigns.StartCampaignAsync(campaignId, default);
+        }
+
+        await using var captureScope = worker.CreateAsyncScope();
+        var processor = captureScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var delivery = Assert.Single(await processor.CaptureBatchAsync(10, "worker-A", Lease, default));
+        Assert.Equal(campaignId, delivery.CampaignId);
+        Assert.Equal(LocalName, delivery.Operator);
+        await processor.ProcessAsync(delivery, default);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(delivery.Id)).DeliveryStatus);
+        Assert.Equal(LocalName, (await ReadDelivery(delivery.Id)).Operator);
+        Assert.Single(sender.Requests);
+    }
+
+    [PostgresFact]
+    public async Task TelegramRateLimit_SharedBotPauseHoldsSecondWorkerAndRetryKeepsRoute()
+    {
+        var retryAfter = TimeSpan.FromSeconds(2);
+        var calls = 0;
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            var attempt = Interlocked.Increment(ref calls);
+            context.Response.ContentType = "application/json";
+            if (attempt == 1)
+            {
+                context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                await context.Response.WriteAsync("""{"ok":false,"error_code":429,"parameters":{"retry_after":2}}""");
+                return;
+            }
+            await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1}}""");
+        });
+
+        // Два Worker одного бота: отдельные отправители и квоты, общая строка telegram_bot_quotas.
+        var factory = _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>();
+        var senderA = new TelegramSender(server.Url, new PostgresTelegramQuota(factory, botId: 123));
+        var senderB = new TelegramSender(server.Url, new PostgresTelegramQuota(factory, botId: 123));
+        await using var workerA = BuildRouteProvider((TelegramKey, senderA));
+        await using var workerB = BuildRouteProvider((TelegramKey, senderB));
+
+        Guid campaignId;
+        await using (var scope = workerA.CreateAsyncScope())
+        {
+            var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+            var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+            var firstContact = await contacts.CreateAsync(Contact.Create([(ContactChannel.Telegram, "42")], DateTime.UtcNow), default);
+            var secondContact = await contacts.CreateAsync(Contact.Create([(ContactChannel.Telegram, "43")], DateTime.UtcNow), default);
+            campaignId = (await campaigns.CreateCampaignAsync("Quota", "text", [firstContact.Id, secondContact.Id],
+                [ContactChannel.Telegram], default, [(ContactChannel.Telegram, "telegram-bot")])).Id;
+            await campaigns.StartCampaignAsync(campaignId, default);
+        }
+
+        await using var scopeA = workerA.CreateAsyncScope();
+        var processorA = scopeA.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var first = Assert.Single(await processorA.CaptureBatchAsync(1, "worker-A", Lease, default));
+        Assert.Equal("telegram-bot", first.Operator);
+        await processorA.ProcessAsync(first, default);
+        var deferred = await ReadDelivery(first.Id);
+        Assert.Equal(DeliveryStatus.InProgress, deferred.DeliveryStatus);
+        Assert.Equal("telegram-bot", deferred.Operator);
+        Assert.InRange(deferred.LockExpiresAt!.Value - deferred.UpdatedAt,
+            retryAfter - TimeSpan.FromMilliseconds(100), retryAfter + TimeSpan.FromMilliseconds(100));
+        Assert.Equal(1, Volatile.Read(ref calls));
+
+        await using var scopeB = workerB.CreateAsyncScope();
+        var processorB = scopeB.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var second = Assert.Single(await processorB.CaptureBatchAsync(1, "worker-B", Lease, default));
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.Equal("telegram-bot", second.Operator);
+        var secondSend = processorB.ProcessAsync(second, default);
+        await Task.Delay(300);
+        // Общая пауза квоты держит отправку второго воркера: HTTP-вызовов пока один, доставка не терминальна.
+        Assert.Equal(1, Volatile.Read(ref calls));
+        Assert.False(secondSend.IsCompleted);
+        Assert.Equal(DeliveryStatus.InProgress, (await ReadDelivery(second.Id)).DeliveryStatus);
+        Assert.Equal(0, await processorA.ReleaseExpiredLocksAsync(default));
+        await secondSend.WaitAsync(Timeout);
+        Assert.Equal(2, Volatile.Read(ref calls));
+        var secondStored = await ReadDelivery(second.Id);
+        Assert.Equal(DeliveryStatus.Sent, secondStored.DeliveryStatus);
+        Assert.Equal("telegram-bot", secondStored.Operator);
+
+        // Повтор первой доставки только после паузы и на исходном маршруте.
+        await WaitUntilAsync(async () => await processorA.ReleaseExpiredLocksAsync(default) == 1);
+        var recovered = await ReadDelivery(first.Id);
+        Assert.Equal(DeliveryStatus.Waiting, recovered.DeliveryStatus);
+        Assert.Equal("telegram-bot", recovered.Operator);
+        var retry = Assert.Single(await processorA.CaptureBatchAsync(1, "worker-A", Lease, default));
+        Assert.Equal(first.Id, retry.Id);
+        Assert.Equal("telegram-bot", retry.Operator);
+        await processorA.ProcessAsync(retry, default);
+        var firstStored = await ReadDelivery(first.Id);
+        Assert.Equal(DeliveryStatus.Sent, firstStored.DeliveryStatus);
+        Assert.Equal("telegram-bot", firstStored.Operator);
+        Assert.Equal(3, Volatile.Read(ref calls));
+        Assert.Equal(CampaignStatus.Completed, (await scopeA.ServiceProvider.GetRequiredService<ICampaignRepository>()
+            .GetAsync(campaignId, default))!.Status);
+    }
+
+    private ServiceProvider BuildRouteProvider(params (OperatorKey Key, IMessageSender Sender)[] pairs)
     {
         var services = new ServiceCollection();
         services.AddStorage(_connectionString).AddDeliveryProcessing();

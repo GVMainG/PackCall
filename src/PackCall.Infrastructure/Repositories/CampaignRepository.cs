@@ -133,13 +133,20 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             // Неудача закрепления: своя транзакция откатывает статус, внешняя остаётся владельцу.
             if (pinned != 1)
                 return false;
-            // Backfill маршрута в той же транзакции: уже сформированные доставки наследуют закрепление.
-            await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE deliveries SET operator = {operatorName}
-                WHERE campaign_id = {campaign.Id} AND channel = {channel} AND operator IS NULL
-                """, ct);
         }
         ct.ThrowIfCancellationRequested();
+        // Backfill всех закреплённых маршрутов кампании в той же транзакции, включая закреплённые
+        // при создании (8.4): доставки, сформированные до появления deliveries.operator, наследуют ключ.
+        await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE deliveries AS delivery
+            SET operator = route.operator
+            FROM campaign_channels AS route
+            WHERE delivery.campaign_id = {campaign.Id}
+              AND route.campaign_id = delivery.campaign_id
+              AND route.channel = delivery.channel
+              AND delivery.operator IS NULL
+              AND route.operator IS NOT NULL
+            """, ct);
         if (transaction is not null)
             await transaction.CommitAsync(CancellationToken.None);
         return true;
