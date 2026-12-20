@@ -18,11 +18,15 @@ def axes(max_x,max_y):
     return f'<path d="M40,40 V260 H760" fill="none" stroke="#888"/><text x="4" y="45">{max_y:.3g}</text><text x="10" y="260">0</text><text x="700" y="280">{max_x:.3g} s</text>'
 
 
+def read_optional(path):
+    return json.loads(path.read_text()) if path.exists() else None
+
+
 def analyze(directory):
     root=Path(directory)
     manifest=read("manifest",root/"manifest.json")
     data=read_session(root)
-    processing=json.loads((root/"processing-epoch.json").read_text()) if (root/"processing-epoch.json").exists() else None
+    processing=read_optional(root/"processing-epoch.json")
     epoch=timestamp(processing["request_start_utc"] if processing else manifest["start_utc"])
     rows=[]; totals={"sent":0,"failed":0}; histograms=[]; raw_histograms=[]; cumulative_by_instance={}
     for record in data["records"]:
@@ -47,8 +51,8 @@ def analyze(directory):
                 raw_histograms.append(dict(instance_id=record["instance_id"],start_s=start,end_s=end,quality=record["quality"],operation=name,histogram=metric))
                 histograms.append(dict(instance_id=record["instance_id"],start_s=start,end_s=end,operation=name,
                     count=metric["count"],p50=percentile(metric,.5),p95=percentile(metric,.95),p99=percentile(metric,.99)))
-    final=json.loads((root/"final.json").read_text()) if (root/"final.json").exists() else None
-    initial=json.loads((root/"initial.json").read_text()) if (root/"initial.json").exists() else None
+    final=read_optional(root/"final.json")
+    initial=read_optional(root/"initial.json")
     db_delta=final["sent"]+final["failed"]-initial["sent"]-initial["failed"] if final is not None and initial is not None else None
     observed=sum(totals.values())
     cumulative_total=None if any(values[status] is None and totals[status]>0 for values in cumulative_by_instance.values() for status in totals) else sum(value or 0 for values in cumulative_by_instance.values() for value in values.values())
