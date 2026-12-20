@@ -13,6 +13,8 @@ public sealed class EmailMockAgnosticModule : IOperatorModule
 
     public OperatorKey Key => new(ContactChannel.Email, "EmailMockAgnostic");
 
+    public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
+
     public bool IsEnabled(IConfiguration configuration) => OperatorModules.EnabledFlag(configuration, EnabledKey,
         OperatorModules.LegacySenderMode(configuration) == "inprocess");
 

@@ -30,6 +30,15 @@ namespace PackCall.Infrastructure
                 entity.HasKey("bot_id");
             });
 
+            // Маркер окружения БД: одна строка, пишет только Migrator, хосты сверяют до доступа к очереди.
+            modelBuilder.SharedTypeEntity<Dictionary<string, object>>("PackCallEnvironmentMarker", entity =>
+            {
+                entity.ToTable("packcall_environment");
+                entity.IndexerProperty<string>("environment").ValueGeneratedNever();
+                entity.IndexerProperty<DateTime>("bound_at");
+                entity.HasKey("environment");
+            });
+
             // Сопоставление кампании с таблицей
             modelBuilder.Entity<Campaign>(entity =>
             {

@@ -106,7 +106,8 @@ def migrate(evidence):
     blocked = set()
     with ThreadPoolExecutor(max_workers=4) as pool:
         migration = pool.submit(docker, "run", "--rm", "--network", NETWORK,
-                                *runtime_env("candidate"), "packcall-rehearsal-candidate:migrator")
+                                *runtime_env("candidate"), "packcall-rehearsal-candidate:migrator",
+                                "--confirm-environment=test")
         waiting_reads = None
         with (OUTPUT / "locks.tsv").open("w", encoding="utf-8") as samples:
             while not migration.done():

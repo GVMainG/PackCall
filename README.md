@@ -7,7 +7,9 @@
 
 API контактов позволяет создавать, читать и заменять адреса email и Telegram.
 Список каналов доступен в `GET /api/channels`. Для отправки по `email` реестр использует
-один тестовый оператор из `TEST_SENDER_MODE` (`inprocess` или `http`).
+один тестовый оператор из `TEST_SENDER_MODE` (`inprocess` или `http`). Единственный источник
+режима отправки — обязательный `PACKCALL_ENVIRONMENT=test|prod` ([ADR 0009](docs/adr/0009-environment-isolation.md)):
+в test работают только эмуляторы, в prod — реальный транспорт включённых модулей.
 Worker захватывает доставки активных кампаний с зарегистрированным оператором и непустым
 снимком адреса. При отправке он выбирает оператора по сохранённому каналу и передаёт ему
 снимок адреса. Если для любого канала кампании отсутствует оператор, `start` возвращает `409`.
@@ -84,7 +86,7 @@ smoke_compose() (
   unset PACKCALL_ENVIRONMENT TEST_SENDER_MODE TEST_SIMULATE_ERRORS TEST_OPERATOR_URL
   unset TEST_OPERATOR_TIMEOUT_SECONDS POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
   DOCKER_REGISTRY=packcall-quickstart/ docker compose --env-file docker-compose.env \
-    -p "${project:?Имя тестового Compose-проекта не создано}" -f docker-compose.yml -f - "$@" <<'YAML'
+    -p "${project:?Имя тестового Compose-проекта не создано}" -f docker-compose.yml -f docker-compose.test.yml -f - "$@" <<'YAML'
 services:
   packcall.api:
     environment:
@@ -133,10 +135,34 @@ created=$(curl --fail-with-body -sS -i -H 'Content-Type: application/json' \
 конфигурации. При запуске через `dotnet` переменные задаются в окружении процесса.
 Для одной живой тестовой отправки через Telegram настройте
 [`TELEGRAM_BOT_TOKEN` и `TELEGRAM_TEST_CHAT_ID`](tests/acceptance/telegram/README.md#живая-проверка).
-Режим `live` подключается отдельным файлом Compose.
+Живая отправка выполняется в отдельном prod-проекте (`docker-compose.prod.yml`).
 Более полный перечень проверок —
 [`tests/README.md`](tests/README.md); зависимости Python (`jsonschema`, `pytest`) —
 [`scripts/performance/requirements.txt`](scripts/performance/requirements.txt).
+
+## Окружения test и prod
+
+`PACKCALL_ENVIRONMENT` обязателен и принимает только `test` или `prod`; пустое или неизвестное
+значение запрещает запуск. Старый переключатель `TELEGRAM_SEND_MODE` упразднён: его присутствие
+останавливает запуск с подсказкой перехода на `PACKCALL_ENVIRONMENT` и
+`Operators:telegram-bot:Enabled`. Тестовые Email-модули в prod запрещены; токен Telegram и
+внешний адрес Bot API запрещены в test включённым Telegram-модулем.
+
+Два изолированных Compose-проекта используют общий базовый файл и отдельные имена/тома:
+
+- тестовый: `-f docker-compose.yml -f docker-compose.test.yml` плюс эмуляторы
+  (`docker-compose.test-telegram.yml`, `docker-compose.test-http.yml`); `TEST_*` передаются
+  только Api/Worker;
+- рабочий: `-f docker-compose.yml -f docker-compose.prod.yml` явными `-f`
+  (`docker-compose.override.yml` не подмешивается), токен `TELEGRAM_BOT_TOKEN` получает только
+  Worker; Worker проверяет токен через `getMe` до первого захвата доставок.
+
+Окружение БД закрепляется маркером в таблице `packcall_environment`: свежая БД получает маркер
+автоматически при миграции; существующая БД без маркера требует явного подтверждения
+`dotnet run --project src/PackCall.Migrator -- --confirm-environment=<env>` (или тот же флаг
+у контейнера Migrator). Несовпадение маркера с окружением хоста всегда останавливает запуск
+до доступа к очереди; автоматического перевешивания нет. См.
+[ADR 0009](docs/adr/0009-environment-isolation.md).
 
 ## Обновление с beta.2 до beta.3
 
@@ -155,7 +181,7 @@ beta3_compose() (
   unset PACKCALL_ENVIRONMENT TEST_SENDER_MODE TEST_SIMULATE_ERRORS TEST_OPERATOR_URL
   unset TEST_OPERATOR_TIMEOUT_SECONDS POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
   DOCKER_REGISTRY="$project/" docker compose --env-file docker-compose.env \
-    -p "$project" -f docker-compose.yml -f - "$@" <<YAML
+    -p "$project" -f docker-compose.yml -f docker-compose.test.yml -f - "$@" <<YAML
 services:
   packcall.api:
     environment:
@@ -191,7 +217,7 @@ beta3_compose up -d --build &&
 - [`docs/architecture/`](docs/architecture/) — компоненты, модель данных, потоки, решения as-is.
 - [`docs/guarantees.md`](docs/guarantees.md) — матрица «гарантия → проверка → команда».
 - [`docs/EVIDENCE.md`](docs/EVIDENCE.md) — правила доказательств и evidence по тегам.
-- [`docs/adr/`](docs/adr/) — архитектурные решения (ADR 0001–0003).
+- [`docs/adr/`](docs/adr/) — архитектурные решения (ADR 0001–0009).
 - [`docs/api/openapi.v1.json`](docs/api/openapi.v1.json) — контракт API (baseline).
 
 ### Локальное планирование BMAD

@@ -1,13 +1,13 @@
 services:
   packcall.api:
     environment:
-      TELEGRAM_SEND_MODE: fake
+      Operators__telegram-bot__Enabled: "true"
       TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
       ASPNETCORE_HTTP_PORTS: 8080
     ports: ["127.0.0.1::8080"]
   packcall.worker:
     environment:
-      TELEGRAM_SEND_MODE: fake
+      Operators__telegram-bot__Enabled: "true"
       TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
     depends_on:
       packcall.test-telegram:

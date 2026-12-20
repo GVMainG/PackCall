@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Serilog;
 
@@ -6,10 +7,11 @@ namespace PackCall.Infrastructure.Hosting;
 
 /// <summary>Проверяет схему без записи в БД после инициализации ConsoleLifetime и до запуска служб хоста.</summary>
 public sealed class SchemaGate(IDbContextFactory<AppDbContext> factory, IHostApplicationLifetime lifetime,
-    ILogger logger) : IHostedLifecycleService
+    ILogger logger, IConfiguration configuration) : IHostedLifecycleService
 {
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
+        var expected = PackCallEnvironment.Parse(configuration);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.ApplicationStopping);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
         var ct = deadline.Token;
@@ -30,6 +32,12 @@ public sealed class SchemaGate(IDbContextFactory<AppDbContext> factory, IHostApp
                         throw new InvalidOperationException("Схема содержит неизвестные миграции.");
                     if (applied.SequenceEqual(known))
                     {
+                        // Маркер пишет Migrator до старта хостов: отсутствие/несовпадение — немедленный отказ, не ожидание.
+                        var marker = await EnvironmentMarker.ReadAsync(db, ct);
+                        if (marker != expected)
+                            throw new PackCallConfigurationException(marker is null
+                                ? $"Database has no environment marker; run Migrator with --confirm-environment={expected}."
+                                : $"Database environment marker is '{marker}', but PACKCALL_ENVIRONMENT is '{expected}'.");
                         logger.Information("Schema ready. Version={SchemaVersion}", known[^1]);
                         return;
                     }

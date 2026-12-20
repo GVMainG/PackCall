@@ -10,8 +10,8 @@ try
     var builder = WebApplication.CreateBuilder(args);
 
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
-    // Страж окружения до 8.3: собственные срезы проверяют модули операторов.
-    TestOperatorSettings.Parse(builder.Configuration);
+    // Страж окружения до DI: собственные срезы проверяют модули операторов.
+    PackCallEnvironment.Parse(builder.Configuration);
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Api");
 
     builder.Services.AddControllers().AddJsonOptions(options =>

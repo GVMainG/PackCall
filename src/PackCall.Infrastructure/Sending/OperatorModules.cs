@@ -23,6 +23,11 @@ public static class OperatorModules
     public static async Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
         IConfiguration configuration, OperatorHostRole role, IReadOnlyList<IOperatorModule> modules, CancellationToken ct = default)
     {
+        var environment = PackCallEnvironment.Parse(configuration);
+        if (environment == PackCallEnvironment.Prod && configuration["TEST_SENDER_MODE"] is not null)
+            throw new PackCallConfigurationException(
+                "TEST_SENDER_MODE: invalid or missing configuration. Test operators email/EmailMockAgnostic " +
+                "and email/EmailMockAgnosticHttp are not supported in prod.");
         var ordered = modules.OrderBy(module => module.Key.Channel, StringComparer.Ordinal)
             .ThenBy(module => module.Key.Name, StringComparer.Ordinal).ToArray();
         var channels = ChannelRegistry.Names.ToHashSet(StringComparer.Ordinal);
@@ -39,6 +44,9 @@ public static class OperatorModules
         foreach (var module in ordered)
         {
             if (!module.IsEnabled(configuration)) continue;
+            if (!module.SupportedEnvironments.Contains(environment))
+                throw new PackCallConfigurationException(
+                    $"Operator module {module.Key} is not supported in PACKCALL_ENVIRONMENT={environment}.");
             await module.RegisterAsync(services, configuration, role, ct);
             enabled.Add(module.Key);
         }

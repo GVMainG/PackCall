@@ -1,0 +1,8 @@
+# Приёмка prod-проекта без реальных секретов: Telegram выключен, реальный Bot API не вызывается.
+services:
+  packcall.api:
+    environment:
+      Operators__telegram-bot__Enabled: "false"
+  packcall.worker:
+    environment:
+      Operators__telegram-bot__Enabled: "false"

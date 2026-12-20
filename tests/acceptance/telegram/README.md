@@ -1,13 +1,13 @@
 # Локальная приёмка Telegram
 
-Overlay включает `TELEGRAM_SEND_MODE=fake` для API и Worker и направляет `sendMessage` на эмулятор в сети Compose. У эмулятора нет порта на хосте. Адаптер использует фиксированный сегмент `botpackcall-fake`, отклоняет реальный адрес Bot API, токен и перенаправления. Основной запуск без overlay оставляет Telegram отключённым.
+Overlay включает `Operators:telegram-bot:Enabled=true` для API и Worker в окружении `test` (`docker-compose.test.yml`) и направляет `sendMessage` на эмулятор в сети Compose. У эмулятора нет порта на хосте. Адаптер использует фиксированный сегмент `botpackcall-fake`, отклоняет реальный адрес Bot API, токен и перенаправления. Основной запуск без overlay оставляет Telegram отключённым. Переключатель `TELEGRAM_SEND_MODE` упразднён ([ADR 0009](../../../docs/adr/0009-environment-isolation.md)).
 
 Из корня репозитория в PowerShell. Выберите собственное имя Compose-проекта для отдельной БД.
 
 ```powershell
 $env:DOCKER_REGISTRY = 'packcall-telegram-local/'
 $env:TELEGRAM_MOCK_PROFILE = 'free'
-$telegramCompose = @('compose', '--env-file', 'docker-compose.test-http.env', '-p', 'packcall-telegram-local', '-f', 'docker-compose.yml', '-f', 'docker-compose.test-http.yml', '-f', 'docker-compose.test-telegram.yml')
+$telegramCompose = @('compose', '--env-file', 'docker-compose.test-http.env', '-p', 'packcall-telegram-local', '-f', 'docker-compose.yml', '-f', 'docker-compose.test.yml', '-f', 'docker-compose.test-http.yml', '-f', 'docker-compose.test-telegram.yml')
 docker @telegramCompose up --build -d --wait
 docker @telegramCompose exec -T packcall.test-telegram python -B /fixture/probe.py
 docker @telegramCompose exec -T packcall.test-telegram python -B -m unittest discover -s /fixture -v
@@ -36,7 +36,7 @@ docker @telegramCompose exec -T packcall.test-telegram python -B /fixture/probe.
 docker @telegramCompose down --volumes
 ```
 
-PostgreSQL выдаёт разрешения на отправку одному боту с интервалом 33,5 мс (до 29,85 разрешения/с). Worker одной БД делят одну строку квоты. `fake` использует тестовый ключ `0`, `live` — ID, подтверждённый `getMe`. При двух или более циклах Worker один цикл захватывает доставки Telegram, остальные обрабатывают email. При одном цикле Worker обрабатывает оба канала в общей очереди.
+PostgreSQL выдаёт разрешения на отправку одному боту с интервалом 33,5 мс (до 29,85 разрешения/с). Worker одной БД делят одну строку квоты. В `test` используется тестовый ключ `0`, в `prod` — ID, подтверждённый `getMe`. При двух или более циклах Worker один цикл захватывает доставки Telegram, остальные обрабатывают email. При одном цикле Worker обрабатывает оба канала в общей очереди.
 
 Подтверждённый ответ `429` с положительным целым `retry_after` продлевает общую паузу бота и задаёт самое раннее время повтора доставки. После наступления этого времени очередной проход восстановления возвращает доставку в очередь. При ответе без корректного `retry_after`, потере ответа или таймауте действует исходный срок закрепления. [Технический проект](../../../docs/architecture/channel-delivery-scheduling.md)
 
@@ -50,18 +50,23 @@ dotnet test tests/PackCall.Test --filter 'FullyQualifiedName~TelegramOperator'
 
 Откройте личный чат своего бота и нажмите `/start`. В игнорируемом Git файле
 `.env` задайте `TELEGRAM_BOT_TOKEN` и числовой `TELEGRAM_TEST_CHAT_ID` этого
-чата. Используйте отдельное имя Compose-проекта для пустой тестовой БД.
+чата. Живая проверка выполняется в окружении `prod`: отдельное имя Compose-проекта
+и отдельный том для пустой БД, явные `-f` (dev-only `docker-compose.override.yml`
+не подмешивается). Тестовые `TEST_*` переменные в prod не нужны. Migrator свежей
+БД автоматически закрепляет маркер `prod`; существующая БД без маркера требует
+`--confirm-environment=prod`, несовпадение маркера всегда останавливает запуск.
 
 ```powershell
 $liveCompose = @('compose', '--env-file', 'docker-compose.env', '--env-file', '.env',
-    '-p', 'packcall-telegram-live', '-f', 'docker-compose.yml', '-f', 'docker-compose.telegram-live.yml')
+    '-p', 'packcall-telegram-live', '-f', 'docker-compose.yml', '-f', 'docker-compose.prod.yml')
 docker @liveCompose up --build -d --wait
 $api = 'http://' + (docker @liveCompose port packcall.api 8080)
 ```
 
 API доступен на случайном порту loopback-интерфейса. Compose передаёт токен
-только Worker. Worker проверяет токен через `getMe` и завершает запуск с
-безопасным кодом ошибки, если Bot API не подтвердил его. HTTP-трассировка
+только Worker. Worker проверяет токен через `getMe` при регистрации модуля,
+до первого захвата доставок, и завершает запуск с безопасным кодом ошибки,
+если Bot API не подтвердил его. Api токен не получает и `getMe` не вызывает. HTTP-трассировка
 сетевого стека и полный вывод `docker compose config` могут включать токен,
 поэтому для приёмки достаточно журналов сервисов. [Telegram Bot API](https://core.telegram.org/bots/api#getme).
 

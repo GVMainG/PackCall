@@ -1,5 +1,6 @@
 using FakeItEasy;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -190,11 +191,15 @@ public class WorkerPostgresTests : PostgresTestBase
         var lifetime = A.Fake<IHostApplicationLifetime>(o => o.Strict());
         A.CallTo(() => lifetime.ApplicationStopping).Returns(stop.Token);
         A.CallTo(() => lifetime.StopApplication()).Invokes(stop.Cancel);
-        var gate = new SchemaGate(factory, lifetime, logger);
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["PACKCALL_ENVIRONMENT"] = "test" }).Build();
+        var gate = new SchemaGate(factory, lifetime, logger, configuration);
         using var deadline = new CancellationTokenSource(Timeout);
         var waiting = gate.StartingAsync(deadline.Token);
         Assert.False(waiting.IsCompleted);
         await using var db = await factory.CreateDbContextAsync();
+        // Фикстура сеет маркер окружения: гейт сверяет его после сверки схемы.
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO packcall_environment (environment, bound_at) VALUES ('test', clock_timestamp())");
         await db.Database.ExecuteSqlRawAsync("CREATE TABLE \"__EFMigrationsHistory\" (\"MigrationId\" varchar(150) PRIMARY KEY, \"ProductVersion\" varchar(32) NOT NULL)");
         foreach (var id in db.Database.GetMigrations())
             await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO \"__EFMigrationsHistory\" VALUES ({id}, '10.0.4')");

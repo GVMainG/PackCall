@@ -25,7 +25,7 @@ public class TelegramOperatorHttpTests
     }
 
     private static TelegramSender Sender(Uri baseUrl, ITelegramQuota? quota = null) =>
-        new(TelegramOperatorTests.Parse("fake", baseUrl.AbsoluteUri).Endpoint!, quota ?? Quota());
+        new(TelegramOperatorTests.Parse("test", baseUrl.AbsoluteUri).Endpoint!, quota ?? Quota());
 
     [Fact]
     public async Task SendsNumericChatIdAndOriginalTextToFixedEndpoint()
