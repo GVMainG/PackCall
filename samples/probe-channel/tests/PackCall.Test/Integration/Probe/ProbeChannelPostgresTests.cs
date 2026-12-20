@@ -161,7 +161,7 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var original = await ReadDraftAsync(db, id);
         Guid[] expectedContacts = [both, probeOnly];
-        Assert.Equal(expectedContacts, original.Select(d => d.ContactId).Order().ToArray());
+        Assert.Equal(expectedContacts.Order().ToArray(), original.Select(d => d.ContactId).Order().ToArray());
 
         await PatchContactAsync(client, both, ("probe", "changed-1"), ("email", "keep@example.test"));
         await PatchContactAsync(client, emailOnly, ("email", "later@example.test"), ("probe", "added-1"));
@@ -233,7 +233,7 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         Assert.Equal(DeliveryStatus.InProgress, afterStop.DeliveryStatus);
         Assert.Null(afterStop.CompletedAt);
         Assert.Equal(CampaignStatus.InProgress, await ReadCampaignStatusAsync(campaignId));
-        Assert.Empty(JournalEntries(await Journal(deliveryId)).Where(TerminalEntry));
+        Assert.DoesNotContain(JournalEntries(await Journal(deliveryId)), TerminalEntry);
 
         await ExpireLeaseAsync(stoppedProvider, deliveryId);
         await using var recoveredProvider = await BuildProbeWorkerProviderAsync();
