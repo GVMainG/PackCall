@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PackCall.Core;
+using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
@@ -63,7 +64,7 @@ public sealed class DeliveryRepository(
         var waiting = (int)DeliveryStatus.Waiting;
         var inProgress = (int)DeliveryStatus.InProgress;
         var campaignInProgress = (int)CampaignStatus.InProgress;
-        var channels = ContactChannel.SupportedChannels.Where(registered =>
+        var channels = ChannelRegistry.Names.Where(registered =>
             (channel is null || registered == channel) && operators.HasOperator(registered)).ToArray();
         if (channels.Length == 0)
             return [];

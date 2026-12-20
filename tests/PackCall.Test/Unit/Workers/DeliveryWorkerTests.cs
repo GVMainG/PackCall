@@ -6,12 +6,14 @@ using Microsoft.Extensions.Options;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Sending;
 using PackCall.Worker.Background;
+using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Services;
 using Serilog;
 
 namespace PackCall.Core.Test;
 
+[Collection("ChannelRegistry")]
 [Trait("Category", "Unit")]
 [Trait("Module", "Workers")]
 public class DeliveryWorkerTests
@@ -72,7 +74,7 @@ public class DeliveryWorkerTests
         using var logger = new LoggerConfiguration().CreateLogger();
         using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
             provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
-            operators: telegramEnabled ? new TestOperators(ContactChannel.SupportedChannels.ToArray()) : new TestOperators(ContactChannel.Email));
+            operators: telegramEnabled ? new TestOperators(ChannelRegistry.Names.ToArray()) : new TestOperators(ContactChannel.Email));
 
         await worker.StartAsync(CancellationToken.None);
         try

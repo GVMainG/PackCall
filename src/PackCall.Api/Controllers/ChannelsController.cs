@@ -1,5 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
-using PackCall.Core.Entities;
+using PackCall.Core.Channels;
 
 namespace PackCall.Api.Controllers;
 
@@ -11,5 +11,5 @@ public sealed class ChannelsController : ControllerBase
     [HttpGet]
     [Produces("application/json")]
     [ProducesResponseType<IReadOnlyList<string>>(StatusCodes.Status200OK)]
-    public ActionResult<IReadOnlyList<string>> GetChannels() => Ok(ContactChannel.SupportedChannels);
+    public ActionResult<IReadOnlyList<string>> GetChannels() => Ok(ChannelRegistry.Names);
 }

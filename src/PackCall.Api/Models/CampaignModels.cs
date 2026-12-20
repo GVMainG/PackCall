@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 
 namespace PackCall.Api.Models;
@@ -39,12 +40,21 @@ public sealed record CreateCampaignRequest : IValidatableObject
             yield return new("В режиме all поле contactIds должно отсутствовать или быть равно null.", [nameof(ContactIds)]);
         if (Selection == "contactIds" && ContactIds is null)
             yield return new("В режиме contactIds укажите хотя бы один контакт.", [nameof(ContactIds)]);
-        if (Channels.Any(channel => channel is null ||
-            !ContactChannel.SupportedChannels.Contains(channel, StringComparer.Ordinal)))
-            yield return new("Допустимые каналы: email и telegram.", [nameof(Channels)]);
-        if (Channels.Contains(ContactChannel.Telegram) && MessageText.EnumerateRunes().Count() > 4096)
-            yield return new("Для telegram текст сообщения должен содержать не более 4096 символов.", [nameof(MessageText)]);
+        var names = ChannelRegistry.Names;
+        if (Channels.Any(channel => channel is null || !names.Contains(channel, StringComparer.Ordinal)))
+            yield return new($"Допустимые каналы: {FormatNames(names)}.", [nameof(Channels)]);
+        foreach (var channel in Channels.Distinct(StringComparer.Ordinal))
+        {
+            if (channel is null || !names.Contains(channel, StringComparer.Ordinal))
+                continue;
+            if (ChannelRegistry.Resolve(channel).MaxMessageLength is { } limit &&
+                MessageText.EnumerateRunes().Count() > limit)
+                yield return new($"Для {channel} текст сообщения должен содержать не более {limit} символов.", [nameof(MessageText)]);
+        }
     }
+
+    private static string FormatNames(IReadOnlyList<string> names) =>
+        names.Count == 1 ? names[0] : $"{string.Join(", ", names.Take(names.Count - 1))} и {names[^1]}";
 }
 
 file sealed class UnicodeStringLengthAttribute(int maximumLength) : StringLengthAttribute(maximumLength)

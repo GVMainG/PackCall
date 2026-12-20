@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
+using PackCall.Api.OpenApi;
 using PackCall.Api.Controllers;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
@@ -69,13 +70,15 @@ public abstract class PostgresTestBase : IAsyncLifetime
     }
 
     private protected async Task<WebApplication> StartApiAsync(TestSenderMode mode = TestSenderMode.Inprocess,
-        bool recordEmailRequests = false)
+        bool recordEmailRequests = false, bool mapOpenApi = false)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddStorage(_connectionString).AddCampaignManagement()
             .AddChannelOperators(new TestOperatorSettings(mode, false,
                 new Uri("http://localhost:12345"), TimeSpan.FromSeconds(5)));
+        if (mapOpenApi)
+            builder.Services.AddOpenApi(options => options.AddPackCallTransformers());
         if (recordEmailRequests)
         {
             builder.Services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
@@ -91,6 +94,8 @@ public abstract class PostgresTestBase : IAsyncLifetime
         var app = builder.Build();
         app.UseExceptionHandler();
         app.UseStatusCodePages();
+        if (mapOpenApi)
+            app.MapOpenApi();
         app.MapControllers();
         await app.StartAsync();
         return app;

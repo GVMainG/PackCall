@@ -12,6 +12,7 @@ using PackCall.Infrastructure.Hosting;
 
 namespace PackCall.Core.Test;
 
+[Collection("ChannelRegistry")]
 [Trait("Category", "Integration")]
 [Trait("Module", "Channels")]
 public sealed class ChannelsApiPostgresTests : PostgresTestBase
@@ -132,6 +133,21 @@ public sealed class ChannelsApiPostgresTests : PostgresTestBase
             channels = new[] { "email", "telegram" }
         });
         await AssertBadRequest(mixed, "4096 символов", db);
+
+        // Повторяющийся канал учитывается один раз: одно сообщение о лимите.
+        using var duplicated = await client.PostAsJsonAsync("/api/campaigns", new
+        {
+            name = "Duplicate channels", messageText = new string('t', 4097), selection = "all",
+            channels = new[] { "telegram", "telegram" }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, duplicated.StatusCode);
+        var problem = await duplicated.Content.ReadFromJsonAsync<JsonElement>();
+        var limitErrors = problem.GetProperty("errors").EnumerateObject()
+            .SelectMany(field => field.Value.EnumerateArray())
+            .Select(message => message.GetString())
+            .Count(message => message!.Contains("4096 символов"));
+        Assert.Equal(1, limitErrors);
+        await AssertEmptyCampaigns(db);
 
         var boundaryName = new string('n', 254) + "😀";
         foreach (var (channel, length) in new[] { ("telegram", 4096), ("email", 4097) })
