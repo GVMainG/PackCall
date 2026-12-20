@@ -28,8 +28,15 @@ public class DeliveryOperatorRouteTests
             deliveries.Add(delivery);
 
         deliveries.Catalog = new TestCatalog(new OperatorRoute(ContactChannel.Email, LocalName, true));
+        // E08-REQ-20: канальный ключ не зарегистрирован — legacy NULL остаётся Waiting без владельца.
+        var pinnedOnly = await deliveries.CaptureBatchAsync(10, "worker-0", TimeSpan.FromMinutes(2), default);
+        Assert.Equal(new[] { local.Id }, pinnedOnly.Select(delivery => delivery.Id));
+        Assert.Equal(DeliveryStatus.Waiting, legacy.DeliveryStatus);
+        Assert.Null(legacy.WorkerId);
+
+        deliveries.HasChannelOperator = channel => channel == ContactChannel.Email;
         var batch = await deliveries.CaptureBatchAsync(10, "worker-1", TimeSpan.FromMinutes(2), default);
-        Assert.Equal(new[] { local.Id, legacy.Id }, batch.Select(delivery => delivery.Id));
+        Assert.Equal(new[] { legacy.Id }, batch.Select(delivery => delivery.Id));
         Assert.Equal(DeliveryStatus.Waiting, http.DeliveryStatus);
         Assert.Equal(DeliveryStatus.Waiting, unavailable.DeliveryStatus);
 

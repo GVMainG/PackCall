@@ -16,6 +16,7 @@ using PackCall.Api.Controllers;
 using PackCall.Core.Channels;
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
+using PackCall.Core.Exceptions;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
@@ -138,6 +139,130 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             .Where(delivery => delivery.CampaignId == campaignId).ToListAsync();
         Assert.Equal(ids.Order(), stored.Select(delivery => delivery.Id).Order());
         Assert.All(stored, delivery => Assert.Equal(DeliveryStatus.InProgress, delivery.DeliveryStatus));
+    }
+
+    [PostgresFact]
+    public async Task LegacyNullWithoutChannelKeyStaysWaitingWhilePinnedPairIsSent()
+    {
+        // Модуль включён через Operators:...:Enabled без TEST_SENDER_MODE: канальный ключ не регистрируется.
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["PACKCALL_ENVIRONMENT"] = "test",
+            ["Operators:EmailMockAgnostic:Enabled"] = "true"
+        }).Build();
+        var sender = new FakeMessageSender();
+        var services = new ServiceCollection();
+        services.AddStorage(_connectionString).AddDeliveryProcessing();
+        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        services.AddKeyedSingleton<IMessageSender>(LocalKey, sender);
+        services.AddScoped<ICampaignService, CampaignService>();
+        await using var provider = services.BuildServiceProvider();
+
+        Guid pinnedCampaignId, legacyCampaignId;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+            var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+            var contact = await contacts.CreateAsync(
+                Contact.Create([(ContactChannel.Email, "nullkey@example.test")], DateTime.UtcNow), default);
+            pinnedCampaignId = (await campaigns.CreateCampaignAsync("Pinned", "text", [contact.Id],
+                [ContactChannel.Email], default, [(ContactChannel.Email, LocalName)])).Id;
+            legacyCampaignId = (await campaigns.CreateCampaignAsync("Legacy", "text", [contact.Id],
+                [ContactChannel.Email], default)).Id;
+            await campaigns.StartCampaignAsync(pinnedCampaignId, default);
+            await campaigns.StartCampaignAsync(legacyCampaignId, default);
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE campaign_channels SET operator = NULL WHERE campaign_id = {legacyCampaignId}");
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE deliveries SET operator = NULL WHERE campaign_id = {legacyCampaignId}");
+        }
+
+        await using var captureScope = provider.CreateAsyncScope();
+        var processor = captureScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var captured = Assert.Single(await processor.CaptureBatchAsync(10, "worker-nullkey", Lease, default));
+        Assert.Equal(pinnedCampaignId, captured.CampaignId);
+        Assert.Equal(LocalName, captured.Operator);
+        await processor.ProcessAsync(captured, default);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(captured.Id)).DeliveryStatus);
+        Assert.Single(sender.Requests);
+
+        // E08-REQ-20: NULL без канального ключа остаётся Waiting без владельца, автоподмены пары нет (INV-2).
+        var legacy = await ReadDelivery(legacyCampaignId, ContactChannel.Email);
+        Assert.Equal(DeliveryStatus.Waiting, legacy.DeliveryStatus);
+        Assert.Null(legacy.WorkerId);
+        Assert.Null(legacy.LockExpiresAt);
+        Assert.Empty(await processor.CaptureBatchAsync(10, "worker-nullkey", Lease, default));
+    }
+
+    [PostgresFact]
+    public async Task SlashNamesDoNotCollideAndCrossPairsAreNotCaptured()
+    {
+        using var channelA = ChannelRegistry.Register(new NamedChannel("a"));
+        using var channelB = ChannelRegistry.Register(new NamedChannel("b"));
+        using var channelSlash = ChannelRegistry.Register(new NamedChannel("a/b"));
+        var slashSender = new FakeMessageSender();
+        var nameSender = new FakeMessageSender();
+        var otherSender = new FakeMessageSender();
+        var slashKey = new OperatorKey("a/b", "c");
+        var nameKey = new OperatorKey("a", "b/c");
+        await using var creator = BuildRouteProvider(
+            (slashKey, slashSender), (nameKey, nameSender),
+            (new OperatorKey("a", "x"), otherSender), (new OperatorKey("a", "y"), otherSender),
+            (new OperatorKey("b", "x"), otherSender), (new OperatorKey("b", "y"), otherSender));
+        await using var slashWorker = BuildRouteProvider((slashKey, slashSender));
+        await using var nameWorker = BuildRouteProvider((nameKey, nameSender));
+
+        Guid slashCampaignId, nameCampaignId, crossAyId, crossBxId;
+        await using (var scope = creator.CreateAsyncScope())
+        {
+            var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+            var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+            var contact = await contacts.CreateAsync(
+                Contact.Create([("a", "1"), ("b", "2"), ("a/b", "3")], DateTime.UtcNow), default);
+            slashCampaignId = (await campaigns.CreateCampaignAsync("Slash channel", "text", [contact.Id],
+                ["a/b"], default, [("a/b", "c")])).Id;
+            nameCampaignId = (await campaigns.CreateCampaignAsync("Slash name", "text", [contact.Id],
+                ["a"], default, [("a", "b/c")])).Id;
+            crossAyId = (await campaigns.CreateCampaignAsync("Cross ay", "text", [contact.Id],
+                ["a"], default, [("a", "y")])).Id;
+            crossBxId = (await campaigns.CreateCampaignAsync("Cross bx", "text", [contact.Id],
+                ["b"], default, [("b", "x")])).Id;
+            foreach (var id in new[] { slashCampaignId, nameCampaignId, crossAyId, crossBxId })
+                await campaigns.StartCampaignAsync(id, default);
+        }
+
+        // Склеивание channel||'/'||operator дало бы обеим парам один ключ a/b/c: воркер забрал бы чужую доставку.
+        await using var slashScope = slashWorker.CreateAsyncScope();
+        var slashProcessor = slashScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var slashDelivery = Assert.Single(await slashProcessor.CaptureBatchAsync(10, "worker-slash", Lease, default));
+        Assert.Equal(slashCampaignId, slashDelivery.CampaignId);
+        Assert.Equal("a/b", slashDelivery.Channel);
+        Assert.Equal("c", slashDelivery.Operator);
+        Assert.Empty(await slashProcessor.CaptureBatchAsync(10, "worker-slash", Lease, default));
+
+        await using var nameScope = nameWorker.CreateAsyncScope();
+        var nameProcessor = nameScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var nameDelivery = Assert.Single(await nameProcessor.CaptureBatchAsync(10, "worker-name", Lease, default));
+        Assert.Equal(nameCampaignId, nameDelivery.CampaignId);
+        Assert.Equal("a", nameDelivery.Channel);
+        Assert.Equal("b/c", nameDelivery.Operator);
+        Assert.Empty(await nameProcessor.CaptureBatchAsync(10, "worker-name", Lease, default));
+
+        foreach (var (crossId, crossChannel) in new[] { (crossAyId, "a"), (crossBxId, "b") })
+        {
+            var cross = await ReadDelivery(crossId, crossChannel);
+            Assert.Equal(DeliveryStatus.Waiting, cross.DeliveryStatus);
+            Assert.Null(cross.WorkerId);
+        }
+
+        await slashProcessor.ProcessAsync(slashDelivery, default);
+        await nameProcessor.ProcessAsync(nameDelivery, default);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(slashDelivery.Id)).DeliveryStatus);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(nameDelivery.Id)).DeliveryStatus);
+        Assert.Single(slashSender.Requests);
+        Assert.Single(nameSender.Requests);
+        Assert.Empty(otherSender.Requests);
     }
 
     [PostgresFact]
@@ -353,6 +478,66 @@ public class WorkerRoutePostgresTests : PostgresTestBase
     }
 
     [PostgresFact]
+    public async Task RecoveryWithDifferentSendersKeepsPinnedHttpRoute()
+    {
+        var channelSender = new FakeMessageSender();
+        var pairSender = new FakeMessageSender();
+        // Канальный ключ указывает на другой отправитель, чем закреплённая пара HTTP.
+        ServiceProvider BuildProvider()
+        {
+            var services = new ServiceCollection();
+            services.AddStorage(_connectionString).AddDeliveryProcessing();
+            services.AddOperatorRoute(HttpKey, enabled: true);
+            services.AddKeyedSingleton<IMessageSender>(HttpKey, pairSender);
+            services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, channelSender);
+            services.AddScoped<ICampaignService, CampaignService>();
+            return services.BuildServiceProvider();
+        }
+
+        await using var before = BuildProvider();
+        Guid campaignId;
+        await using (var scope = before.CreateAsyncScope())
+        {
+            var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+            var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+            var contact = await contacts.CreateAsync(
+                Contact.Create([(ContactChannel.Email, "recovery@example.test")], DateTime.UtcNow), default);
+            campaignId = (await campaigns.CreateCampaignAsync("Recovery", "text", [contact.Id],
+                [ContactChannel.Email], default, [(ContactChannel.Email, HttpName)])).Id;
+            await campaigns.StartCampaignAsync(campaignId, default);
+        }
+        Guid deliveryId;
+        await using (var scope = before.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+            var delivery = Assert.Single(await processor.CaptureBatchAsync(1, "worker-A", Lease, default));
+            deliveryId = delivery.Id;
+            Assert.Equal(HttpName, delivery.Operator);
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {deliveryId}");
+            Assert.Equal(1, await processor.ReleaseExpiredLocksAsync(default));
+        }
+
+        // Перезапуск: новый провайдер с теми же отправителями; восстановление не подменяет пару канальным ключом.
+        await using var after = BuildProvider();
+        await using var restartScope = after.CreateAsyncScope();
+        var restarted = restartScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var recaptured = Assert.Single(await restarted.CaptureBatchAsync(1, "worker-B", Lease, default));
+        Assert.Equal(deliveryId, recaptured.Id);
+        Assert.Equal(HttpName, recaptured.Operator);
+        Assert.Equal("recovery@example.test", recaptured.AddressSnapshot);
+        await restarted.ProcessAsync(recaptured, default);
+        var stored = await ReadDelivery(deliveryId);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(HttpName, stored.Operator);
+        Assert.Equal("recovery@example.test", stored.AddressSnapshot);
+        Assert.Single(pairSender.Requests);
+        Assert.Equal(deliveryId, pairSender.Requests[0].DeliveryId);
+        Assert.Empty(channelSender.Requests);
+    }
+
+    [PostgresFact]
     public async Task LateResultAfterRecaptureOnPinnedRouteIsNotApplied()
     {
         await CreateStartedCampaignAsync();
@@ -547,6 +732,8 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         {
             services.AddOperatorRoute(key, enabled: true);
             services.AddKeyedSingleton<IMessageSender>(key, sender);
+            // Канальный ключ для legacy NULL: тот же отправитель, что и у пары (поведение 1А).
+            services.AddKeyedSingleton<IMessageSender>(key.Channel, sender);
         }
         services.AddScoped<ICampaignService, CampaignService>();
         return services.BuildServiceProvider();
@@ -562,7 +749,7 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             ["PACKCALL_ENVIRONMENT"] = "test"
         }).Build();
         // Пробный оператор подключается модулем через явный список, без правок общей регистрации.
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker, [new ProbeOperatorModule(probeSender)]);
+        await services.AddOperatorModules(configuration, OperatorHostRole.Worker, [new ProbeOperatorModule(ProbeKey, probeSender)]);
         services.AddOperatorRoute(LocalKey, enabled: true);
         services.AddKeyedSingleton<IMessageSender>(LocalKey, emailSender);
         services.AddOperatorRoute(TelegramKey, enabled: true);
@@ -627,9 +814,9 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             await Task.Delay(25, deadline.Token);
     }
 
-    private sealed class ProbeOperatorModule(FakeMessageSender sender) : IOperatorModule
+    private sealed class ProbeOperatorModule(OperatorKey key, FakeMessageSender sender) : IOperatorModule
     {
-        public OperatorKey Key => ProbeKey;
+        public OperatorKey Key => key;
         public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
         public bool IsEnabled(IConfiguration configuration) => true;
 
@@ -637,6 +824,21 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         {
             services.AddKeyedSingleton<IMessageSender>(Key, sender);
             return Task.CompletedTask;
+        }
+    }
+
+    // Канал с произвольным именем для фактов коллизии имён с '/'.
+    private sealed class NamedChannel(string name) : IChannel
+    {
+        public string Name => name;
+        public int? MaxMessageLength => null;
+
+        public string NormalizeAddress(string? address)
+        {
+            var value = address?.Trim() ?? "";
+            if (value.Length == 0)
+                throw new ContactValidationException("Укажите адрес пробного канала.");
+            return value;
         }
     }
 }

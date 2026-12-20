@@ -91,7 +91,7 @@ public sealed class ContactsChannelsMigrationTests : IAsyncLifetime
         // Захват читает deliveries.operator: применяем оставшиеся миграции, legacy-строки остаются с NULL.
         await db.Database.MigrateAsync();
         var repository = new DeliveryRepository(db, new MigrationContextFactory(ConnectionString),
-            TestCatalog.WithEmail("EmailMockAgnostic"));
+            TestCatalog.WithEmail("EmailMockAgnostic"), new TestOperators(ContactChannel.Email));
         Assert.Empty(await repository.CaptureBatchAsync(10, "test-worker", TimeSpan.FromMinutes(1), CancellationToken.None));
     }
 

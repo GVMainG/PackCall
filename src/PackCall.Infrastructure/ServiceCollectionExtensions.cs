@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using PackCall.Core.Entities;
 using PackCall.Core.Journaling;
@@ -33,19 +34,24 @@ namespace PackCall.Infrastructure
         public static IServiceCollection AddDeliveryProcessing(this IServiceCollection services, Hosting.TestOperatorSettings settings) =>
             services.AddDeliveryProcessing().AddChannelOperators(settings);
 
-        public static IServiceCollection AddDeliveryProcessing(this IServiceCollection services) => services
-            .AddRepositories()
-            .AddScoped<DeliveryProcessingService>(provider => new DeliveryProcessingService(
-                provider.GetRequiredService<IDeliveryRepository>(),
-                provider.GetRequiredService<ICampaignRepository>(),
-                (channel, operatorName) => operatorName is null
-                    ? provider.GetKeyedService<IMessageSender>(channel)
-                    : provider.GetKeyedService<IMessageSender>(new Sending.OperatorKey(channel, operatorName)),
-                provider.GetRequiredService<IDeliveryStatusJournal>(),
-                provider.GetService<TimeProvider>()))
-            .AddScoped<IDeliveryProcessingService>(provider => provider.GetRequiredService<DeliveryProcessingService>())
-            .AddSingleton<PackCall.Core.ILeaseClock, PostgresLeaseClock>()
-            .AddSingleton<IDeliveryStatusJournal, DeliveryStatusJournal>();
+        public static IServiceCollection AddDeliveryProcessing(this IServiceCollection services)
+        {
+            // Доступность канальных ключей нужна захвату во всех путях регистрации, включая модульный без обёрток.
+            services.TryAddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
+            return services
+                .AddRepositories()
+                .AddScoped<DeliveryProcessingService>(provider => new DeliveryProcessingService(
+                    provider.GetRequiredService<IDeliveryRepository>(),
+                    provider.GetRequiredService<ICampaignRepository>(),
+                    (channel, operatorName) => operatorName is null
+                        ? provider.GetKeyedService<IMessageSender>(channel)
+                        : provider.GetKeyedService<IMessageSender>(new Sending.OperatorKey(channel, operatorName)),
+                    provider.GetRequiredService<IDeliveryStatusJournal>(),
+                    provider.GetService<TimeProvider>()))
+                .AddScoped<IDeliveryProcessingService>(provider => provider.GetRequiredService<DeliveryProcessingService>())
+                .AddSingleton<PackCall.Core.ILeaseClock, PostgresLeaseClock>()
+                .AddSingleton<IDeliveryStatusJournal, DeliveryStatusJournal>();
+        }
 
         public static IServiceCollection AddChannelOperators(this IServiceCollection services, Hosting.TestOperatorSettings settings)
         {

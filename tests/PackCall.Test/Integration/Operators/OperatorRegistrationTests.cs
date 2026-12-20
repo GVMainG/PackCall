@@ -108,6 +108,35 @@ public class OperatorRegistrationTests : OperatorTestBase
         Assert.Equal(1, await processing.ReleaseExpiredLocksAsync(default));
         Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus);
     }
+
+    [Fact]
+    public async Task PinnedPairWithDifferentChannelSenderUsesPairSender()
+    {
+        // F10 (INV-2): канальный и парный ключи — разные объекты; закреплённая пара обязана резолвиться по паре.
+        var channelSender = new FakeMessageSender();
+        var pairSender = new FakeMessageSender();
+        var deliveries = new FakeDeliveryRepository { Catalog = TestCatalog.WithEmail("SomeoneElse") };
+        var campaigns = new FakeCampaignRepository(deliveries);
+        var campaign = Campaign.Create("Policy", "text"); campaign.StatusFromDraftToInProgress();
+        await campaigns.Create(campaign, default);
+        var delivery = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "test@example.test", DateTime.UtcNow, "SomeoneElse");
+        deliveries.Add(delivery);
+        var pairKey = new OperatorKey(ContactChannel.Email, "SomeoneElse");
+        var services = new ServiceCollection().AddDeliveryProcessing();
+        services.AddSingleton<IDeliveryRepository>(deliveries).AddSingleton<ICampaignRepository>(campaigns)
+            .AddSingleton<IDeliveryStatusJournal>(new FakeJournal())
+            .AddOperatorRoute(pairKey, enabled: true)
+            .AddKeyedSingleton<IMessageSender>(ContactChannel.Email, channelSender)
+            .AddKeyedSingleton<IMessageSender>(pairKey, pairSender);
+        await using var provider = services.BuildServiceProvider(); using var scope = provider.CreateScope();
+        var processing = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var captured = Assert.Single(await processing.CaptureBatchAsync(1, "policy", TimeSpan.FromSeconds(90), default));
+        await processing.ProcessAsync(captured, default);
+        Assert.Equal(DeliveryStatus.Sent, delivery.DeliveryStatus);
+        Assert.Single(pairSender.Requests);
+        Assert.Equal(delivery.Id, pairSender.Requests[0].DeliveryId);
+        Assert.Empty(channelSender.Requests);
+    }
 }
 
 [Trait("Category", "Integration")]

@@ -271,6 +271,9 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     /// <summary>Каталог доступных пар: без него захват фильтрует только по каналу (legacy-поведение фейка).</summary>
     public TestCatalog? Catalog { get; set; }
 
+    /// <summary>Доступность канальных ключей для legacy NULL; null — ни один ключ не зарегистрирован (зеркало IChannelOperatorAvailability).</summary>
+    public Func<string, bool>? HasChannelOperator { get; set; }
+
     public Func<Guid, CancellationToken, Task<int>>? OnFormSnapshotDeliveries { get; set; }
 
     public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
@@ -327,7 +330,9 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
             if (excludeChannel is not null && delivery.Channel == excludeChannel)
                 continue;
             if (routes is not null && !routes.Any(route => route.Channel == delivery.Channel &&
-                    (delivery.Operator is null || route.Name == delivery.Operator)))
+                    (delivery.Operator is null
+                        ? HasChannelOperator?.Invoke(delivery.Channel) == true
+                        : route.Name == delivery.Operator)))
                 continue;
             if (delivery.Campaign is not null && delivery.Campaign.Status != CampaignStatus.InProgress)
                 continue;

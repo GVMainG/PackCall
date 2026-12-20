@@ -8,7 +8,8 @@ namespace PackCall.Infrastructure.Repositories;
 
 // Здесь PostgreSQL координирует захват, возврат и фиксацию результата между несколькими воркерами.
 public sealed class DeliveryRepository(
-    AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory, IOperatorCatalog catalog) : IDeliveryRepository
+    AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory, IOperatorCatalog catalog,
+    IChannelOperatorAvailability availability) : IDeliveryRepository
 {
     public async Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct)
     {
@@ -64,12 +65,15 @@ public sealed class DeliveryRepository(
         var waiting = (int)DeliveryStatus.Waiting;
         var inProgress = (int)DeliveryStatus.InProgress;
         var campaignInProgress = (int)CampaignStatus.InProgress;
-        // Доступные пары — включённые маршруты каталога полосы; legacy NULL обслуживается по каналу пары.
+        // Доступные пары — включённые маршруты каталога полосы; legacy NULL — только по зарегистрированному канальному ключу.
         var routes = catalog.Routes.Where(route => route.Enabled &&
             (channel is null || route.Channel == channel) &&
             (excludeChannel is null || route.Channel != excludeChannel)).ToArray();
         var channels = routes.Select(route => route.Channel).Distinct().ToArray();
-        var pairs = routes.Select(route => route.Channel + "/" + route.Name).ToArray();
+        var legacyChannels = channels.Where(availability.HasOperator).ToArray();
+        // Параллельные массивы сравнивают пару поэлементно: склеивание channel||'/'||operator давало коллизию (a/b,c)≡(a,b/c).
+        var pairChannels = routes.Select(route => route.Channel).ToArray();
+        var pairNames = routes.Select(route => route.Name).ToArray();
         if (channels.Length == 0)
             return [];
 
@@ -83,8 +87,10 @@ public sealed class DeliveryRepository(
                     INNER JOIN campaigns AS campaign ON campaign.id = delivery.campaign_id
                     WHERE delivery.delivery_status = {{waiting}}
                       AND campaign.status = {{campaignInProgress}}
-                      AND ((delivery.operator IS NULL AND delivery.channel = ANY ({{channels}}))
-                           OR (delivery.operator IS NOT NULL AND delivery.channel || '/' || delivery.operator = ANY ({{pairs}})))
+                      AND ((delivery.operator IS NULL AND delivery.channel = ANY ({{legacyChannels}}))
+                           OR (delivery.operator IS NOT NULL AND EXISTS (
+                               SELECT 1 FROM unnest({{pairChannels}}, {{pairNames}}) AS r(channel, name)
+                               WHERE r.channel = delivery.channel AND r.name = delivery.operator)))
                       AND delivery.address_snapshot IS NOT NULL
                       AND btrim(delivery.address_snapshot, U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') <> ''
                     ORDER BY delivery.id
