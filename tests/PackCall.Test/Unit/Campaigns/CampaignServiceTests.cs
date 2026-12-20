@@ -331,8 +331,12 @@ public class CampaignServiceTests
 
         var error = await Assert.ThrowsAsync<CampaignRouteAmbiguousException>(() => CreateCampaignAsync());
 
+        Assert.Equal(ContactChannel.Email, error.Channel);
+        Assert.Equal(["EmailMockAgnostic", "EmailMockAgnosticHttp"], error.Operators);
         Assert.Contains("EmailMockAgnostic", error.Message);
         Assert.Contains("EmailMockAgnosticHttp", error.Message);
+        // Подсказку операции добавляет контроллер, сообщение исключения хранит только имена.
+        Assert.DoesNotContain("Укажите оператора явно", error.Message);
         Assert.Empty((await _service.GetCampaignsAsync(1, 10, default)).Items);
         Assert.Empty(_deliveryRepository.Items);
     }
@@ -344,7 +348,9 @@ public class CampaignServiceTests
         var id = await CreateCampaignAsync();
         _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnosticHttp", true));
 
-        await Assert.ThrowsAsync<CampaignRouteAmbiguousException>(() => _service.StartCampaignAsync(id, default));
+        var error = await Assert.ThrowsAsync<CampaignRouteAmbiguousException>(() => _service.StartCampaignAsync(id, default));
+        Assert.Equal(ContactChannel.Email, error.Channel);
+        Assert.Equal(["EmailMockAgnostic", "EmailMockAgnosticHttp"], error.Operators);
 
         Assert.Equal(CampaignStatus.Draft, (await _service.GetCampaignAsync(id, default))!.Status);
         Assert.Null(Assert.Single(await _campaignRepository.GetRoutesAsync(id, default)).Operator);

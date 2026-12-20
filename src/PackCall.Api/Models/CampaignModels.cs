@@ -28,7 +28,7 @@ public sealed record CreateCampaignRequest : IValidatableObject
     [MinLength(1, ErrorMessage = "Укажите хотя бы один контакт.")]
     public Guid[]? ContactIds { get; init; }
 
-    /// <summary>Непустой массив каналов. Допустимые значения: email, telegram.</summary>
+    /// <summary>Непустой массив каналов. Допустимые значения возвращает GET /api/channels.</summary>
     [Required(ErrorMessage = "Укажите каналы кампании.")]
     [MinLength(1, ErrorMessage = "Укажите хотя бы один канал.")]
     public string[] Channels { get; init; } = null!;

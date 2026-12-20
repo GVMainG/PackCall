@@ -42,14 +42,17 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
     [EndpointDescription(
         "Поля name, messageText, selection и channels обязательны. Имя и текст должны содержать непробельные символы. " +
         "В режиме all поле contactIds отсутствует или равно null. В режиме contactIds требуется непустой массив существующих UUID. " +
-        "Допустимые каналы: email и telegram. С каналом telegram текст ограничен 4096 кодовыми точками Unicode включительно. " +
+        "Допустимые каналы возвращает GET /api/channels. С каналом telegram текст ограничен 4096 кодовыми точками Unicode включительно. " +
         "Повторяющиеся UUID и каналы учитываются один раз. Снимок включает контакты без адреса выбранного канала. " +
         "Необязательное поле operators задаёт явный выбор оператора парами channel/name для каналов из channels. " +
-        "Без явного выбора канал требует единственного включённого оператора; несколько включённых дают 400 с диагностикой.")]
+        "Без явного выбора канал требует единственного включённого оператора; несколько включённых дают 400 с диагностикой. " +
+        "Черновик допускается и без включённых операторов; старт такой кампании отклоняется с 409.")]
     [ProducesResponseType<CampaignResponse>(StatusCodes.Status201Created,
         Description = "Кампания в Draft после завершения формирования, включая случай без доставок.")]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json",
-        Description = "Ошибка формата, валидации или отсутствующий контакт. Причина указана в errors.")]
+        Description = "Ошибка формата, валидации или отсутствующий контакт. Причина указана в errors. " +
+            "Ключ errors регистронезависим: «Operators» — модельная валидация формата, «operators» — сервисные ошибки " +
+            "выбора оператора (неизвестная или чужая пара, неоднозначность маршрута).")]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status500InternalServerError, "application/problem+json",
         Description = "Ошибка при формировании кампании.")]
     public async Task<ActionResult<CampaignResponse>> CreateCampaign(
@@ -65,6 +68,16 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
         catch (CampaignContactsNotFoundException)
         {
             ModelState.AddModelError("contactIds", CampaignContactsNotFoundException.Reason);
+            return ValidationProblem(ModelState);
+        }
+        catch (ArgumentException error)
+        {
+            ModelState.AddModelError("operators", error.Message);
+            return ValidationProblem(ModelState);
+        }
+        catch (CampaignRouteAmbiguousException error)
+        {
+            ModelState.AddModelError("operators", $"{error.Message} Укажите оператора явно в поле operators.");
             return ValidationProblem(ModelState);
         }
     }
@@ -92,12 +105,25 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
     /// <summary>Запускает черновик кампании; повторный запуск уже запущенной кампании безопасен.</summary>
     [HttpPost("{id:guid}/start")]
     [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json",
+        Description = "Неоднозначный маршрут канала: несколько включённых операторов без закреплённого выбора. Причина указана в errors.")]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict,
         "text/plain", "application/json", "text/json", "application/problem+json")]
-    public Task<ActionResult<CampaignResponse>> StartCampaign(Guid id, CancellationToken ct) =>
-        ApplyTransitionAsync(campaigns.StartCampaignAsync, id, ct);
+    public async Task<ActionResult<CampaignResponse>> StartCampaign(Guid id, CancellationToken ct)
+    {
+        try
+        {
+            return await ApplyTransitionAsync(campaigns.StartCampaignAsync, id, ct);
+        }
+        catch (CampaignRouteAmbiguousException error)
+        {
+            // Старт не принимает поле operators: подсказка объясняет, как обеспечить единственный маршрут.
+            ModelState.AddModelError("operators",
+                $"{error.Message} Обеспечьте единственный доступный маршрут: отключите лишний модуль или пересоздайте кампанию с явным operators.");
+            return ValidationProblem(ModelState);
+        }
+    }
 
     /// <summary>Приостанавливает запущенную кампанию; начатые отправки могут завершиться. Повторный запрос безопасен.</summary>
     [HttpPost("{id:guid}/pause")]

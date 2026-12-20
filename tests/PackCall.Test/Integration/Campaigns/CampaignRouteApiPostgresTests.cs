@@ -76,26 +76,33 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
         await using var scope = _provider!.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        var invalid = new object[]
+        // Причина каждой ошибки закреплена в errors.operators единого problem+json.
+        var invalid = new (object Body, string Reason)[]
         {
             // Пара другого канала и неизвестное имя: 400 до создания кампании.
-            new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
+            (new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
                 operators = new[] { new { channel = "email", name = "telegram-bot" } } },
-            new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
+                "Неизвестная пара оператора: 'email/telegram-bot'"),
+            (new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
                 operators = new[] { new { channel = "email", name = "NoSuchOperator" } } },
-            new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
+                "Неизвестная пара оператора: 'email/NoSuchOperator'"),
+            (new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
                 operators = new[] { new { channel = "telegram", name = "telegram-bot" } } },
-            new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
+                "отсутствует в channels"),
+            (new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
                 operators = new[] { new { channel = "sms", name = "operator" } } },
-            new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
+                "Допустимые каналы"),
+            (new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
                 operators = new[] { new { channel = "email", name = "EmailMockAgnostic" }, new { channel = "email", name = "EmailMockAgnostic" } } },
-            new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
-                operators = new[] { new { channel = "email", name = " " } } }
+                "более одного раза"),
+            (new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" },
+                operators = new[] { new { channel = "email", name = " " } } },
+                "Укажите имя оператора")
         };
-        foreach (var body in invalid)
+        foreach (var (body, reason) in invalid)
         {
             using var response = await client.PostAsJsonAsync("/api/campaigns", body);
-            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Contains(reason, await AssertOperatorsProblemAsync(response));
             await AssertEmptyCampaigns(db);
         }
     }
@@ -111,23 +118,53 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
 
         using var ambiguous = await client.PostAsJsonAsync("/api/campaigns",
             new { name = "Route", messageText = "text", selection = "all", channels = new[] { "email" } });
-        Assert.Equal(HttpStatusCode.BadRequest, ambiguous.StatusCode);
-        Assert.Equal("application/problem+json", ambiguous.Content.Headers.ContentType?.MediaType);
-        var problem = await ambiguous.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Contains("EmailMockAgnostic", problem.GetProperty("detail").GetString());
-        Assert.Contains("EmailMockAgnosticHttp", problem.GetProperty("detail").GetString());
+        var creationReasons = await AssertOperatorsProblemAsync(ambiguous);
+        Assert.Contains("EmailMockAgnostic,", creationReasons);
+        Assert.Contains("EmailMockAgnosticHttp", creationReasons);
+        Assert.Contains("Укажите оператора явно в поле operators", creationReasons);
         await AssertEmptyCampaigns(db);
 
         // Незакреплённый маршрут (легаси-состояние): неоднозначность при старте не меняет статус и доставки.
         var id = await CreateCampaignAsync(client, new[] { new { channel = "email", name = "EmailMockAgnostic" } });
         await db.Database.ExecuteSqlRawAsync("UPDATE campaign_channels SET operator = NULL");
         using var rejected = await client.PostAsync($"/api/campaigns/{id}/start", null);
-        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        var startReasons = await AssertOperatorsProblemAsync(rejected);
+        Assert.Contains("EmailMockAgnostic,", startReasons);
+        Assert.Contains("EmailMockAgnosticHttp", startReasons);
+        Assert.Contains("Обеспечьте единственный доступный маршрут", startReasons);
+        Assert.DoesNotContain("Укажите оператора явно в поле operators", startReasons);
         var stored = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id);
         Assert.Equal(CampaignStatus.Draft, stored.Status);
         Assert.Null(stored.StartedAt);
         Assert.All(await db.Deliveries.AsNoTracking().Where(row => row.CampaignId == id).ToListAsync(),
             delivery => Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus));
+    }
+
+    // Второй модуль включён на другом хосте после создания: старт даёт подсказку операции без поля operators.
+    [PostgresFact]
+    public async Task AmbiguousStart_AfterSecondModuleEnabledOnAnotherHost_ReturnsStartHint()
+    {
+        await using var local = await StartRouteApiAsync(LocalEmail);
+        using var localClient = CreateClient(local);
+        await CreateEmailContactAsync();
+        var id = await CreateCampaignAsync(localClient);
+        Assert.Null(await ReadPinnedOperatorAsync(id));
+
+        await using var both = await StartRouteApiAsync(BothEmails);
+        using var bothClient = CreateClient(both);
+        using var rejected = await bothClient.PostAsync($"/api/campaigns/{id}/start", null);
+
+        var reasons = await AssertOperatorsProblemAsync(rejected);
+        Assert.Contains("EmailMockAgnostic,", reasons);
+        Assert.Contains("EmailMockAgnosticHttp", reasons);
+        Assert.Contains("Обеспечьте единственный доступный маршрут", reasons);
+        Assert.DoesNotContain("Укажите оператора явно в поле operators", reasons);
+        Assert.Null(await ReadPinnedOperatorAsync(id));
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var stored = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id);
+        Assert.Equal(CampaignStatus.Draft, stored.Status);
+        Assert.Null(stored.StartedAt);
     }
 
     [PostgresFact]
@@ -252,6 +289,8 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
 
         using var rejected = await client.PostAsync($"/api/campaigns/{id}/start", null);
         Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+        Assert.Equal("application/problem+json", rejected.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("email", (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
         Assert.Null(await ReadPinnedOperatorAsync(id));
         await using var scope = _provider!.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -328,6 +367,18 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
         return await db.CampaignChannels.AsNoTracking()
             .Where(row => row.CampaignId == campaignId && row.Channel == "email")
             .Select(row => row.Operator).SingleAsync();
+    }
+
+    // Единый формат ошибок выбора: 400 application/problem+json, причина под ключом operators.
+    private static async Task<string> AssertOperatorsProblemAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(400, problem.GetProperty("status").GetInt32());
+        var field = problem.GetProperty("errors").EnumerateObject()
+            .Single(entry => string.Equals(entry.Name, "operators", StringComparison.OrdinalIgnoreCase));
+        return string.Join(" ", field.Value.EnumerateArray().Select(message => message.GetString()));
     }
 
     private async Task WaitForBlockedRequest(int winnerPid, Task competingRequest, CancellationToken ct)

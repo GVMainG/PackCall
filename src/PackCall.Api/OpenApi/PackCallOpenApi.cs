@@ -18,12 +18,12 @@ public static class PackCallOpenApi
             if (context.JsonTypeInfo.Type == typeof(CreateCampaignRequest) &&
                 schema.Properties?["channels"] is OpenApiSchema { Items: OpenApiSchema channel })
             {
-                channel.Enum = ChannelRegistry.Names.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
+                channel.Enum = ChannelEnum();
             }
             if (context.JsonTypeInfo.Type == typeof(CampaignOperatorRequest) &&
                 schema.Properties?["channel"] is OpenApiSchema operatorChannel)
             {
-                operatorChannel.Enum = ChannelRegistry.Names.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
+                operatorChannel.Enum = ChannelEnum();
             }
             return Task.CompletedTask;
         });
@@ -46,4 +46,8 @@ public static class PackCallOpenApi
         });
         return options;
     }
+
+    // Новые узлы на каждый вызов: JsonNode нельзя шарить между схемами (у каждого свой parent).
+    private static List<JsonNode> ChannelEnum() =>
+        ChannelRegistry.Names.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
 }
