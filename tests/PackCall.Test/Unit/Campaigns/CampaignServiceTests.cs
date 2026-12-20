@@ -3,7 +3,6 @@ using PackCall.Api.Controllers;
 using PackCall.Api.Models;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
-using PackCall.Core.Sending;
 using PackCall.Core.Services;
 
 namespace PackCall.Core.Test;

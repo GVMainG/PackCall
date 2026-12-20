@@ -1,5 +1,4 @@
 using System.ComponentModel.DataAnnotations;
-using System.Text;
 using PackCall.Core.Entities;
 
 namespace PackCall.Api.Models;

@@ -6,7 +6,6 @@ using PackCall.Api.Controllers;
 using PackCall.Api.Middleware;
 using PackCall.Api.Models;
 using PackCall.Core.Entities;
-using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 

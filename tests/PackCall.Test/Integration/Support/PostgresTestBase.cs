@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics;
@@ -14,7 +12,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 using PackCall.Api.Controllers;
 using PackCall.Core.Entities;
-using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;

@@ -6,9 +6,7 @@ using Microsoft.Extensions.Options;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Sending;
 using PackCall.Worker.Background;
-using PackCall.Core;
 using PackCall.Core.Entities;
-using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using Serilog;
 
