@@ -9,8 +9,8 @@ $env:DOCKER_REGISTRY = 'packcall-telegram-local/'
 $env:TELEGRAM_MOCK_PROFILE = 'free'
 $telegramCompose = @('compose', '--env-file', 'docker-compose.test-http.env', '-p', 'packcall-telegram-local', '-f', 'docker-compose.yml', '-f', 'docker-compose.test.yml', '-f', 'docker-compose.test-http.yml', '-f', 'docker-compose.test-telegram.yml')
 docker @telegramCompose up --build -d --wait
-docker @telegramCompose exec -T packcall.test-telegram python -B /fixture/probe.py
-docker @telegramCompose exec -T packcall.test-telegram python -B -m unittest discover -s /fixture -v
+docker @telegramCompose exec -T packcall.test-telegram python -B /tests/acceptance/telegram/probe.py
+docker @telegramCompose exec -T packcall.test-telegram python -B -m unittest discover -s /tests/acceptance/telegram -v
 python -B tests/acceptance/telegram/mixed.py packcall-telegram-local
 ```
 
@@ -32,7 +32,7 @@ python -B tests/acceptance/telegram/mixed.py packcall-telegram-local
 ```powershell
 $env:TELEGRAM_MOCK_PROFILE = 'paid'
 docker @telegramCompose up -d --no-deps --wait packcall.test-telegram
-docker @telegramCompose exec -T packcall.test-telegram python -B /fixture/probe.py
+docker @telegramCompose exec -T packcall.test-telegram python -B /tests/acceptance/telegram/probe.py
 docker @telegramCompose down --volumes
 ```
 

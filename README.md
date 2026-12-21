@@ -246,7 +246,7 @@ python scripts/ci/check_junit.py --forbid-skipped artifacts/python-offline.xml
 docker build -f src/PackCall.Api/Dockerfile -t packcall-api .
 docker build -f src/PackCall.Worker/Dockerfile -t packcall-worker .
 docker build -f src/PackCall.Migrator/Dockerfile -t packcall-migrator .
-docker build -f src/PackCall.TestEmailOperator/Dockerfile -t packcall-test-email-operator src/PackCall.TestEmailOperator
+docker build -f tests/Emulators/Email/Dockerfile -t packcall-test-email-operator tests/Emulators/Email
 ```
 
 Раннер PostgreSQL создаёт отдельную БД, применяет EF-миграции и запускает все .NET-тесты.

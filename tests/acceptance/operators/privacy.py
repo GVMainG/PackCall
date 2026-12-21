@@ -3,7 +3,7 @@ ROOT=pathlib.Path.cwd();OUT=ROOT/'_bmad-output/implementation-artifacts/story-11
 python=str(OUT/'venv/Scripts/python.exe'); records=[]
 for forced in [False,True]:
  with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
- code="import sys;sys.path.insert(0,'src/PackCall.TestEmailOperator');import app,uvicorn;"
+ code="import sys;sys.path.insert(0,'tests/Emulators/Email');import app,uvicorn;"
  if forced:code+="app.decide=lambda payload: (_ for _ in ()).throw(RuntimeError('private-exception-marker'));"
  code+=f"uvicorn.run(app.app,host='127.0.0.1',port={port},access_log=False,log_level='critical')"
  process=sp.Popen([python,'-c',code],stdout=sp.PIPE,stderr=sp.PIPE,text=True)

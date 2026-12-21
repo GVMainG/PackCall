@@ -35,7 +35,7 @@ services:
     profiles: ["tools"]
   operator:
     image: packcalltestemailoperator
-    build: {context: ../../../../src/PackCall.TestEmailOperator}
+    build: {context: ../../../../tests/Emulators/Email}
     read_only: true
     profiles: ["http"]
 volumes:

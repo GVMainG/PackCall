@@ -14,11 +14,11 @@ services:
         condition: service_healthy
   packcall.test-telegram:
     image: python:3.12.10-slim
-    command: ["python", "-B", "/fixture/emulator.py"]
+    command: ["python", "-B", "/tests/Emulators/Telegram/emulator.py"]
     environment:
       TELEGRAM_MOCK_PROFILE: ${TELEGRAM_MOCK_PROFILE:-free}
     volumes:
-      - ./tests/acceptance/telegram:/fixture:ro
+      - ./tests:/tests:ro
     read_only: true
     user: "10001:10001"
     healthcheck:
