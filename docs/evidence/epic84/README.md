@@ -10,6 +10,9 @@
 - [capture-available-pairs.md](capture-available-pairs.md) — задача 9 (8.7): захват только
   доступных пар, comparative-замер 50 000 с двумя Worker (`29ef2fc` против baseline
   `6e94a89`), EXPLAIN захвата до/после, новые факты E08-REQ-20/23/24 и INV-2.
+- [draft-message-limit.md](draft-message-limit.md) — задача 11 (8.11): лимит сообщения при
+  PATCH черновика, регрессия до/после на baseline `0fdf8d6` (E08-REQ-04, INV-1), полный
+  набор 520/520.
 
 Сырые артефакты прогонов хранятся вне Git в `artifacts/` (политика — [EVIDENCE.md](../../EVIDENCE.md)):
 сеансы замеров `artifacts/performance/epic84-50k/`, проба `artifacts/probe-channel/`,

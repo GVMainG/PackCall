@@ -401,6 +401,41 @@ public class CampaignServiceTests
     }
 
     [Fact]
+    public async Task UpdateCampaign_TextOverTelegramLimit_RejectsBeforeSave()
+    {
+        _deliveryRepository.OnFormSnapshotDeliveries = (_, _) => Task.FromResult(0);
+        var id = (await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Telegram], default)).Id;
+        var updatesBefore = _campaignRepository.UpdateCount;
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.UpdateCampaignAsync(id, "Новое имя", new string('t', 4096) + "😀", default));
+
+        Assert.Equal("messageText", error.ParamName);
+        Assert.Contains("Для telegram текст сообщения должен содержать не более 4096 символов.", error.Message);
+        var stored = (await _service.GetCampaignAsync(id, default))!;
+        Assert.Equal("Текст", stored.MessageText);
+        Assert.Equal("Кампания", stored.Name);
+        Assert.Equal(CampaignStatus.Draft, stored.Status);
+        Assert.Equal(updatesBefore, _campaignRepository.UpdateCount);
+    }
+
+    [Fact]
+    public async Task UpdateCampaign_TextAtTelegramLimitAndNameOnly_KeepsText()
+    {
+        _deliveryRepository.OnFormSnapshotDeliveries = (_, _) => Task.FromResult(0);
+        var id = (await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Telegram], default)).Id;
+        var boundary = new string('t', 4095) + "😀";
+
+        var updated = await _service.UpdateCampaignAsync(id, "Кампания", boundary, default);
+        Assert.Equal(boundary, updated.MessageText);
+
+        var renamed = await _service.UpdateCampaignAsync(id, "Новое имя", updated.MessageText, default);
+        Assert.Equal("Новое имя", renamed.Name);
+        Assert.Equal(boundary, renamed.MessageText);
+        Assert.Equal(boundary, (await _service.GetCampaignAsync(id, default))!.MessageText);
+    }
+
+    [Fact]
     public async Task ResumeCampaign_AfterSettingsChange_KeepsPinnedRoute()
     {
         _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));

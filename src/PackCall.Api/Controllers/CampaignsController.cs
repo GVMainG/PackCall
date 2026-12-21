@@ -85,7 +85,10 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
     /// <summary>Изменяет поля черновика кампании.</summary>
     [HttpPatch("{id:guid}")]
     [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json",
+        Description = "Ошибка валидации: новый текст превышает лимит сохранённого канала (errors.messageText), " +
+            "имя или текст состоят только из пробелов (errors.name или errors.messageText). " +
+            "Если ни одного поля не указано, возвращается ProblemDetails без errors.")]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<CampaignResponse>> UpdateCampaign(
@@ -97,9 +100,17 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
         if (request.Name is null && request.MessageText is null)
             return BadRequest(new ProblemDetails { Status = 400, Title = "Укажите хотя бы одно поле." });
 
-        var updated = await campaigns.UpdateCampaignAsync(
-            id, request.Name ?? existing.Name, request.MessageText ?? existing.MessageText, ct);
-        return Ok(updated.ToResponse());
+        try
+        {
+            var updated = await campaigns.UpdateCampaignAsync(
+                id, request.Name ?? existing.Name, request.MessageText ?? existing.MessageText, ct);
+            return Ok(updated.ToResponse());
+        }
+        catch (ArgumentException error)
+        {
+            ModelState.AddModelError(error.ParamName ?? "messageText", error.Message);
+            return ValidationProblem(ModelState);
+        }
     }
 
     /// <summary>Запускает черновик кампании; повторный запуск уже запущенной кампании безопасен.</summary>

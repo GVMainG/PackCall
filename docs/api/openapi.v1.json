@@ -281,21 +281,11 @@
             }
           },
           "400": {
-            "description": "Bad Request",
+            "description": "Ошибка валидации: новый текст превышает лимит сохранённого канала (errors.messageText), имя или текст состоят только из пробелов (errors.name или errors.messageText). Если ни одного поля не указано, возвращается ProblemDetails без errors.",
             "content": {
-              "text/plain": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
+                  "$ref": "#/components/schemas/ValidationProblemDetails"
                 }
               }
             }
