@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Channels;
+using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
+using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
@@ -428,13 +430,53 @@ public class OperatorModuleTests
         Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Email));
     }
 
+    [Theory]
+    [InlineData(false, false, null, null, null, "inprocess", 5, false)]
+    [InlineData(true, false, "true", null, null, "inprocess", 5, true)]
+    [InlineData(false, true, null, "true", "7", "http", 7, true)]
+    [InlineData(true, true, "true", "false", "7", "http", 7, false)]
+    public async Task MeasurementProfileSelectsHttpThenFirstThenDefault(bool localEnabled, bool httpEnabled,
+        string? localSimulate, string? httpSimulate, string? httpTimeout,
+        string expectedMode, double expectedTimeoutSeconds, bool expectedSimulate)
+    {
+        var configuration = Config(
+            ("TEST_SENDER_MODE", null),
+            ("Operators:EmailMockAgnostic:Enabled", localEnabled ? "true" : null),
+            ("Operators:EmailMockAgnostic:SimulateErrors", localSimulate),
+            ("Operators:EmailMockAgnosticHttp:Enabled", httpEnabled ? "true" : null),
+            ("Operators:EmailMockAgnosticHttp:SimulateErrors", httpSimulate),
+            ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:8000"),
+            ("Operators:EmailMockAgnosticHttp:TimeoutSeconds", httpTimeout));
+        var services = new ServiceCollection();
+        await services.AddOperatorModules(configuration, PackCallEnvironment.Test, OperatorHostRole.Worker);
+        await using var provider = services.BuildServiceProvider();
+
+        var expected = new OperatorMeasurementProfile(expectedMode, TimeSpan.FromSeconds(expectedTimeoutSeconds), expectedSimulate);
+        Assert.Equal(expected, provider.GetRequiredService<OperatorMeasurementProfile>());
+        Assert.Single(services, descriptor => descriptor.ServiceType == typeof(OperatorMeasurementProfile));
+    }
+
+    [Fact]
+    public async Task ModuleWithoutProfileFallsBackToDefaultProfile()
+    {
+        IOperatorModule module = new ProbeModule(ContactChannel.Email, "ProbeOperator");
+        Assert.Null(module.MeasurementProfile(Config()));
+
+        var services = new ServiceCollection();
+        await services.AddOperatorModules(Config(("TEST_SENDER_MODE", null)), PackCallEnvironment.Test,
+            OperatorHostRole.Worker, [module]);
+        await using var provider = services.BuildServiceProvider();
+        Assert.Equal(OperatorMeasurementProfile.Default, provider.GetRequiredService<OperatorMeasurementProfile>());
+    }
+
     private sealed class ProbeModule(string channel, string name) : IOperatorModule
     {
         public bool Registered { get; private set; }
         public OperatorKey Key => new(channel, name);
-        public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
+        public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
         public bool IsEnabled(IConfiguration configuration) => true;
-        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, OperatorHostRole role, CancellationToken ct)
+        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
+            OperatorHostRole role, CancellationToken ct)
         {
             Registered = true;
             return Task.CompletedTask;

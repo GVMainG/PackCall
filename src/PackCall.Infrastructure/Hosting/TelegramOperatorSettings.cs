@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
+using PackCall.Core.Hosting;
 using PackCall.Infrastructure.Sending;
 
 namespace PackCall.Infrastructure.Hosting;
@@ -19,8 +20,10 @@ public sealed class TelegramOperatorSettings
     public long? LiveChatId { get; }
 
     public static TelegramOperatorSettings Parse(IConfiguration configuration)
+        => Parse(configuration, PackCallConfiguration.ParseEnvironment(configuration));
+
+    public static TelegramOperatorSettings Parse(IConfiguration configuration, PackCallEnvironment environment)
     {
-        var environment = PackCallEnvironment.Parse(configuration);
         var rawUrl = configuration["TELEGRAM_API_BASE_URL"]?.Trim();
         if (environment == PackCallEnvironment.Prod)
         {

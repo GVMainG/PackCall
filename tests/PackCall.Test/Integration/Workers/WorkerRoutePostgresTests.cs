@@ -17,6 +17,7 @@ using PackCall.Core.Channels;
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
+using PackCall.Core.Hosting;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
@@ -819,10 +820,11 @@ public class WorkerRoutePostgresTests : PostgresTestBase
     private sealed class ProbeOperatorModule(OperatorKey key, FakeMessageSender sender) : IOperatorModule
     {
         public OperatorKey Key => key;
-        public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
+        public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
         public bool IsEnabled(IConfiguration configuration) => true;
 
-        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, OperatorHostRole role, CancellationToken ct)
+        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
+            OperatorHostRole role, CancellationToken ct)
         {
             services.AddKeyedSingleton<IMessageSender>(Key, sender);
             return Task.CompletedTask;

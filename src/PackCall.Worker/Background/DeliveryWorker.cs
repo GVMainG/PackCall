@@ -166,7 +166,7 @@ public sealed class DeliveryWorker : BackgroundService
                 PerformanceMetrics.Count(Event.Cancellation, Outcome.Lease);
                 _logger.Warning("Время закрепления доставки {DeliveryId} истекает; доставка будет возвращена для повтора", delivery.Id);
             }
-            catch (TestOperatorException exception) when (!ct.IsCancellationRequested)
+            catch (SendException exception) when (!ct.IsCancellationRequested)
             {
                 outcome = observation?.Outcome ?? Outcome.Error;
                 _logger.Warning(exception, "Ошибка оператора доставки {DeliveryId}; закрепление сохранено", delivery.Id);

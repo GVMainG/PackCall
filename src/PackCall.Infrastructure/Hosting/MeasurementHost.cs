@@ -2,7 +2,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using PackCall.Core.Diagnostics;
-using PackCall.Infrastructure.Sending;
 using System.Text.Json;
 
 namespace PackCall.Infrastructure.Hosting;
@@ -27,25 +26,15 @@ public static class MeasurementHosting
             configuration.GetSection(DeliveryWorkerOptions.SectionName).Bind(worker);
             services.AddSingleton<IHostedService>(provider =>
             {
-                var sender = EnabledOperatorSettings(provider);
+                var profile = provider.GetService<OperatorMeasurementProfile>() ?? OperatorMeasurementProfile.Default;
                 var effective = new EffectiveMeasurementSettings(worker.Parallelism, worker.BatchSize,
                     worker.LockDuration.TotalSeconds, worker.RecoveryInterval.TotalSeconds,
                     worker.IdleDelay.TotalSeconds, worker.ErrorDelay.TotalSeconds,
-                    sender?.Timeout?.TotalSeconds ?? 5, sender?.SimulateErrors ?? false,
-                    (sender?.Mode ?? TestSenderMode.Inprocess).ToString().ToLowerInvariant());
+                    profile.Timeout.TotalSeconds, profile.SimulateErrors, profile.Mode);
                 return new MeasurementHost(options, role, workerId, effective);
             });
         }
         return services;
-    }
-
-    // Настройки включённого HTTP-модуля приоритетнее локального; без модулей — inprocess/false/5.
-    private static TestOperatorSettings? EnabledOperatorSettings(IServiceProvider provider)
-    {
-        var slices = provider.GetService<ConfiguredOperators>()?.Keys
-            .Select(key => provider.GetKeyedService<TestOperatorSettings>(key))
-            .Where(settings => settings is not null).ToArray() ?? [];
-        return slices.FirstOrDefault(settings => settings!.Mode == TestSenderMode.Http) ?? slices.FirstOrDefault();
     }
 }
 

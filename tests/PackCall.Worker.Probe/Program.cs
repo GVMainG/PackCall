@@ -11,10 +11,11 @@ using PackCall.Worker.Background;
 // Acceptance-only process: deterministic barriers without production test switches.
 var builder = Host.CreateApplicationBuilder(args);
 PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
+var environment = PackCallConfiguration.ParseEnvironment(builder.Configuration);
 builder.Services.AddPackCallLogging(builder.Configuration, "Worker.Probe");
 builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
 builder.Services.AddDeliveryProcessing(PackCall.Infrastructure.Hosting.TestOperatorSettings.Parse(builder.Configuration));
-builder.Services.AddSchemaGate();
+builder.Services.AddSchemaGate(environment);
 builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
 builder.Services.Configure<DeliveryWorkerOptions>(o => { o.Parallelism = 1; o.BatchSize = 1; });
 var mode = Environment.GetEnvironmentVariable("PROBE_MODE");

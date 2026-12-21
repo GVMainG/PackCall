@@ -7,7 +7,9 @@ using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Sending;
 using PackCall.Worker.Background;
 using PackCall.Core.Channels;
+using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
+using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using Serilog;
 
@@ -183,9 +185,16 @@ public class DeliveryWorkerTests
     }
 
     [Fact]
-    public async Task Worker_ContinuesCapturedBatchAfterOperatorError()
+    public Task Worker_ContinuesCapturedBatchAfterOperatorError() =>
+        AssertWorkerContinuesCapturedBatchAfterSendFailure(new RecordingProcessor(firstSendFails: true));
+
+    [Fact]
+    public Task Worker_ContinuesCapturedBatchAfterCoreOnlySendException() =>
+        AssertWorkerContinuesCapturedBatchAfterSendFailure(
+            new RecordingProcessor(firstSendFails: true, coreOnlyFailure: true));
+
+    private static async Task AssertWorkerContinuesCapturedBatchAfterSendFailure(RecordingProcessor processor)
     {
-        var processor = new RecordingProcessor(firstSendFails: true);
         using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
             .AddSingleton<IDeliveryProcessingService>(processor)
             .BuildServiceProvider();
@@ -206,7 +215,7 @@ public class DeliveryWorkerTests
         }
     }
 
-    private sealed class RecordingProcessor(bool firstSendFails = false) : IDeliveryProcessingService
+    private sealed class RecordingProcessor(bool firstSendFails = false, bool coreOnlyFailure = false) : IDeliveryProcessingService
     {
         private int _captured;
         private Guid _failedDeliveryId;
@@ -241,7 +250,7 @@ public class DeliveryWorkerTests
         public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
         {
             if (delivery.Id == _failedDeliveryId)
-                throw new TestOperatorProtocolException();
+                throw coreOnlyFailure ? new CoreOnlySendException() : new TestOperatorProtocolException();
 
             ProcessedStatus = delivery.DeliveryStatus;
             await Recovered.Task.WaitAsync(ct);
@@ -257,4 +266,6 @@ public class DeliveryWorkerTests
         public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) =>
             Task.FromResult(false);
     }
+
+    private sealed class CoreOnlySendException() : SendException("CoreOnlyFailure", Outcome.Protocol);
 }

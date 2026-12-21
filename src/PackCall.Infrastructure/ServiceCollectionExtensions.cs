@@ -48,7 +48,7 @@ namespace PackCall.Infrastructure
                 provider.GetRequiredService<ICampaignRepository>(),
                 (channel, operatorName) => operatorName is null
                     ? provider.GetKeyedService<IMessageSender>(channel)
-                    : provider.GetKeyedService<IMessageSender>(new Sending.OperatorKey(channel, operatorName)),
+                    : provider.GetKeyedService<IMessageSender>(new OperatorKey(channel, operatorName)),
                 provider.GetRequiredService<IDeliveryStatusJournal>(),
                 provider.GetService<TimeProvider>()))
             .AddScoped<IDeliveryProcessingService>(provider => provider.GetRequiredService<DeliveryProcessingService>())

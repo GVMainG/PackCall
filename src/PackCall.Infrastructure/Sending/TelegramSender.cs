@@ -5,8 +5,8 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
+using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
-using PackCall.Infrastructure.Hosting;
 
 namespace PackCall.Infrastructure.Sending;
 

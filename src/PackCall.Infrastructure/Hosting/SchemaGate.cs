@@ -1,17 +1,17 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
+using PackCall.Core.Hosting;
 using Serilog;
 
 namespace PackCall.Infrastructure.Hosting;
 
 /// <summary>Проверяет схему без записи в БД после инициализации ConsoleLifetime и до запуска служб хоста.</summary>
 public sealed class SchemaGate(IDbContextFactory<AppDbContext> factory, IHostApplicationLifetime lifetime,
-    ILogger logger, IConfiguration configuration) : IHostedLifecycleService
+    ILogger logger, PackCallEnvironment environment) : IHostedLifecycleService
 {
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
-        var expected = PackCallEnvironment.Parse(configuration);
+        var expected = PackCallConfiguration.Name(environment);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.ApplicationStopping);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
         var ct = deadline.Token;

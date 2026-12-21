@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -20,6 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\PackCall.Core\PackCall.Core.csproj" />
     <ProjectReference Include="..\..\src\PackCall.Api\PackCall.Api.csproj" />
+    <ProjectReference Include="..\..\src\PackCall.Migrator\PackCall.Migrator.csproj" />
   </ItemGroup>
 
   <ItemGroup><ProjectReference Include="../../src/PackCall.Worker/PackCall.Worker.csproj" /></ItemGroup>

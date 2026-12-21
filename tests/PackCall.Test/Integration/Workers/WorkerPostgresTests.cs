@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
 using PackCall.Core.Entities;
+using PackCall.Core.Hosting;
 using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Services;
@@ -191,9 +192,7 @@ public class WorkerPostgresTests : PostgresTestBase
         var lifetime = A.Fake<IHostApplicationLifetime>(o => o.Strict());
         A.CallTo(() => lifetime.ApplicationStopping).Returns(stop.Token);
         A.CallTo(() => lifetime.StopApplication()).Invokes(stop.Cancel);
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
-            new Dictionary<string, string?> { ["PACKCALL_ENVIRONMENT"] = "test" }).Build();
-        var gate = new SchemaGate(factory, lifetime, logger, configuration);
+        var gate = new SchemaGate(factory, lifetime, logger, PackCallEnvironment.Test);
         using var deadline = new CancellationTokenSource(Timeout);
         var waiting = gate.StartingAsync(deadline.Token);
         Assert.False(waiting.IsCompleted);

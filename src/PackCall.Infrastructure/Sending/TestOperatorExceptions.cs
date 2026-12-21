@@ -1,11 +1,9 @@
 using PackCall.Core.Diagnostics;
+using PackCall.Core.Sending;
 
 namespace PackCall.Infrastructure.Sending;
 
-public abstract class TestOperatorException(string code, Outcome outcome) : Exception(code), IMeasuredFailure
-{
-    public Outcome MeasurementOutcome { get; } = outcome;
-}
+public abstract class TestOperatorException(string code, Outcome outcome) : SendException(code, outcome);
 
 public sealed class TestOperatorValidationException() : TestOperatorException("TestOperatorValidation", Outcome.Validation);
 public sealed class TestOperatorProtocolException() : TestOperatorException("TestOperatorProtocol", Outcome.Protocol);

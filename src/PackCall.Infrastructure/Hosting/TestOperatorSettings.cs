@@ -1,20 +1,19 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
+using PackCall.Core.Diagnostics;
+using PackCall.Core.Hosting;
 
 namespace PackCall.Infrastructure.Hosting;
 
 public enum TestSenderMode { Inprocess, Http }
 
-public sealed class PackCallConfigurationException(string message) : Exception(message);
-
 public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErrors, Uri? OperatorUrl = null, TimeSpan? Timeout = null)
 {
     public static TestOperatorSettings Parse(IConfiguration configuration)
     {
-        var environment = configuration["PACKCALL_ENVIRONMENT"]?.Trim().ToLowerInvariant();
-        if (environment == "prod")
+        var environment = PackCallConfiguration.ParseEnvironment(configuration);
+        if (environment == PackCallEnvironment.Prod)
             throw new PackCallConfigurationException("PACKCALL_ENVIRONMENT=prod is not supported");
-        if (environment != "test") throw Invalid("PACKCALL_ENVIRONMENT");
         var mode = configuration["TEST_SENDER_MODE"]?.Trim().ToLowerInvariant() switch
         {
             "inprocess" => TestSenderMode.Inprocess,
@@ -45,6 +44,10 @@ public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErro
         return new(mode, simulate, url, // CancelAfter использует целые миллисекунды. Округляем вверх, чтобы положительный тайм-аут не стал нулевым.
             TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(seconds * 1000))));
     }
+
+    internal OperatorMeasurementProfile ToMeasurementProfile() =>
+        new(Mode == TestSenderMode.Http ? "http" : "inprocess",
+            Timeout is { } timeout && timeout > TimeSpan.Zero ? timeout : TimeSpan.FromSeconds(5), SimulateErrors);
 
     private static PackCallConfigurationException Invalid(string key) => new($"{key}: invalid or missing configuration.");
 }

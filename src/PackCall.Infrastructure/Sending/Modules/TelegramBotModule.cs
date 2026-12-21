@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Entities;
+using PackCall.Core.Hosting;
+using PackCall.Core.Sending;
 using PackCall.Infrastructure.Hosting;
 
 namespace PackCall.Infrastructure.Sending.Modules;
@@ -22,7 +24,7 @@ public sealed class TelegramBotModule : IOperatorModule
 
     public OperatorKey Key => new(ContactChannel.Telegram, "telegram-bot");
 
-    public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
+    public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
 
     public bool IsEnabled(IConfiguration configuration) => OperatorModules.EnabledFlag(configuration, EnabledKey, legacy: false);
 
@@ -31,9 +33,10 @@ public sealed class TelegramBotModule : IOperatorModule
         (Uri Endpoint, long BotId)? liveBot) =>
         (settings.Endpoint is not null ? 0 : liveBot?.BotId ?? 0, QuotaInterval);
 
-    public async Task RegisterAsync(IServiceCollection services, IConfiguration configuration, OperatorHostRole role, CancellationToken ct)
+    public async Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
+        OperatorHostRole role, CancellationToken ct)
     {
-        var settings = TelegramOperatorSettings.Parse(configuration);
+        var settings = TelegramOperatorSettings.Parse(configuration, environment);
         // Токен через getMe проверяет только Worker; в Api live остаётся availability-маркером.
         var liveBot = role == OperatorHostRole.Worker
             ? await settings.ValidateLiveEndpointAsync(configuration, _getMe, ct)

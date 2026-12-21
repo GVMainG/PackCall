@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using PackCall.Core.Hosting;
 using PackCall.Infrastructure.Hosting;
 
 namespace PackCall.Core.Test;
@@ -15,12 +16,16 @@ public class EnvironmentGuardTests
     }
 
     [Theory]
-    [InlineData("test")]
-    [InlineData("prod")]
-    [InlineData(" TEST ")]
-    [InlineData("Prod")]
-    public void ValidEnvironmentIsNormalized(string value) =>
-        Assert.Equal(value.Trim().ToLowerInvariant(), PackCallEnvironment.Parse(Config(("PACKCALL_ENVIRONMENT", value))));
+    [InlineData("test", PackCallEnvironment.Test)]
+    [InlineData("prod", PackCallEnvironment.Prod)]
+    [InlineData(" TEST ", PackCallEnvironment.Test)]
+    [InlineData("Prod", PackCallEnvironment.Prod)]
+    public void ValidEnvironmentIsNormalized(string value, PackCallEnvironment expected)
+    {
+        var environment = PackCallConfiguration.ParseEnvironment(Config(("PACKCALL_ENVIRONMENT", value)));
+        Assert.Equal(expected, environment);
+        Assert.Equal(value.Trim().ToLowerInvariant(), PackCallConfiguration.Name(environment));
+    }
 
     [Theory]
     [InlineData(null)]
@@ -31,7 +36,7 @@ public class EnvironmentGuardTests
     public void MissingOrUnknownEnvironmentNamesKeyAndAllowedValues(string? value)
     {
         var error = Assert.Throws<PackCallConfigurationException>(() =>
-            PackCallEnvironment.Parse(Config(("PACKCALL_ENVIRONMENT", value))));
+            PackCallConfiguration.ParseEnvironment(Config(("PACKCALL_ENVIRONMENT", value))));
         Assert.Equal("PACKCALL_ENVIRONMENT: invalid or missing configuration. Allowed values: test, prod.", error.Message);
         Assert.Null(error.InnerException);
     }
@@ -45,10 +50,10 @@ public class EnvironmentGuardTests
     public void AnyPresentSendModeSwitchStopsStartupWithTransitionHint(string mode)
     {
         var error = Assert.Throws<PackCallConfigurationException>(() =>
-            PackCallEnvironment.Parse(Config(("PACKCALL_ENVIRONMENT", "test"), ("TELEGRAM_SEND_MODE", mode))));
-        Assert.Contains("TELEGRAM_SEND_MODE", error.Message);
-        Assert.Contains("PACKCALL_ENVIRONMENT=test|prod", error.Message);
-        Assert.Contains("Operators:telegram-bot:Enabled", error.Message);
+            PackCallConfiguration.ParseEnvironment(Config(("PACKCALL_ENVIRONMENT", "test"), ("TELEGRAM_SEND_MODE", mode))));
+        Assert.Equal(
+            "TELEGRAM_SEND_MODE: invalid or missing configuration. This switch is removed; " +
+            "set PACKCALL_ENVIRONMENT=test|prod and Operators:telegram-bot:Enabled=true|false.", error.Message);
         Assert.Null(error.InnerException);
     }
 
@@ -56,7 +61,34 @@ public class EnvironmentGuardTests
     public void SendModeSwitchIsRejectedEvenWhenEnvironmentIsMissing()
     {
         var error = Assert.Throws<PackCallConfigurationException>(() =>
-            PackCallEnvironment.Parse(Config(("TELEGRAM_SEND_MODE", "live"))));
+            PackCallConfiguration.ParseEnvironment(Config(("TELEGRAM_SEND_MODE", "live"))));
         Assert.Contains("TELEGRAM_SEND_MODE", error.Message);
     }
+
+    [Theory]
+    [InlineData("test", PackCallEnvironment.Test)]
+    [InlineData(" TEST ", PackCallEnvironment.Test)]
+    [InlineData("prod", PackCallEnvironment.Prod)]
+    [InlineData(" PROD ", PackCallEnvironment.Prod)]
+    public void TryParseNormalizesKnownValues(string value, PackCallEnvironment expected)
+    {
+        Assert.True(PackCallConfiguration.TryParse(value, out var environment));
+        Assert.Equal(expected, environment);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("stage")]
+    [InlineData("test1")]
+    public void TryParseRejectsUnknownValues(string? value)
+    {
+        Assert.False(PackCallConfiguration.TryParse(value, out var environment));
+        Assert.Equal(default, environment);
+    }
+
+    [Fact]
+    public void NameUsesCanonicalNames() =>
+        Assert.Equal(new[] { "test", "prod" }, Enum.GetValues<PackCallEnvironment>().Select(PackCallConfiguration.Name));
 }

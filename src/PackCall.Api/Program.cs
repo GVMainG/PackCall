@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using PackCall.Api.Middleware;
 using PackCall.Api.OpenApi;
+using PackCall.Core.Hosting;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Sending;
@@ -11,7 +12,7 @@ try
 
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
     // Страж окружения до DI: собственные срезы проверяют модули операторов.
-    PackCallEnvironment.Parse(builder.Configuration);
+    var environment = PackCallConfiguration.ParseEnvironment(builder.Configuration);
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Api");
 
     builder.Services.AddControllers().AddJsonOptions(options =>
@@ -22,8 +23,8 @@ try
 
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     builder.Services.AddCampaignManagement();
-    await builder.Services.AddOperatorModules(builder.Configuration, OperatorHostRole.Api);
-    builder.Services.AddSchemaGate();
+    await builder.Services.AddOperatorModules(builder.Configuration, environment, OperatorHostRole.Api);
+    builder.Services.AddSchemaGate(environment);
     builder.Services.AddPerformanceMeasurement(builder.Configuration, "api");
 
     var app = builder.Build();

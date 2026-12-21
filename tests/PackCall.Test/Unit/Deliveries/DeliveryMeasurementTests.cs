@@ -74,6 +74,33 @@ public sealed class DeliveryMeasurementTests
     }
 
     [Theory]
+    [InlineData(Outcome.Validation)]
+    [InlineData(Outcome.Service)]
+    [InlineData(Outcome.Protocol)]
+    [InlineData(Outcome.Transport)]
+    [InlineData(Outcome.Timeout)]
+    public async Task CoreSendExceptionsHaveBoundedCategoriesAndNoTerminal(Outcome expected)
+    {
+        using var collector = Collector();
+        var fixture = await Create(true);
+        var exception = new CoreSendException("CoreSafeCode", expected);
+        fixture.Sender.Handler = _ => throw exception;
+
+        var thrown = await Assert.ThrowsAsync<CoreSendException>(() => fixture.Service.ProcessAsync(fixture.Delivery, default));
+
+        Assert.Same(exception, thrown);
+        Assert.Equal(expected, thrown.MeasurementOutcome);
+        Assert.Equal("CoreSafeCode", thrown.Message);
+        Assert.Null(thrown.InnerException);
+        var window = collector.Close()!;
+        Assert.Equal(1, Count(window, Event.OperatorFinished, expected));
+        Assert.Equal(0, Count(window, Event.TerminalApplied, Outcome.Sent));
+        Assert.Equal(0, Count(window, Event.TerminalApplied, Outcome.Failed));
+        Assert.Equal(DeliveryStatus.InProgress, fixture.Delivery.DeliveryStatus);
+        Assert.Empty(fixture.Journal.Entries);
+    }
+
+    [Theory]
     [InlineData(false)] [InlineData(true)]
     public async Task UnknownPersistenceOutcomeDoesNotInventCommit(bool cancelled)
     {
@@ -192,4 +219,5 @@ public sealed class DeliveryMeasurementTests
     }
 
     private sealed record Fixture(DeliveryProcessingService Service, FakeDeliveryRepository Deliveries, FakeMessageSender Sender, FakeJournal Journal, Delivery Delivery, FakeCampaignRepository Campaigns);
+    private sealed class CoreSendException(string code, Outcome outcome) : SendException(code, outcome);
 }

@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
+using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Sending;
@@ -66,7 +67,7 @@ public class TelegramQuotaTests
         }).Build();
         var services = new ServiceCollection();
         services.AddSingleton<ISendQuotaStore>(store);
-        await new TelegramBotModule().RegisterAsync(services, configuration, OperatorHostRole.Worker, default);
+        await new TelegramBotModule().RegisterAsync(services, configuration, PackCallEnvironment.Test, OperatorHostRole.Worker, default);
         await using var provider = services.BuildServiceProvider();
 
         foreach (var key in new object[] { ContactChannel.Telegram, TelegramKey })
@@ -100,7 +101,7 @@ public class TelegramQuotaTests
             Interlocked.Increment(ref getMeCalls);
             return Task.FromResult(777L);
         });
-        await module.RegisterAsync(services, configuration, OperatorHostRole.Worker, cts.Token);
+        await module.RegisterAsync(services, configuration, PackCallEnvironment.Prod, OperatorHostRole.Worker, cts.Token);
         await using var provider = services.BuildServiceProvider();
         var request = Request with { Address = "12345" };
 
@@ -133,7 +134,7 @@ public class TelegramQuotaTests
             Interlocked.Increment(ref getMeCalls);
             return Task.FromResult(777L);
         });
-        await module.RegisterAsync(services, configuration, OperatorHostRole.Api, default);
+        await module.RegisterAsync(services, configuration, PackCallEnvironment.Prod, OperatorHostRole.Api, default);
         await using var provider = services.BuildServiceProvider();
 
         Assert.Equal(0, Volatile.Read(ref getMeCalls));

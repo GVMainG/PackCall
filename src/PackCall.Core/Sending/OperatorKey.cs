@@ -1,4 +1,4 @@
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Core.Sending;
 
 // Ключ-пара для Keyed DI: value-equality различает операторов одного канала.
 public readonly record struct OperatorKey(string Channel, string Name)
