@@ -1,16 +1,9 @@
 namespace PackCall.Core.Entities;
-public sealed class CampaignChannel
+// Имена параметров совпадают со свойствами для привязки конструктора EF.
+public sealed class CampaignChannel(Guid campaignId, string channel, string? @operator = null)
 {
-    // Имя параметра совпадает со свойством: EF связывает параметры конструктора только по именам.
-    public CampaignChannel(Guid campaignId, string channel, string? @operator = null)
-    {
-        CampaignId = campaignId;
-        Channel = channel;
-        Operator = @operator;
-    }
-
-    public Guid CampaignId { get; private set; }
-    public string Channel { get; private set; }
+    public Guid CampaignId { get; private set; } = campaignId;
+    public string Channel { get; private set; } = channel;
     // Закреплённый ключ маршрута; null — маршрут ещё не закреплён.
-    public string? Operator { get; private set; }
+    public string? Operator { get; private set; } = @operator;
 }

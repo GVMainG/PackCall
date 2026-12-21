@@ -80,16 +80,9 @@ public static class OperatorModules
     internal static string LegacySenderMode(IConfiguration configuration) =>
         configuration["TEST_SENDER_MODE"]?.Trim().ToLowerInvariant() ?? "";
 
-    private static IReadOnlyList<IOperatorModule> Discover()
-    {
-        var modules = new List<IOperatorModule>();
-        foreach (var type in typeof(OperatorModules).Assembly.GetTypes())
-        {
-            if (type.IsAbstract || type.IsInterface || !typeof(IOperatorModule).IsAssignableFrom(type)
-                || type.GetConstructor(Type.EmptyTypes) is null)
-                continue;
-            modules.Add((IOperatorModule)Activator.CreateInstance(type)!);
-        }
-        return modules;
-    }
+    private static IReadOnlyList<IOperatorModule> Discover() =>
+        typeof(OperatorModules).Assembly.GetTypes()
+            .Where(type => !type.IsAbstract && !type.IsInterface && typeof(IOperatorModule).IsAssignableFrom(type)
+                && type.GetConstructor(Type.EmptyTypes) is not null)
+            .Select(type => (IOperatorModule)Activator.CreateInstance(type)!).ToArray();
 }

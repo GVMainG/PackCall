@@ -13,6 +13,7 @@
 - [draft-message-limit.md](draft-message-limit.md) — задача 11 (8.11): лимит сообщения при
   PATCH черновика, регрессия до/после на baseline `0fdf8d6` (E08-REQ-04, INV-1), полный
   набор 520/520.
+- [channel-routing-simplification.md](channel-routing-simplification.md) — задача 8.13, чистые строки и два замера 50 000 HTTP-доставок.
 
 Сырые артефакты прогонов хранятся вне Git в `artifacts/` (политика — [EVIDENCE.md](../../EVIDENCE.md)):
 сеансы замеров `artifacts/performance/epic84-50k/`, проба `artifacts/probe-channel/`,

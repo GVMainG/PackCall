@@ -53,8 +53,8 @@ public sealed class DeliveryWorker : BackgroundService
         // остальные полосы обслуживают все прочие каналы (включая третий) через excludeChannel.
         var processing = Enumerable.Range(0, _options.Parallelism)
             .Select(lane => RunLoopAsync(lane, stoppingToken,
-                channel: !_separateTelegram ? null : lane == 0 ? ContactChannel.Telegram : null,
-                excludeChannel: !_separateTelegram || lane == 0 ? null : ContactChannel.Telegram));
+                channel: _separateTelegram && lane == 0 ? ContactChannel.Telegram : null,
+                excludeChannel: _separateTelegram && lane != 0 ? ContactChannel.Telegram : null));
         await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, channel: null)));
     }
 

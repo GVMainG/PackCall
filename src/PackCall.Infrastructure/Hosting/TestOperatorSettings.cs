@@ -11,7 +11,6 @@ public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErro
 {
     public static TestOperatorSettings Parse(IConfiguration configuration)
     {
-        static PackCallConfigurationException Invalid(string key) => new($"{key}: invalid or missing configuration.");
         var environment = configuration["PACKCALL_ENVIRONMENT"]?.Trim().ToLowerInvariant();
         if (environment == "prod")
             throw new PackCallConfigurationException("PACKCALL_ENVIRONMENT=prod is not supported");
@@ -22,22 +21,30 @@ public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErro
             "http" => TestSenderMode.Http,
             _ => throw Invalid("TEST_SENDER_MODE")
         };
-        var rawBool = configuration["TEST_SIMULATE_ERRORS"];
+        return Parse(configuration, mode);
+    }
+
+    internal static TestOperatorSettings Parse(IConfiguration configuration, TestSenderMode mode,
+        IConfigurationSection? section = null)
+    {
+        var rawBool = section?["SimulateErrors"] ?? configuration["TEST_SIMULATE_ERRORS"];
         var simulate = false;
         if (rawBool is not null && !bool.TryParse(rawBool.Trim(), out simulate)) throw Invalid("TEST_SIMULATE_ERRORS");
         Uri? url = null;
         var seconds = 5d;
         if (mode == TestSenderMode.Http)
         {
-            if (!Uri.TryCreate(configuration["TEST_OPERATOR_URL"], UriKind.Absolute, out url)
+            if (!Uri.TryCreate(section?["Url"] ?? configuration["TEST_OPERATOR_URL"], UriKind.Absolute, out url)
                 || (url.Scheme != "http" && url.Scheme != "https") || string.IsNullOrEmpty(url.Host)
                 || url.UserInfo.Length != 0 || url.Query.Length != 0 || url.Fragment.Length != 0 || url.AbsolutePath != "/")
                 throw Invalid("TEST_OPERATOR_URL");
-            var timeout = configuration["TEST_OPERATOR_TIMEOUT_SECONDS"];
+            var timeout = section?["TimeoutSeconds"] ?? configuration["TEST_OPERATOR_TIMEOUT_SECONDS"];
             if (timeout is not null && (!double.TryParse(timeout, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds)
                 || !double.IsFinite(seconds) || seconds <= 0 || seconds > 30)) throw Invalid("TEST_OPERATOR_TIMEOUT_SECONDS");
         }
         return new(mode, simulate, url, // CancelAfter использует целые миллисекунды. Округляем вверх, чтобы положительный тайм-аут не стал нулевым.
             TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(seconds * 1000))));
     }
+
+    private static PackCallConfigurationException Invalid(string key) => new($"{key}: invalid or missing configuration.");
 }

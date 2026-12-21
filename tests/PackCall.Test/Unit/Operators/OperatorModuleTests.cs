@@ -137,15 +137,20 @@ public class OperatorModuleTests
         }
     }
 
-    [Fact]
-    public async Task ModuleSettingsAreIsolated()
+    [Theory]
+    [InlineData("false")]
+    [InlineData("true")]
+    public async Task ModuleSettingsAreIsolated(string legacySimulate)
     {
         var configuration = Config(
+            ("TEST_SIMULATE_ERRORS", legacySimulate),
+            ("TEST_OPERATOR_URL", "http://localhost:9001"),
+            ("TEST_OPERATOR_TIMEOUT_SECONDS", "1"),
             ("Operators:EmailMockAgnostic:SimulateErrors", "true"),
             ("Operators:EmailMockAgnosticHttp:Enabled", "true"),
             ("Operators:EmailMockAgnosticHttp:SimulateErrors", "false"),
             ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:9000"),
-            ("Operators:EmailMockAgnosticHttp:TimeoutSeconds", "12"));
+            ("Operators:EmailMockAgnosticHttp:TimeoutSeconds", "0.0011"));
         var services = new ServiceCollection();
         await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
         await using var provider = services.BuildServiceProvider();
@@ -159,7 +164,7 @@ public class OperatorModuleTests
         var http = provider.GetRequiredKeyedService<TestOperatorSettings>(HttpKey);
         Assert.Equal(TestSenderMode.Http, http.Mode);
         Assert.False(http.SimulateErrors);
-        Assert.Equal(TimeSpan.FromSeconds(12), http.Timeout);
+        Assert.Equal(TimeSpan.FromMilliseconds(2), http.Timeout);
         Assert.Equal(new Uri("http://localhost:9000"), http.OperatorUrl);
     }
 
