@@ -12,6 +12,7 @@ public sealed class TelegramBotModule : IOperatorModule
     private const string EnabledKey = "Operators:telegram-bot:Enabled";
     private static readonly TimeSpan QuotaInterval = TimeSpan.FromMilliseconds(33.5);
     private readonly Func<Uri, CancellationToken, Task<long>> _getMe;
+    private TelegramOperatorSettings? _settings;
 
     public TelegramBotModule() : this(TelegramSender.VerifyBotAsync)
     {
@@ -26,21 +27,25 @@ public sealed class TelegramBotModule : IOperatorModule
 
     public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
 
-    public bool IsEnabled(IConfiguration configuration) => OperatorModules.EnabledFlag(configuration, EnabledKey, legacy: false);
-
     // Политика Telegram: test использует общий ключ 0, prod Worker — проверенный getMe ID бота.
     internal static (long QuotaId, TimeSpan Interval) QuotaPolicy(TelegramOperatorSettings settings,
         (Uri Endpoint, long BotId)? liveBot) =>
         (settings.Endpoint is not null ? 0 : liveBot?.BotId ?? 0, QuotaInterval);
 
-    public async Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
-        OperatorHostRole role, CancellationToken ct)
+    public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment)
     {
-        var settings = TelegramOperatorSettings.Parse(configuration, environment);
-        // Токен через getMe проверяет только Worker; в Api live остаётся availability-маркером.
-        var liveBot = role == OperatorHostRole.Worker
-            ? await settings.ValidateLiveEndpointAsync(configuration, _getMe, ct)
-            : null;
+        _settings = null;
+        if (!OperatorModules.EnabledFlag(configuration, EnabledKey, legacy: false))
+            return OperatorRouteDescription.Disabled;
+        // Настройки маршрута без токена и getMe; секрет читает только Worker при регистрации.
+        _settings = TelegramOperatorSettings.Parse(configuration, environment);
+        return new OperatorRouteDescription(true, null);
+    }
+
+    public async Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
+    {
+        var settings = _settings ?? throw new InvalidOperationException("Operator route must be described before Worker registration.");
+        var liveBot = await settings.ValidateLiveEndpointAsync(configuration, _getMe, ct);
         var quotaPolicy = QuotaPolicy(settings, liveBot);
         // Маршрут один раз добавляет оркестратор.
         services.AddTelegramOperatorCore(settings, liveBot, quotaPolicy);

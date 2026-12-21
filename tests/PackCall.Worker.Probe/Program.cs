@@ -16,7 +16,7 @@ var environment = PackCallConfiguration.ParseEnvironment(builder.Configuration);
 builder.Services.AddPackCallLogging(builder.Configuration, "Worker.Probe");
 builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
 builder.Services.AddDeliveryProcessing();
-await builder.Services.AddOperatorModules(builder.Configuration, environment, OperatorHostRole.Worker);
+await builder.Services.AddWorkerOperatorsAsync(builder.Configuration, environment);
 builder.Services.AddSchemaGate(environment);
 builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
 builder.Services.Configure<DeliveryWorkerOptions>(o => { o.Parallelism = 1; o.BatchSize = 1; });

@@ -6,6 +6,7 @@ using PackCall.Core.Entities;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
+using PackCall.Infrastructure.Hosting;
 using PackCall.Operators;
 using PackCall.Operators.Email;
 using PackCall.Operators.Email.EmailMockAgnostic;
@@ -41,6 +42,12 @@ public class OperatorModuleTests
         ("Operators:telegram-bot:Enabled", "true"),
         ("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081"));
 
+    private static Task<IServiceCollection> AddWorker(IServiceCollection services, IConfiguration configuration) =>
+        services.AddWorkerOperatorsAsync(configuration, PackCallConfiguration.ParseEnvironment(configuration));
+
+    private static IOperatorModule[] BuiltInModules() =>
+        [new EmailMockAgnosticModule(), new EmailMockAgnosticHttpModule(), new TelegramBotModule()];
+
     private static async Task AssertStableResolution(IServiceProvider provider)
     {
         Assert.IsType<MockEmailSender>(provider.GetRequiredKeyedService<IMessageSender>(LocalKey));
@@ -56,13 +63,13 @@ public class OperatorModuleTests
         var configuration = BothEmailsAndFakeTelegram();
         IOperatorModule[] shuffled = [new EmailMockAgnosticHttpModule(), new TelegramBotModule(), new EmailMockAgnosticModule()];
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker, shuffled);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Test, shuffled);
         await using var provider = services.BuildServiceProvider();
         await AssertStableResolution(provider);
 
         IOperatorModule[] reversed = [new TelegramBotModule(), new EmailMockAgnosticModule(), new EmailMockAgnosticHttpModule()];
         services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker, reversed);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Test, reversed);
         await using var another = services.BuildServiceProvider();
         await AssertStableResolution(another);
     }
@@ -71,7 +78,7 @@ public class OperatorModuleTests
     public async Task AssemblyDiscoveryFindsAllThreeModules()
     {
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
-        await services.AddOperatorModules(BothEmailsAndFakeTelegram(), OperatorHostRole.Worker);
+        await AddWorker(services, BothEmailsAndFakeTelegram());
         await using var provider = services.BuildServiceProvider();
         await AssertStableResolution(provider);
     }
@@ -92,7 +99,7 @@ public class OperatorModuleTests
     public async Task DiscoveryIgnoresModuleInConsumerTestAssembly()
     {
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
-        await services.AddOperatorModules(BothEmailsAndFakeTelegram(), PackCallEnvironment.Test, OperatorHostRole.Worker);
+        await services.AddWorkerOperatorsAsync(BothEmailsAndFakeTelegram(), PackCallEnvironment.Test);
         await using var provider = services.BuildServiceProvider();
 
         await AssertStableResolution(provider);
@@ -107,7 +114,7 @@ public class OperatorModuleTests
         var second = new ProbeModule(ContactChannel.Email, "EmailMockAgnostic");
         var services = new ServiceCollection();
         var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(Config(), OperatorHostRole.Worker, [second, first]));
+            services.AddWorkerOperatorsAsync(Config(), PackCallEnvironment.Test, [second, first]));
         Assert.Contains("email/EmailMockAgnostic", error.Message);
         Assert.False(first.Registered);
         Assert.False(second.Registered);
@@ -115,7 +122,7 @@ public class OperatorModuleTests
 
         var reordered = new ServiceCollection();
         var same = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            reordered.AddOperatorModules(Config(), OperatorHostRole.Worker, [first, second]));
+            reordered.AddWorkerOperatorsAsync(Config(), PackCallEnvironment.Test, [first, second]));
         Assert.Equal(error.Message, same.Message);
     }
 
@@ -125,7 +132,7 @@ public class OperatorModuleTests
         var module = new ProbeModule("sms", "ProbeOperator");
         var services = new ServiceCollection();
         var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(Config(), OperatorHostRole.Worker, [module]));
+            services.AddWorkerOperatorsAsync(Config(), PackCallEnvironment.Test, [module]));
         Assert.Contains("sms", error.Message);
         Assert.Contains("sms/ProbeOperator", error.Message);
         Assert.False(module.Registered);
@@ -149,7 +156,7 @@ public class OperatorModuleTests
         if (allowed)
         {
             using var registration = ChannelRegistry.Register(new NamedChannel(channel));
-            await services.AddOperatorModules(Config(), OperatorHostRole.Worker, [module]);
+            await services.AddWorkerOperatorsAsync(Config(), PackCallEnvironment.Test, [module]);
             Assert.True(module.Registered);
             Assert.Contains(services, descriptor => descriptor.ImplementationInstance is OperatorRoute route
                 && route.Channel == channel && route.Name == name && route.Enabled);
@@ -157,7 +164,7 @@ public class OperatorModuleTests
         else
         {
             var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-                services.AddOperatorModules(Config(), OperatorHostRole.Worker, [module]));
+                services.AddWorkerOperatorsAsync(Config(), PackCallEnvironment.Test, [module]));
             Assert.Contains(channelLength > 32 ? channel : name, error.Message);
             Assert.False(module.Registered);
             Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender));
@@ -180,7 +187,7 @@ public class OperatorModuleTests
             ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:9000"),
             ("Operators:EmailMockAgnosticHttp:TimeoutSeconds", "0.0011"));
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await AddWorker(services, configuration);
         await using var provider = services.BuildServiceProvider();
 
         var local = provider.GetRequiredKeyedService<TestOperatorSettings>(LocalKey);
@@ -202,7 +209,7 @@ public class OperatorModuleTests
         var configuration = Config(("TEST_SIMULATE_ERRORS", "true"),
             ("Operators:EmailMockAgnosticHttp:Enabled", "true"));
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await AddWorker(services, configuration);
         await using var provider = services.BuildServiceProvider();
         Assert.True(provider.GetRequiredKeyedService<TestOperatorSettings>(LocalKey).SimulateErrors);
         Assert.True(provider.GetRequiredKeyedService<TestOperatorSettings>(HttpKey).SimulateErrors);
@@ -217,7 +224,7 @@ public class OperatorModuleTests
             ("Operators:EmailMockAgnostic:Enabled", "true"),
             ("Operators:EmailMockAgnosticHttp:Enabled", "true"));
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await AddWorker(services, configuration);
         await using var provider = services.BuildServiceProvider();
         Assert.IsType(expected, provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Email));
         Assert.IsType<MockEmailSender>(provider.GetRequiredKeyedService<IMessageSender>(LocalKey));
@@ -230,7 +237,7 @@ public class OperatorModuleTests
     public async Task TransitionalFallbackEnablesOnlyMatchingModule(string mode, Type expected)
     {
         var services = new ServiceCollection();
-        await services.AddOperatorModules(Config(("TEST_SENDER_MODE", mode)), OperatorHostRole.Worker);
+        await AddWorker(services, Config(("TEST_SENDER_MODE", mode)));
         await using var provider = services.BuildServiceProvider();
         var expectedKey = mode == "inprocess" ? LocalKey : HttpKey;
         var otherKey = mode == "inprocess" ? HttpKey : LocalKey;
@@ -247,7 +254,7 @@ public class OperatorModuleTests
             ("Operators:EmailMockAgnostic:Enabled", "false"),
             ("Operators:EmailMockAgnosticHttp:Enabled", "true"));
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await AddWorker(services, configuration);
         await using var provider = services.BuildServiceProvider();
         Assert.Equal(new[] { HttpKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
         Assert.Null(provider.GetKeyedService<IMessageSender>(LocalKey));
@@ -257,29 +264,52 @@ public class OperatorModuleTests
     }
 
     [Fact]
-    public async Task ApiListsConfiguredPairsWithoutLiveTelegramSender()
+    public async Task ApiCatalogListsConfiguredPairsWithoutTelegramSenderOrAvailability()
     {
         var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
             ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"));
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Api);
+        services.AddOperatorCatalog(configuration, PackCallEnvironment.Prod, BuiltInModules());
         await using var provider = services.BuildServiceProvider();
         Assert.Equal(new[] { TelegramKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
-        Assert.Null(provider.GetKeyedService<IMessageSender>(ContactChannel.Telegram));
-        Assert.Null(provider.GetKeyedService<IMessageSender>(TelegramKey));
+        OperatorRoute[] expectedRoutes =
+        [
+            new("email", "EmailMockAgnostic", false),
+            new("email", "EmailMockAgnosticHttp", false),
+            new("telegram", "telegram-bot", true)
+        ];
+        Assert.Equal(expectedRoutes, provider.GetRequiredService<IOperatorCatalog>().Routes);
+        Assert.Empty(provider.GetServices<IMessageSender>());
+        Assert.Empty(provider.GetKeyedServices<IMessageSender>(ContactChannel.Telegram));
+        Assert.Empty(provider.GetKeyedServices<IMessageSender>(TelegramKey));
         var availability = provider.GetRequiredService<IChannelOperatorAvailability>();
-        Assert.True(availability.HasOperator(ContactChannel.Telegram));
+        Assert.False(availability.HasOperator(ContactChannel.Telegram));
         Assert.False(availability.HasOperator(ContactChannel.Email));
     }
 
-    [Theory]
-    [InlineData(OperatorHostRole.Api)]
-    [InlineData(OperatorHostRole.Worker)]
-    public async Task TelegramFakeRegistersSenderInBothRoles(OperatorHostRole role)
+    [Fact]
+    public async Task TelegramFakeIsListedByCatalogWithoutSendersAndRegisteredByWorker()
     {
-        var configuration = Config(("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081"));
+        var configuration = Config(("Operators:telegram-bot:Enabled", "true"),
+            ("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081"));
+        var apiServices = new ServiceCollection();
+        apiServices.AddOperatorCatalog(configuration, PackCallEnvironment.Test, BuiltInModules());
+        await using (var api = apiServices.BuildServiceProvider())
+        {
+            OperatorRoute[] expectedRoutes =
+            [
+                new("email", "EmailMockAgnostic", true),
+                new("email", "EmailMockAgnosticHttp", false),
+                new("telegram", "telegram-bot", true)
+            ];
+            Assert.Equal(expectedRoutes, api.GetRequiredService<IOperatorCatalog>().Routes);
+            Assert.Empty(api.GetServices<IMessageSender>());
+            Assert.Empty(api.GetKeyedServices<IMessageSender>(TelegramKey));
+            Assert.Empty(api.GetKeyedServices<IMessageSender>(ContactChannel.Telegram));
+        }
+
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
-        await services.AddOperatorModules(configuration, role);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Test, BuiltInModules());
         await using var provider = services.BuildServiceProvider();
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
@@ -293,9 +323,10 @@ public class OperatorModuleTests
     [InlineData("")]
     public async Task RemovedSendModeSwitchStopsStartupWithTransitionHint(string mode)
     {
+        var configuration = Config(("TELEGRAM_SEND_MODE", mode));
         var services = new ServiceCollection();
         var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(Config(("TELEGRAM_SEND_MODE", mode)), OperatorHostRole.Worker));
+            services.AddWorkerOperatorsAsync(configuration, PackCallConfiguration.ParseEnvironment(configuration)));
         Assert.Contains("TELEGRAM_SEND_MODE", error.Message);
         Assert.Contains("PACKCALL_ENVIRONMENT=test|prod", error.Message);
         Assert.Contains("Operators:telegram-bot:Enabled", error.Message);
@@ -307,9 +338,9 @@ public class OperatorModuleTests
     [Fact]
     public async Task EnabledTelegramWithoutUrlStopsStartup()
     {
+        var configuration = Config(("Operators:telegram-bot:Enabled", "true"));
         var services = new ServiceCollection();
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(Config(("Operators:telegram-bot:Enabled", "true")), OperatorHostRole.Worker));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => AddWorker(services, configuration));
         Assert.Equal("TelegramInvalidBaseUrl", error.Message);
         Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender)
             && (Equals(descriptor.ServiceKey, TelegramKey) || Equals(descriptor.ServiceKey, ContactChannel.Telegram)));
@@ -320,7 +351,7 @@ public class OperatorModuleTests
     public async Task TelegramWithoutEnabledFlagKeepsModuleOff()
     {
         var services = new ServiceCollection();
-        await services.AddOperatorModules(Config(), OperatorHostRole.Worker);
+        await AddWorker(services, Config());
         await using var provider = services.BuildServiceProvider();
         Assert.Equal(new[] { LocalKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
         Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
@@ -331,11 +362,10 @@ public class OperatorModuleTests
     [InlineData("Operators:EmailMockAgnosticHttp:Enabled")]
     public async Task ProdRejectsEnabledTestEmailModuleNamingKey(string enabledKey)
     {
+        var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
+            (enabledKey, "true"), ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:8000"));
         var services = new ServiceCollection();
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
-                (enabledKey, "true"), ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:8000")),
-                OperatorHostRole.Worker));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => AddWorker(services, configuration));
         Assert.Contains(enabledKey == "Operators:EmailMockAgnostic:Enabled" ? "email/EmailMockAgnostic" : "email/EmailMockAgnosticHttp", error.Message);
         Assert.Contains("prod", error.Message);
         Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender));
@@ -348,10 +378,9 @@ public class OperatorModuleTests
     [InlineData("unknown")]
     public async Task ProdRejectsTransitionalSenderModeNamingTestOperators(string mode)
     {
+        var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", mode));
         var services = new ServiceCollection();
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", mode)),
-                OperatorHostRole.Worker));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => AddWorker(services, configuration));
         Assert.Contains("TEST_SENDER_MODE", error.Message);
         Assert.Contains("email/EmailMockAgnostic", error.Message);
         Assert.Contains("email/EmailMockAgnosticHttp", error.Message);
@@ -364,9 +393,9 @@ public class OperatorModuleTests
     [InlineData("")]
     public async Task InvalidTransitionalSenderModeStopsStartupBeforeRegistration(string mode)
     {
+        var configuration = Config(("TEST_SENDER_MODE", mode));
         var services = new ServiceCollection();
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(Config(("TEST_SENDER_MODE", mode)), OperatorHostRole.Worker));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => AddWorker(services, configuration));
         Assert.Equal("TEST_SENDER_MODE: invalid or missing configuration.", error.Message);
         Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender));
         Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(ConfiguredOperators));
@@ -376,8 +405,8 @@ public class OperatorModuleTests
     public async Task MissingSenderModeWithEnabledFlagRegistersModule()
     {
         var services = new ServiceCollection();
-        await services.AddOperatorModules(Config(("TEST_SENDER_MODE", null),
-            ("Operators:EmailMockAgnostic:Enabled", "true")), OperatorHostRole.Worker);
+        await AddWorker(services, Config(("TEST_SENDER_MODE", null),
+            ("Operators:EmailMockAgnostic:Enabled", "true")));
         await using var provider = services.BuildServiceProvider();
         Assert.Equal(new[] { LocalKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
         Assert.IsType<MockEmailSender>(provider.GetRequiredKeyedService<IMessageSender>(LocalKey));
@@ -388,7 +417,7 @@ public class OperatorModuleTests
     {
         // Модульный путь: запись маршрута добавляет только оркестратор.
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
-        await services.AddOperatorModules(BothEmailsAndFakeTelegram(), OperatorHostRole.Worker);
+        await AddWorker(services, BothEmailsAndFakeTelegram());
         Assert.Single(services, descriptor => descriptor.ServiceType == typeof(OperatorRoute)
             && descriptor.ImplementationInstance is OperatorRoute { Channel: ContactChannel.Telegram });
         await using var provider = services.BuildServiceProvider();
@@ -415,21 +444,22 @@ public class OperatorModuleTests
     [Fact]
     public async Task ProdWorkerRejectsMissingTokenBeforeHttp()
     {
+        var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
+            ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"));
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
-                ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345")), OperatorHostRole.Worker));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => AddWorker(services, configuration));
         Assert.Equal("TelegramInvalidBotToken", error.Message);
         Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender)
             && (Equals(descriptor.ServiceKey, TelegramKey) || Equals(descriptor.ServiceKey, ContactChannel.Telegram)));
+        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(ConfiguredOperators));
     }
 
     [Fact]
     public async Task InvalidEnabledFlagNamesKey()
     {
+        var configuration = Config(("Operators:EmailMockAgnostic:Enabled", "yes"));
         var services = new ServiceCollection();
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(Config(("Operators:EmailMockAgnostic:Enabled", "yes")), OperatorHostRole.Worker));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => AddWorker(services, configuration));
         Assert.Equal("Operators:EmailMockAgnostic:Enabled: invalid or missing configuration.", error.Message);
     }
 
@@ -441,8 +471,7 @@ public class OperatorModuleTests
         var configuration = Config(("Operators:EmailMockAgnosticHttp:Enabled", "true"),
             ("Operators:EmailMockAgnosticHttp:Url", url), ("Operators:EmailMockAgnosticHttp:TimeoutSeconds", timeout));
         var services = new ServiceCollection();
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddOperatorModules(configuration, OperatorHostRole.Worker));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => AddWorker(services, configuration));
         Assert.Equal(expected, error.Message);
     }
 
@@ -450,10 +479,11 @@ public class OperatorModuleTests
     public async Task NoEnabledModulesLeaveEmptyConfiguredOperators()
     {
         var services = new ServiceCollection();
-        await services.AddOperatorModules(Config(("TEST_SENDER_MODE", null)), OperatorHostRole.Worker);
+        await AddWorker(services, Config(("TEST_SENDER_MODE", null)));
         await using var provider = services.BuildServiceProvider();
         Assert.Empty(provider.GetRequiredService<ConfiguredOperators>().Keys);
         Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Email));
+        Assert.All(provider.GetRequiredService<IOperatorCatalog>().Routes, route => Assert.False(route.Enabled));
     }
 
     [Theory]
@@ -474,7 +504,7 @@ public class OperatorModuleTests
             ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:8000"),
             ("Operators:EmailMockAgnosticHttp:TimeoutSeconds", httpTimeout));
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, PackCallEnvironment.Test, OperatorHostRole.Worker);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Test);
         await using var provider = services.BuildServiceProvider();
 
         var expected = new OperatorMeasurementProfile(expectedMode, TimeSpan.FromSeconds(expectedTimeoutSeconds), expectedSimulate);
@@ -486,11 +516,12 @@ public class OperatorModuleTests
     public async Task ModuleWithoutProfileFallsBackToDefaultProfile()
     {
         IOperatorModule module = new ProbeModule(ContactChannel.Email, "ProbeOperator");
-        Assert.Null(module.MeasurementProfile(Config()));
+        var description = module.DescribeRoute(Config(), PackCallEnvironment.Test);
+        Assert.True(description.Enabled);
+        Assert.Null(description.MeasurementProfile);
 
         var services = new ServiceCollection();
-        await services.AddOperatorModules(Config(("TEST_SENDER_MODE", null)), PackCallEnvironment.Test,
-            OperatorHostRole.Worker, [module]);
+        await services.AddWorkerOperatorsAsync(Config(("TEST_SENDER_MODE", null)), PackCallEnvironment.Test, [module]);
         await using var provider = services.BuildServiceProvider();
         Assert.Equal(OperatorMeasurementProfile.Default, provider.GetRequiredService<OperatorMeasurementProfile>());
     }
@@ -500,9 +531,9 @@ public class OperatorModuleTests
         public bool Registered { get; private set; }
         public OperatorKey Key => new(channel, name);
         public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
-        public bool IsEnabled(IConfiguration configuration) => true;
-        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
-            OperatorHostRole role, CancellationToken ct)
+        public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment) =>
+            new(true, null);
+        public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
         {
             Registered = true;
             return Task.CompletedTask;
@@ -513,9 +544,10 @@ public class OperatorModuleTests
     {
         public OperatorKey Key => new(ContactChannel.Email, "ConsumerOnly");
         public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
-        public bool IsEnabled(IConfiguration configuration) => true;
-        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
-            OperatorHostRole role, CancellationToken ct) => Task.CompletedTask;
+        public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment) =>
+            new(true, null);
+        public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct) =>
+            Task.CompletedTask;
     }
 
     private sealed class NamedChannel(string name) : IChannel

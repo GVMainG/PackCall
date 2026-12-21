@@ -17,7 +17,7 @@ try
     builder.Services.AddSingleton(new WorkerIdentity(workerId));
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     builder.Services.AddDeliveryProcessing();
-    await builder.Services.AddOperatorModules(builder.Configuration, environment, OperatorHostRole.Worker);
+    await builder.Services.AddWorkerOperatorsAsync(builder.Configuration, environment);
     builder.Services.AddSchemaGate(environment);
     builder.Services.AddPerformanceMeasurement(builder.Configuration, "worker", workerId);
     builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(30));

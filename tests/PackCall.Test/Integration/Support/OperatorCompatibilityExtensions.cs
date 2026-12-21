@@ -1,8 +1,6 @@
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
-using PackCall.Infrastructure.Hosting;
 using PackCall.Operators;
 using PackCall.Operators.Email;
 using PackCall.Operators.Email.EmailMockAgnostic;
@@ -48,11 +46,4 @@ internal static class OperatorCompatibilityExtensions
         return services.AddKeyedTelegramSender(module.Key, settings, liveBot, quotaPolicy);
     }
 
-    public static Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
-        IConfiguration configuration, OperatorHostRole role, CancellationToken ct = default) =>
-        OperatorModules.AddOperatorModules(services, configuration, PackCallConfiguration.ParseEnvironment(configuration), role, ct);
-
-    public static Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
-        IConfiguration configuration, OperatorHostRole role, IReadOnlyList<IOperatorModule> modules, CancellationToken ct = default) =>
-        OperatorModules.AddOperatorModules(services, configuration, PackCallConfiguration.ParseEnvironment(configuration), role, modules, ct);
 }

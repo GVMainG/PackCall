@@ -25,7 +25,7 @@ var id = Environment.GetEnvironmentVariable("IDENTITY") ?? $"acceptance-{Guid.Ne
 builder.Services.AddPackCallLogging(builder.Configuration, "Workers.Acceptance", id);
 builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration) + ";Application Name=" + id);
 builder.Services.AddDeliveryProcessing();
-await builder.Services.AddOperatorModules(builder.Configuration, environment, OperatorHostRole.Worker);
+await builder.Services.AddWorkerOperatorsAsync(builder.Configuration, environment);
 // Стенд API закрепляет маршрут в своём режиме, а probe-воркер SM-6 может работать в другом:
 // обе Email-пары объявлены доступными, сценарный отправитель регистрируется под обоими ключами.
 builder.Services.AddOperatorRoute(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"), enabled: true);

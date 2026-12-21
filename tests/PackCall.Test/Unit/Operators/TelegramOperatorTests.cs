@@ -40,7 +40,7 @@ public class TelegramOperatorTests
             ["Operators:telegram-bot:Enabled"] = "false"
         }).Build();
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Test);
         await using var provider = services.BuildServiceProvider();
         var availability = provider.GetRequiredService<IChannelOperatorAvailability>();
         Assert.False(availability.HasOperator(ContactChannel.Telegram));

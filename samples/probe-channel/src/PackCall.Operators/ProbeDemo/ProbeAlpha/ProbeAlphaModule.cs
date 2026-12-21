@@ -13,11 +13,12 @@ public sealed class ProbeAlphaModule : IOperatorModule
 
     public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
 
-    public bool IsEnabled(IConfiguration configuration) =>
-        OperatorModules.EnabledFlag(configuration, "Operators:ProbeAlpha:Enabled", legacy: false);
+    public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment) =>
+        OperatorModules.EnabledFlag(configuration, "Operators:ProbeAlpha:Enabled", legacy: false)
+            ? new OperatorRouteDescription(true, null)
+            : OperatorRouteDescription.Disabled;
 
-    public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
-        OperatorHostRole role, CancellationToken ct)
+    public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
     {
         services.AddKeyedSingleton<IMessageSender>(Key, new ProbeSender("ProbeAlpha"));
         return Task.CompletedTask;

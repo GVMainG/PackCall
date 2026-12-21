@@ -64,11 +64,14 @@ public class TelegramQuotaTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["PACKCALL_ENVIRONMENT"] = "test",
+            ["Operators:telegram-bot:Enabled"] = "true",
             ["TELEGRAM_API_BASE_URL"] = "http://127.0.0.1:8081"
         }).Build();
         var services = new ServiceCollection();
         services.AddSingleton<ISendQuotaStore>(store);
-        await new TelegramBotModule().RegisterAsync(services, configuration, PackCallEnvironment.Test, OperatorHostRole.Worker, default);
+        var module = new TelegramBotModule();
+        Assert.True(module.DescribeRoute(configuration, PackCallEnvironment.Test).Enabled);
+        await module.RegisterWorkerAsync(services, configuration, default);
         await using var provider = services.BuildServiceProvider();
 
         foreach (var key in new object[] { ContactChannel.Telegram, TelegramKey })
@@ -80,7 +83,7 @@ public class TelegramQuotaTests
     }
 
     [Fact]
-    public async Task ProdWorkerRegisterAsyncCallsGetMeAndUsesVerifiedBotIdForBothKeys()
+    public async Task ProdWorkerRegisterWorkerAsyncCallsGetMeAndUsesVerifiedBotIdForBothKeys()
     {
         var store = new RecordingQuotaStore();
         var getMeCalls = 0;
@@ -90,6 +93,7 @@ public class TelegramQuotaTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["PACKCALL_ENVIRONMENT"] = "prod",
+            ["Operators:telegram-bot:Enabled"] = "true",
             ["TELEGRAM_BOT_TOKEN"] = "123:token-marker",
             ["TELEGRAM_TEST_CHAT_ID"] = "12345"
         }).Build();
@@ -102,7 +106,8 @@ public class TelegramQuotaTests
             Interlocked.Increment(ref getMeCalls);
             return Task.FromResult(777L);
         });
-        await module.RegisterAsync(services, configuration, PackCallEnvironment.Prod, OperatorHostRole.Worker, cts.Token);
+        Assert.True(module.DescribeRoute(configuration, PackCallEnvironment.Prod).Enabled);
+        await module.RegisterWorkerAsync(services, configuration, cts.Token);
         await using var provider = services.BuildServiceProvider();
         var request = Request with { Address = "12345" };
 
@@ -119,13 +124,14 @@ public class TelegramQuotaTests
     }
 
     [Fact]
-    public async Task ProdApiRegisterAsyncDoesNotCallGetMeOrRegisterSenders()
+    public async Task ProdApiCatalogDoesNotCallGetMeOrRegisterSenders()
     {
         var store = new RecordingQuotaStore();
         var getMeCalls = 0;
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["PACKCALL_ENVIRONMENT"] = "prod",
+            ["Operators:telegram-bot:Enabled"] = "true",
             ["TELEGRAM_TEST_CHAT_ID"] = "12345"
         }).Build();
         var services = new ServiceCollection();
@@ -135,13 +141,15 @@ public class TelegramQuotaTests
             Interlocked.Increment(ref getMeCalls);
             return Task.FromResult(777L);
         });
-        await module.RegisterAsync(services, configuration, PackCallEnvironment.Prod, OperatorHostRole.Api, default);
+        services.AddOperatorCatalog(configuration, PackCallEnvironment.Prod, [module]);
         await using var provider = services.BuildServiceProvider();
 
         Assert.Equal(0, Volatile.Read(ref getMeCalls));
         Assert.Null(provider.GetKeyedService<IMessageSender>(ContactChannel.Telegram));
         Assert.Null(provider.GetKeyedService<IMessageSender>(TelegramKey));
-        Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        Assert.Equal(new[] { new OperatorRoute(ContactChannel.Telegram, "telegram-bot", true) },
+            provider.GetRequiredService<IOperatorCatalog>().Routes);
     }
 
     [Fact]

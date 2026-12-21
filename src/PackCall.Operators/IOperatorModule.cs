@@ -6,15 +6,18 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators;
 
-public enum OperatorHostRole { Api, Worker }
+// Неизменяемый результат описания маршрута: включённость и безопасный профиль измерений.
+public sealed record OperatorRouteDescription(bool Enabled, OperatorMeasurementProfile? MeasurementProfile)
+{
+    public static OperatorRouteDescription Disabled { get; } = new(false, null);
+}
 
 public interface IOperatorModule
 {
     OperatorKey Key { get; }
     // Окружения, в которых модуль разрешён; включённый модуль вне своего окружения останавливает запуск.
     IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; }
-    bool IsEnabled(IConfiguration configuration);
-    Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
-        OperatorHostRole role, CancellationToken ct);
-    OperatorMeasurementProfile? MeasurementProfile(IConfiguration configuration) => null;
+    OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment);
+    // Только Worker: зависимости включённого модуля из снимка, сохранённого DescribeRoute.
+    Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct);
 }

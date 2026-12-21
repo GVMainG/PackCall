@@ -333,8 +333,8 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
             ["Operators:ProbeBeta:Enabled"] = "true"
         });
         builder.Services.AddStorage(_connectionString).AddCampaignManagement();
-        await builder.Services.AddOperatorModules(builder.Configuration,
-            PackCallConfiguration.ParseEnvironment(builder.Configuration), OperatorHostRole.Api);
+        builder.Services.AddOperatorCatalog(builder.Configuration,
+            PackCallConfiguration.ParseEnvironment(builder.Configuration));
         builder.Services.AddSingleton<ILogger>(Log.Logger);
         builder.Services.AddControllers().AddApplicationPart(typeof(ContactsController).Assembly)
             .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -361,7 +361,7 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
             ["Operators:ProbeAlpha:Enabled"] = "true",
             ["Operators:ProbeBeta:Enabled"] = "true"
         }).Build();
-        await services.AddOperatorModules(configuration, PackCallConfiguration.ParseEnvironment(configuration), OperatorHostRole.Worker);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallConfiguration.ParseEnvironment(configuration));
         if (alpha is not null)
         {
             services.RemoveAllKeyed<IMessageSender>(AlphaKey);

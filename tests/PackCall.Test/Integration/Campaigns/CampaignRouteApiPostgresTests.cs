@@ -22,7 +22,7 @@ using Serilog;
 
 namespace PackCall.Core.Test;
 
-// Маршрут кампании на хосте с AddOperatorModules: явный выбор, неоднозначность, конкурентный старт.
+// Маршрут кампании на хосте с AddOperatorCatalog: явный выбор, неоднозначность, конкурентный старт.
 [Trait("Category", "Integration")]
 [Trait("Module", "Campaigns")]
 public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
@@ -373,7 +373,7 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
             configuration[key] = value;
         builder.Configuration.AddInMemoryCollection(configuration);
         builder.Services.AddStorage(_connectionString).AddCampaignManagement();
-        await builder.Services.AddOperatorModules(builder.Configuration, OperatorHostRole.Api);
+        builder.Services.AddOperatorCatalog(builder.Configuration, PackCallConfiguration.ParseEnvironment(builder.Configuration));
         builder.Services.AddSingleton<ILogger>(Log.Logger);
         builder.Services.AddControllers().AddApplicationPart(typeof(ContactsController).Assembly)
             .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
