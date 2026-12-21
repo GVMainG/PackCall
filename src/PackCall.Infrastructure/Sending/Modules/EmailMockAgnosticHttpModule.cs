@@ -11,6 +11,7 @@ namespace PackCall.Infrastructure.Sending.Modules;
 public sealed class EmailMockAgnosticHttpModule : IOperatorModule
 {
     private const string Section = "Operators:EmailMockAgnosticHttp";
+    private OperatorMeasurementProfile? _profile;
 
     public OperatorKey Key => new(ContactChannel.Email, "EmailMockAgnosticHttp");
 
@@ -23,6 +24,7 @@ public sealed class EmailMockAgnosticHttpModule : IOperatorModule
         OperatorHostRole role, CancellationToken ct)
     {
         var settings = TestOperatorSettings.Parse(configuration, TestSenderMode.Http, configuration.GetSection(Section));
+        _profile = settings.ToMeasurementProfile();
         services.AddKeyedSingleton<TestOperatorSettings>(Key, settings);
         RegisterSender(services, Key, settings);
         // Переходное сопоставление: канальный ключ — у модуля, выбранного TEST_SENDER_MODE.
@@ -31,8 +33,7 @@ public sealed class EmailMockAgnosticHttpModule : IOperatorModule
         return Task.CompletedTask;
     }
 
-    public OperatorMeasurementProfile MeasurementProfile(IConfiguration configuration) =>
-        TestOperatorSettings.Parse(configuration, TestSenderMode.Http, configuration.GetSection(Section)).ToMeasurementProfile();
+    public OperatorMeasurementProfile? MeasurementProfile(IConfiguration configuration) => _profile;
 
     internal static void RegisterSender(IServiceCollection services, object key, TestOperatorSettings settings) =>
         services.AddKeyedSingleton<IMessageSender>(key, (_, _) => new HttpTestEmailSender(settings));
