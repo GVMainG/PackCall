@@ -3,7 +3,7 @@ OUT=pathlib.Path('_bmad-output/implementation-artifacts/story-11-1-test-email-op
 if json.loads((RUN/'results.json').read_text()).get('status')!='passed':
  raise SystemExit('Refusing retention checks: latest run must pass')
 entries=[json.loads(x) for x in (RUN/'commands.jsonl').read_text(encoding='utf-8').splitlines()]
-project=next(x['args'][x['args'].index('-p')+1] for x in entries if '-p' in x['args'] and any('packcall-b11-http-' in a for a in x['args']))
+project=next(x['args'][x['args'].index('-p')+1] for x in entries if '-p' in x['args'] and any('packcall-b11-local-http-' in a for a in x['args']))
 name=project+'-packcall.test-email-operator-1'
 def cmd(*args,input=None,capture=False,timeout=35):
  r=sp.run(['docker',*args],input=input,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=timeout)

@@ -55,6 +55,8 @@ def main():
         campaign = request(api + "/campaigns", {
             "name": case, "messageText": "Local campaign", "selection": "contactIds",
             "contactIds": [contact["id"]], "channels": ["email", "telegram"],
+            "operators": [{"channel": "email", "name": "EmailMockAgnosticHttp"},
+                          {"channel": "telegram", "name": "telegram-bot"}],
         })
         path = api + "/campaigns/" + campaign["id"]
 

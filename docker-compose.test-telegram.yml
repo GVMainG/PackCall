@@ -1,14 +1,15 @@
+x-packcall-test-telegram-environment: &packcall-test-telegram-environment
+  Operators__telegram__telegram-bot__Enabled: "true"
+  TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
+
 services:
   packcall.api:
     environment:
-      Operators__telegram-bot__Enabled: "true"
-      TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
+      <<: *packcall-test-telegram-environment
       ASPNETCORE_HTTP_PORTS: 8080
     ports: ["127.0.0.1::8080"]
   packcall.worker:
-    environment:
-      Operators__telegram-bot__Enabled: "true"
-      TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
+    environment: *packcall-test-telegram-environment
     depends_on:
       packcall.test-telegram:
         condition: service_healthy

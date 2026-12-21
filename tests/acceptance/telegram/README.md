@@ -1,6 +1,6 @@
 # Локальная приёмка Telegram
 
-Overlay включает `Operators:telegram-bot:Enabled=true` для API и Worker в окружении `test` (`docker-compose.test.yml`) и направляет `sendMessage` на эмулятор в сети Compose. У эмулятора нет порта на хосте. Адаптер использует фиксированный сегмент `botpackcall-fake`, отклоняет реальный адрес Bot API, токен и перенаправления. Основной запуск без overlay оставляет Telegram отключённым. Переключатель `TELEGRAM_SEND_MODE` упразднён ([ADR 0009](../../../docs/adr/0009-environment-isolation.md)).
+Overlay `docker-compose.test-telegram.yml` включает canonical `Operators__telegram__telegram-bot__Enabled=true` для API и Worker в окружении `test` и направляет `sendMessage` на эмулятор в сети Compose. У эмулятора нет порта на хосте. Адаптер использует фиксированный сегмент `botpackcall-fake`, отклоняет реальный адрес Bot API, токен и перенаправления. Основной запуск без overlay оставляет Telegram отключённым. Переключатель `TELEGRAM_SEND_MODE` упразднён ([ADR 0009](../../../docs/adr/0009-environment-isolation.md)). Тестовый base уже включает локальный Email, а HTTP-overlay — второй Email, поэтому `mixed.py` передаёт явный `operators` и использует `EmailMockAgnosticHttp`; `TEST_SENDER_MODE` Compose не нужен.
 
 Из корня репозитория в PowerShell. Выберите собственное имя Compose-проекта для отдельной БД.
 
@@ -52,7 +52,10 @@ dotnet test tests/PackCall.Test --filter 'FullyQualifiedName~TelegramOperator'
 `.env` задайте `TELEGRAM_BOT_TOKEN` и числовой `TELEGRAM_TEST_CHAT_ID` этого
 чата. Живая проверка выполняется в окружении `prod`: отдельное имя Compose-проекта
 и отдельный том для пустой БД, явные `-f` (dev-only `docker-compose.override.yml`
-не подмешивается). Тестовые `TEST_*` переменные в prod не нужны. Migrator свежей
+не подмешивается). Базовый prod-профиль выключен и не требует Telegram-реквизитов;
+live-модуль включает отдельный overlay `docker-compose.prod-telegram.yml`. Compose-профили
+не используют `TEST_*`. Настройки chat ID получают Api и Worker, токен — только Worker.
+Migrator свежей
 БД автоматически закрепляет маркер `prod`; существующая БД без маркера требует
 `--confirm-environment=prod`, несовпадение маркера всегда останавливает запуск.
 Используйте свежее уникальное имя проекта и новый том: не переиспользуйте имя
@@ -62,7 +65,7 @@ test-БД как prod.
 ```powershell
 $liveProject = 'packcall-telegram-live-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 $liveCompose = @('compose', '--env-file', 'docker-compose.env', '--env-file', '.env',
-    '-p', $liveProject, '-f', 'docker-compose.yml', '-f', 'docker-compose.prod.yml')
+    '-p', $liveProject, '-f', 'docker-compose.yml', '-f', 'docker-compose.prod.yml', '-f', 'docker-compose.prod-telegram.yml')
 docker @liveCompose up --build -d --wait
 $api = 'http://' + (docker @liveCompose port packcall.api 8080)
 ```

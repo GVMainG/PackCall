@@ -20,6 +20,9 @@ API контактов позволяет создавать, читать и з
 переходного значения, отсутствующие параметры берутся из `TEST_*`, а в prod тестовый Email
 и любой `TEST_SENDER_MODE` запрещены. `TEST_SENDER_MODE` также выбирает, какому Email-модулю
 достаётся переходный канальный ключ `email`.
+Compose-профили и Visual Studio передают только canonical-секции `Operators:<канал>:<оператор>`
+и не используют `TEST_SENDER_MODE`/`TEST_*`; переходные значения остаются для прямого запуска
+хостов и unit-тестов.
 API строит только каталог известных и включённых маршрутов операторов (`AddOperatorCatalog`)
 и не регистрирует отправителей и провайдерские клиенты, не читает токены. Зависимости
 включённых модулей подключает Worker (`AddWorkerOperatorsAsync` и `RegisterWorkerAsync`);
@@ -91,15 +94,15 @@ Worker, использующие одну PostgreSQL, делят квоту Tele
 Выполните из корня репозитория в Bash с `curl` 7.76 или новее и Python 3.11+.
 Для проверки создаётся отдельный Compose-проект
 с чистым томом PostgreSQL. Настройки берутся из `docker-compose.env` (режим
-`test/inprocess`, имитация отказов выключена).
+`test` с локальным Email `EmailMockAgnostic`, имитация отказов выключена).
 
 ```bash
 unset api
 project=$(python -c 'import uuid; print("packcall-smoke-" + uuid.uuid4().hex[:12])') || project=
 
 smoke_compose() (
-  unset PACKCALL_ENVIRONMENT TEST_SENDER_MODE TEST_SIMULATE_ERRORS TEST_OPERATOR_URL
-  unset TEST_OPERATOR_TIMEOUT_SECONDS POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
+  unset PACKCALL_ENVIRONMENT TEST_SIMULATE_ERRORS
+  unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
   DOCKER_REGISTRY=packcall-quickstart/ docker compose --env-file docker-compose.env \
     -p "${project:?Имя тестового Compose-проекта не создано}" -f docker-compose.yml -f docker-compose.test.yml -f - "$@" <<'YAML'
 services:
@@ -142,7 +145,10 @@ created=$(curl --fail-with-body -sS -i -H 'Content-Type: application/json' \
 доступна сервисам проекта на `packcall.db:5432`. Обычный локальный запуск с
 `docker-compose.override.yml` публикует API на `8080` и БД на `5432`.
 Для проверок внешнего тестового email-оператора есть отдельные
-`docker-compose.test-http.yml` и `docker-compose.test-http.env`.
+`docker-compose.test-http.yml` и `docker-compose.test-http.env`: HTTP-overlay включает второй
+Email-модуль `EmailMockAgnosticHttp` и эмулятор, поэтому полный стенд содержит оба Email и
+требует явно выбирать оператора в кампании (`operators`: `EmailMockAgnostic` или
+`EmailMockAgnosticHttp`). Telegram-эмулятор и модуль включает `docker-compose.test-telegram.yml`.
 
 Для локальных секретов скопируйте `docker-compose.env` в `.env` в корне проекта
 и заполните нужные переменные. Git и сборка Docker исключают `.env`. Compose
@@ -150,7 +156,9 @@ created=$(curl --fail-with-body -sS -i -H 'Content-Type: application/json' \
 конфигурации. При запуске через `dotnet` переменные задаются в окружении процесса.
 Для одной живой тестовой отправки через Telegram настройте
 [`TELEGRAM_BOT_TOKEN` и `TELEGRAM_TEST_CHAT_ID`](tests/acceptance/telegram/README.md#живая-проверка).
-Живая отправка выполняется в отдельном prod-проекте (`docker-compose.prod.yml`).
+Рабочий профиль `docker-compose.prod.yml` по умолчанию запускается без операторов и не требует
+Telegram-реквизитов; живая отправка выполняется с отдельным overlay `docker-compose.prod-telegram.yml`
+в изолированном prod-проекте.
 Более полный перечень проверок —
 [`tests/README.md`](tests/README.md); зависимости Python (`jsonschema`, `pytest`) —
 [`scripts/performance/requirements.txt`](scripts/performance/requirements.txt).
@@ -166,12 +174,25 @@ created=$(curl --fail-with-body -sS -i -H 'Content-Type: application/json' \
 Два изолированных Compose-проекта используют общий базовый файл и отдельные имена/тома:
 
 - тестовый: `-f docker-compose.yml -f docker-compose.test.yml` плюс эмуляторы
-  (`docker-compose.test-telegram.yml`, `docker-compose.test-http.yml`); `TEST_*` передаются
-  только Api/Worker;
+  (`docker-compose.test-http.yml`, `docker-compose.test-telegram.yml`). Базовый тестовый файл
+  задаёт `PACKCALL_ENVIRONMENT=test`, сети и canonical-настройки локального Email
+  `Operators:email:EmailMockAgnostic` обоим хостам; HTTP- и Telegram-overlay включают свои
+  canonical-модули, эмуляторы и healthy-зависимости Worker без `TEST_SENDER_MODE`. Worker и
+  эмуляторы подключены только к internal default, Api дополнительно к edge и публикуется на
+  loopback. Visual Studio ([docker-compose.dcproj](docker-compose.dcproj)) использует
+  `docker-compose.test-http.env`, имя проекта `packcall-test-vs` и подключает дополнительные
+  файлы в порядке `test → test-http → test-telegram`; сгенерированные `.g.yml` и override дают
+  законные отличия debug-образов, томов, entrypoint и фиксированного порта, а operator-настройки,
+  сети, healthy-зависимости и наличие loopback-публикации API совпадают с CLI;
 - рабочий: `-f docker-compose.yml -f docker-compose.prod.yml` явными `-f`
-  (`docker-compose.override.yml` не подмешивается), токен `TELEGRAM_BOT_TOKEN` получает только
-  Worker; Worker проверяет токен через `getMe` при подготовке отправителей после проверки схемы
-  и маркера БД, до первого захвата доставок и recovery.
+  (`docker-compose.override.yml` не подмешивается). Проект `packcall-prod` использует только
+  `PACKCALL_ENVIRONMENT=prod`, обычную (не internal) сеть default, loopback-порт Api и отдельный
+  том; операторы по умолчанию выключены, токен и chat ID не требуются. Явный overlay
+  `docker-compose.prod-telegram.yml` включает live Telegram: canonical `Enabled=true` и
+  `TELEGRAM_TEST_CHAT_ID` получают Api/Worker, `TELEGRAM_BOT_TOKEN` через обязательную
+  интерполяцию — только Worker. Без токена или chat ID включённый Worker завершается до захвата;
+  Worker проверяет токен через `getMe` при подготовке отправителей после проверки схемы и маркера
+  БД, до первого захвата доставок и recovery.
 
 Порядок запуска Worker: проверка схемы и маркера окружения → подготовка отправителей
 включённых пар (для prod Telegram — `getMe`; каждая включённая пара должна разрешаться ровно
@@ -204,8 +225,8 @@ project=packcall-beta3
 port=18083
 
 beta3_compose() (
-  unset PACKCALL_ENVIRONMENT TEST_SENDER_MODE TEST_SIMULATE_ERRORS TEST_OPERATOR_URL
-  unset TEST_OPERATOR_TIMEOUT_SECONDS POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
+  unset PACKCALL_ENVIRONMENT TEST_SIMULATE_ERRORS
+  unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
   DOCKER_REGISTRY="$project/" docker compose --env-file docker-compose.env \
     -p "$project" -f docker-compose.yml -f docker-compose.test.yml -f - "$@" <<YAML
 services:
