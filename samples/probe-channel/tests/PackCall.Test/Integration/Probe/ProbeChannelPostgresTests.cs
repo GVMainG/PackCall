@@ -329,8 +329,8 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         {
             ["PACKCALL_ENVIRONMENT"] = "test",
             ["TEST_SENDER_MODE"] = null,
-            ["Operators:ProbeAlpha:Enabled"] = "true",
-            ["Operators:ProbeBeta:Enabled"] = "true"
+            ["Operators:probe-demo:ProbeAlpha:Enabled"] = "true",
+            ["Operators:probe-demo:ProbeBeta:Enabled"] = "true"
         });
         builder.Services.AddStorage(_connectionString).AddCampaignManagement();
         builder.Services.AddOperatorCatalog(builder.Configuration,
@@ -358,8 +358,8 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["PACKCALL_ENVIRONMENT"] = "test",
-            ["Operators:ProbeAlpha:Enabled"] = "true",
-            ["Operators:ProbeBeta:Enabled"] = "true"
+            ["Operators:probe-demo:ProbeAlpha:Enabled"] = "true",
+            ["Operators:probe-demo:ProbeBeta:Enabled"] = "true"
         }).Build();
         await services.AddWorkerOperatorsAsync(configuration, PackCallConfiguration.ParseEnvironment(configuration));
         if (alpha is not null)

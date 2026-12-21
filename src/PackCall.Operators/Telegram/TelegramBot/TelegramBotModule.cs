@@ -9,7 +9,6 @@ namespace PackCall.Operators.Telegram.TelegramBot;
 
 public sealed class TelegramBotModule : IOperatorModule
 {
-    private const string EnabledKey = "Operators:telegram-bot:Enabled";
     private static readonly TimeSpan QuotaInterval = TimeSpan.FromMilliseconds(33.5);
     private readonly Func<Uri, CancellationToken, Task<long>> _getMe;
     private TelegramOperatorSettings? _settings;
@@ -35,7 +34,7 @@ public sealed class TelegramBotModule : IOperatorModule
     public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment)
     {
         _settings = null;
-        if (!OperatorModules.EnabledFlag(configuration, EnabledKey, legacy: false))
+        if (!OperatorConfiguration.EnabledFlag(configuration, Key))
             return OperatorRouteDescription.Disabled;
         // Настройки маршрута без токена и getMe; секрет читает только Worker при регистрации.
         _settings = TelegramOperatorSettings.Parse(configuration, environment);

@@ -50,14 +50,6 @@ public static class OperatorModules
     private static (IOperatorModule Module, OperatorRouteDescription Route)[] DescribeAll(
         IConfiguration configuration, PackCallEnvironment environment, IReadOnlyList<IOperatorModule> modules)
     {
-        if (environment == PackCallEnvironment.Prod && configuration["TEST_SENDER_MODE"] is not null)
-            throw new PackCallConfigurationException(
-                "TEST_SENDER_MODE: invalid or missing configuration. Test operators email/EmailMockAgnostic " +
-                "and email/EmailMockAgnosticHttp are not supported in prod.");
-        // Явная опечатка режима отличается от отсутствия переменной и останавливает запуск до регистрации.
-        if (environment == PackCallEnvironment.Test && configuration["TEST_SENDER_MODE"] is { } senderMode
-            && senderMode.Trim().ToLowerInvariant() is not ("inprocess" or "http"))
-            throw new PackCallConfigurationException("TEST_SENDER_MODE: invalid or missing configuration.");
         var ordered = modules.OrderBy(module => module.Key.Channel, StringComparer.Ordinal)
             .ThenBy(module => module.Key.Name, StringComparer.Ordinal).ToArray();
         var channels = ChannelRegistry.Names.ToHashSet(StringComparer.Ordinal);
@@ -83,6 +75,7 @@ public static class OperatorModules
             if (!keys.Add(key))
                 throw new PackCallConfigurationException($"Duplicate operator module key {key}.");
         }
+        OperatorConfiguration.Validate(configuration, ordered);
         var described = new List<(IOperatorModule, OperatorRouteDescription)>(ordered.Length);
         foreach (var module in ordered)
         {
@@ -112,18 +105,6 @@ public static class OperatorModules
 
     private static bool InvalidStoredName(string value) =>
         value.Length == 0 || value.EnumerateRunes().Any(rune => rune.Value == 0 || Rune.IsWhiteSpace(rune));
-
-    internal static bool EnabledFlag(IConfiguration configuration, string key, bool legacy)
-    {
-        var raw = configuration[key];
-        if (raw is null) return legacy;
-        if (!bool.TryParse(raw.Trim(), out var value))
-            throw new PackCallConfigurationException($"{key}: invalid or missing configuration.");
-        return value;
-    }
-
-    internal static string LegacySenderMode(IConfiguration configuration) =>
-        configuration["TEST_SENDER_MODE"]?.Trim().ToLowerInvariant() ?? "";
 
     internal static IReadOnlyList<IOperatorModule> Discover() =>
         typeof(OperatorModules).Assembly.GetTypes()

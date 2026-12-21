@@ -9,7 +9,6 @@ namespace PackCall.Operators.Email.EmailMockAgnosticHttp;
 
 public sealed class EmailMockAgnosticHttpModule : IOperatorModule
 {
-    private const string Section = "Operators:EmailMockAgnosticHttp";
     private Snapshot? _snapshot;
 
     private readonly record struct Snapshot(TestOperatorSettings Settings, bool LegacyChannelKey);
@@ -21,13 +20,13 @@ public sealed class EmailMockAgnosticHttpModule : IOperatorModule
     public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment)
     {
         _snapshot = null;
-        var legacyMode = OperatorModules.LegacySenderMode(configuration);
-        if (!OperatorModules.EnabledFlag(configuration, Section + ":Enabled", legacyMode == "http"))
+        var legacyMode = TestOperatorSettings.LegacySenderMode(configuration, environment);
+        if (!OperatorConfiguration.EnabledFlag(configuration, Key, legacyMode == "http"))
             return OperatorRouteDescription.Disabled;
         // Неподдерживаемое окружение отклонит оркестратор до разбора среза и регистрации.
         if (!SupportedEnvironments.Contains(environment))
             return new OperatorRouteDescription(true, null);
-        var settings = TestOperatorSettings.Parse(configuration, TestSenderMode.Http, configuration.GetSection(Section));
+        var settings = TestOperatorSettings.Parse(configuration, Key, TestSenderMode.Http);
         _snapshot = new Snapshot(settings, legacyMode == "http");
         return new OperatorRouteDescription(true, settings.ToMeasurementProfile());
     }

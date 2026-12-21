@@ -464,8 +464,8 @@ public class OperatorModuleTests
     }
 
     [Theory]
-    [InlineData("http://localhost/path", null, "TEST_OPERATOR_URL: invalid or missing configuration.")]
-    [InlineData("http://localhost:8000", "31", "TEST_OPERATOR_TIMEOUT_SECONDS: invalid or missing configuration.")]
+    [InlineData("http://localhost/path", null, "Operators:EmailMockAgnosticHttp:Url: invalid or missing configuration.")]
+    [InlineData("http://localhost:8000", "31", "Operators:EmailMockAgnosticHttp:TimeoutSeconds: invalid or missing configuration.")]
     public async Task HttpSliceReusesLegacyValidationRules(string url, string? timeout, string expected)
     {
         var configuration = Config(("Operators:EmailMockAgnosticHttp:Enabled", "true"),

@@ -1,6 +1,8 @@
 {
   "Operators": {
-    "ProbeAlpha": { "Enabled": true },
-    "ProbeBeta": { "Enabled": true }
+    "probe-demo": {
+      "ProbeAlpha": { "Enabled": true },
+      "ProbeBeta": { "Enabled": true }
+    }
   }
 }

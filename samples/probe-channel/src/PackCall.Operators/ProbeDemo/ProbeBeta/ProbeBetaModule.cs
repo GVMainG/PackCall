@@ -6,7 +6,7 @@ using PackCall.Operators.ProbeDemo;
 
 namespace PackCall.Operators.ProbeDemo.ProbeBeta;
 
-// Второй образец оператора пробного канала: независимый флаг и собственный отправитель под ключом-парой.
+// Второй образец оператора пробного канала: собственный срез, флаг и отправитель под ключом-парой.
 public sealed class ProbeBetaModule : IOperatorModule
 {
     public OperatorKey Key => new("probe-demo", "ProbeBeta");
@@ -14,7 +14,7 @@ public sealed class ProbeBetaModule : IOperatorModule
     public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
 
     public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment) =>
-        OperatorModules.EnabledFlag(configuration, "Operators:ProbeBeta:Enabled", legacy: false)
+        OperatorConfiguration.EnabledFlag(configuration, Key)
             ? new OperatorRouteDescription(true, null)
             : OperatorRouteDescription.Disabled;
 

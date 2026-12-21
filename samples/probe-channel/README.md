@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | `src/PackCall.Core/Channels/ProbeChannel.cs` | `src/PackCall.Core/Channels/` | Стратегия канала `probe-demo`: нормализация адреса (trim, нижний регистр, без пробелов), без лимита текста. Обнаруживается `ChannelRegistry` сканированием сборки Core. |
 | `src/PackCall.Operators/ProbeDemo/ProbeSender.cs` | `src/PackCall.Operators/ProbeDemo/` | Тестовый отправитель: мгновенное подтверждение `SendResult.Success()`. |
-| `src/PackCall.Operators/ProbeDemo/ProbeAlpha/ProbeAlphaModule.cs` | `src/PackCall.Operators/ProbeDemo/ProbeAlpha/` | Модуль оператора `probe-demo/ProbeAlpha`: `DescribeRoute` читает флаг `Operators:ProbeAlpha:Enabled`, `RegisterWorkerAsync` регистрирует keyed `IMessageSender` под `OperatorKey` только у Worker. |
-| `src/PackCall.Operators/ProbeDemo/ProbeBeta/ProbeBetaModule.cs` | `src/PackCall.Operators/ProbeDemo/ProbeBeta/` | Модуль оператора `probe-demo/ProbeBeta` с независимым флагом `Operators:ProbeBeta:Enabled` и собственным `RegisterWorkerAsync`. |
+| `src/PackCall.Operators/ProbeDemo/ProbeAlpha/ProbeAlphaModule.cs` | `src/PackCall.Operators/ProbeDemo/ProbeAlpha/` | Модуль оператора `probe-demo/ProbeAlpha`: `DescribeRoute` читает свой срез `Operators:probe-demo:ProbeAlpha:Enabled`, `RegisterWorkerAsync` регистрирует keyed `IMessageSender` под `OperatorKey` только у Worker. |
+| `src/PackCall.Operators/ProbeDemo/ProbeBeta/ProbeBetaModule.cs` | `src/PackCall.Operators/ProbeDemo/ProbeBeta/` | Модуль оператора `probe-demo/ProbeBeta` с независимым срезом `Operators:probe-demo:ProbeBeta:Enabled` и собственным `RegisterWorkerAsync`. |
 | `config/probe-operators.json` | фрагмент appsettings или переменные окружения | Включение обоих модулей. |
 | `tests/PackCall.Test/Integration/Probe/ProbeChannelPostgresTests.cs` | `tests/PackCall.Test/Integration/Probe/` | Проба: обнаружение канала/операторов, две кампании с явным выбором, эквиваленты SM-2 и SM-6. |
 
@@ -51,12 +51,18 @@
    таблице выше. `git status` должен показывать только новые файлы.
 2. Включите модули одним из способов:
    - переменные окружения API и Worker:
-     `Operators__ProbeAlpha__Enabled=true`, `Operators__ProbeBeta__Enabled=true`;
+     `Operators__probe-demo__ProbeAlpha__Enabled=true`,
+     `Operators__probe-demo__ProbeBeta__Enabled=true`;
    - фрагмент `config/probe-operators.json` в appsettings (например,
      `appsettings.Probe.json` + `DOTNET_ENVIRONMENT=Probe`);
    - в тестах — `AddInMemoryCollection` с теми же ключами.
    Окружение обязательно `PACKCALL_ENVIRONMENT=test`; в `prod` включённый пробный
    модуль останавливает запуск (`SupportedEnvironments=[test]`).
+   Канонический путь настроек нового модуля — `Operators:<канал>:<оператор>`. Короткие
+   секции `Operators:EmailMockAgnostic`, `Operators:EmailMockAgnosticHttp` и
+   `Operators:telegram-bot` — псевдонимы только соответствующих встроенных пар; образец их
+   не наследует. Каждый оператор читает только свой срез, поэтому одинаковые имена на разных
+   каналах не пересекаются.
 3. Пересоберите продукт (обнаружение классов требует пересборки):
    `dotnet build PackCall.slnx -c Release` либо сборка в Docker `sdk:10.0`, как в
    `scripts/performance/postgres_tests.py`.
