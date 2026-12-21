@@ -9,6 +9,7 @@ using PackCall.Worker.Background;
 try
 {
     var builder = Host.CreateApplicationBuilder(args);
+    builder.ConfigureContainer(new DefaultServiceProviderFactory(new ServiceProviderOptions { ValidateScopes = true }));
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
     // Страж окружения до DI: собственные срезы проверяют модули операторов.
     var environment = PackCallConfiguration.ParseEnvironment(builder.Configuration);
@@ -19,6 +20,7 @@ try
     builder.Services.AddDeliveryProcessing();
     await builder.Services.AddWorkerOperatorsAsync(builder.Configuration, environment);
     builder.Services.AddSchemaGate(environment);
+    builder.Services.AddHostedService<WorkerReadinessGate>();
     builder.Services.AddPerformanceMeasurement(builder.Configuration, "worker", workerId);
     builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(30));
     builder.Services.AddOptions<DeliveryWorkerOptions>()

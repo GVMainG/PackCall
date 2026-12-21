@@ -206,7 +206,8 @@ try:
                  '-e','PACKCALL_ENVIRONMENT=test','-e','TEST_SENDER_MODE='+mode,
                  '-e','TEST_OPERATOR_URL=http://packcall.test-email-operator:8000',
                  '-e','ConnectionStrings__Postgres=Host=packcall.db;Database=legacy83;Username=packcall;Password=packcall','packcallworker'],env)
-            wait(lambda:'Schema ready' in cmd(['docker','logs',confirmed]).stdout,30)
+            # Readiness of this test worker includes the hosted gate and DeliveryWorker start after SchemaGate.
+            wait(lambda:(lambda out:'Schema ready' in out and 'Parallelism=' in out)(cmd(['docker','logs',confirmed]).stdout),30)
             cmd(['docker','rm','-f',confirmed])
             results[mode]='passed'
         finally:

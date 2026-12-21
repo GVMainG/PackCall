@@ -491,49 +491,64 @@ public sealed class OperatorCatalogRoleTests
     }
 
     [Fact]
-    public async Task WorkerLiveTelegramGetMeRunsOnceBeforeRegistrationAndPublication()
+    public async Task WorkerLiveTelegramDefersGetMeToPreparationAfterRegistrationAndPublication()
     {
         var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
             ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"),
             ("TELEGRAM_BOT_TOKEN", "123:token-marker"));
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=telegram_role_test").AddLogging();
         var getMeCalls = 0;
-        var senderRegisteredBeforeGetMe = true;
+        var senderCountBeforeGetMe = 0;
         var catalogPublishedBeforeGetMe = true;
         var module = new TelegramBotModule((_, _) =>
         {
             Interlocked.Increment(ref getMeCalls);
-            senderRegisteredBeforeGetMe = services.Any(descriptor => descriptor.ServiceType == typeof(IMessageSender));
+            senderCountBeforeGetMe = services.Count(descriptor => descriptor.ServiceType == typeof(IMessageSender));
             catalogPublishedBeforeGetMe = services.Any(descriptor => descriptor.ServiceType == typeof(ConfiguredOperators));
             return Task.FromResult(777L);
         });
 
         await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Prod, [module]);
-        Assert.Equal(1, Volatile.Read(ref getMeCalls));
-        Assert.False(senderRegisteredBeforeGetMe);
-        Assert.False(catalogPublishedBeforeGetMe);
+        Assert.Equal(0, Volatile.Read(ref getMeCalls));
         await using var provider = services.BuildServiceProvider();
+        Assert.Equal(new[] { TelegramKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
+        Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        var notPrepared = Assert.Throws<InvalidOperationException>(() =>
+            provider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
+        Assert.Contains("not prepared", notPrepared.Message);
+        Assert.Equal(0, Volatile.Read(ref getMeCalls));
+
+        var initializer = Assert.Single(provider.GetKeyedServices<IWorkerOperatorInitializer>(TelegramKey));
+        await initializer.PrepareAsync(default);
+        await initializer.PrepareAsync(default);
+        Assert.Equal(1, Volatile.Read(ref getMeCalls));
+        Assert.Equal(2, senderCountBeforeGetMe);
+        Assert.True(catalogPublishedBeforeGetMe);
+        Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
-        Assert.Equal(new[] { TelegramKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
-        Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
         Assert.Equal(1, Volatile.Read(ref getMeCalls));
     }
 
     [Fact]
-    public async Task WorkerLiveTelegramGetMeFailureStopsBeforeCatalogPublication()
+    public async Task WorkerLiveTelegramGetMeFailurePropagatesFromPreparationAndKeepsUnpreparedFactoryBlocked()
     {
         var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
             ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"),
             ("TELEGRAM_BOT_TOKEN", "123:token-marker"));
-        var services = new ServiceCollection();
+        var services = new ServiceCollection().AddStorage("Host=localhost;Database=telegram_role_test").AddLogging();
         var module = new TelegramBotModule((_, _) =>
             Task.FromException<long>(new PackCallConfigurationException("TelegramGetMeFailed")));
 
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() =>
-            services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Prod, [module]));
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Prod, [module]);
+        await using var provider = services.BuildServiceProvider();
+        Assert.Equal(new[] { TelegramKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
+        Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        var initializer = Assert.Single(provider.GetKeyedServices<IWorkerOperatorInitializer>(TelegramKey));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => initializer.PrepareAsync(default));
         Assert.Equal("TelegramGetMeFailed", error.Message);
-        AssertNothingPublished(services);
+        Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        Assert.Throws<InvalidOperationException>(() => provider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
     }
 
     private sealed class CountingSender : IMessageSender

@@ -574,7 +574,7 @@ public sealed class OperatorSettingsIsolationTests
     }
 
     [Fact]
-    public async Task CanonicalTelegramEnabledInProdDescribesWithoutTokenAndCallsGetMeOnlyInWorker()
+    public async Task CanonicalTelegramEnabledInProdDescribesWithoutTokenAndCallsGetMeOnlyDuringWorkerPreparation()
     {
         var configuration = Config(
             ("Operators:telegram:telegram-bot:Enabled", "true"),
@@ -609,6 +609,13 @@ public sealed class OperatorSettingsIsolationTests
         var workerServices = WorkerServices();
         await workerServices.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Prod, [workerModule]);
         await using var worker = workerServices.BuildServiceProvider();
+        Assert.Equal(0, Volatile.Read(ref workerGetMeCalls));
+        Assert.False(worker.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        Assert.Throws<InvalidOperationException>(() =>
+            worker.GetRequiredKeyedService<IMessageSender>(TelegramKey));
+        var initializer = Assert.Single(worker.GetKeyedServices<IWorkerOperatorInitializer>(TelegramKey));
+        await initializer.PrepareAsync(default);
+        await initializer.PrepareAsync(default);
         Assert.IsType<TelegramSender>(worker.GetRequiredKeyedService<IMessageSender>(TelegramKey));
         Assert.IsType<TelegramSender>(worker.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
         Assert.Equal(new[] { TelegramKey }, worker.GetRequiredService<ConfiguredOperators>().Keys);

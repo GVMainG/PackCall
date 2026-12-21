@@ -26,6 +26,10 @@
 сканированием сборки Operators, ключи — пара `(Channel, Name)` в Keyed DI. API вызывает
 `AddOperatorCatalog` и публикует только каталог пар без отправителей; зависимости включённых
 модулей подключает Worker через `AddWorkerOperatorsAsync` и `RegisterWorkerAsync`.
+Модулю с асинхронной подготовкой доступен необязательный keyed singleton
+`IWorkerOperatorInitializer` по ключу пары: Worker вызывает `PrepareAsync` после `SchemaGate`
+и до первого захвата, затем требует ровно один разрешаемый `IMessageSender` по паре.
+Модулям без подготовки, как в образце, инициализатор не нужен.
 
 ## Стоимость расширения: точные контрактные проверки списка каналов
 

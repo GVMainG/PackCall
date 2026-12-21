@@ -19,6 +19,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Worker.Background;
 
 var builder = Host.CreateApplicationBuilder(args);
+builder.ConfigureContainer(new DefaultServiceProviderFactory(new ServiceProviderOptions { ValidateScopes = true }));
 PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
 var environment = PackCallConfiguration.ParseEnvironment(builder.Configuration);
 var id = Environment.GetEnvironmentVariable("IDENTITY") ?? $"acceptance-{Guid.NewGuid():N}";
@@ -33,6 +34,8 @@ builder.Services.AddOperatorRoute(new OperatorKey(ContactChannel.Email, "EmailMo
 builder.Services.AddSingleton(new WorkerIdentity(id));
 var settings = TestOperatorSettings.Parse(builder.Configuration, environment);
 builder.Services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
+builder.Services.RemoveAllKeyed<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"));
+builder.Services.RemoveAllKeyed<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnosticHttp"));
 IMessageSender CreateSender() => settings.Mode == TestSenderMode.Http
     ? new HttpTestEmailSender(settings) : new MockEmailSender(settings.SimulateErrors);
 var sm6Case = Environment.GetEnvironmentVariable("SM6_CASE");
@@ -47,6 +50,7 @@ if (sm6Case is null)
 else
     Sm6Controls.Register(builder.Services, sm6Case, CreateSender);
 builder.Services.AddSchemaGate(environment);
+builder.Services.AddHostedService<WorkerReadinessGate>();
 builder.Services.Configure<DeliveryWorkerOptions>(o => {
     o.Parallelism = 1; o.BatchSize = 1; o.LockDuration = TimeSpan.FromSeconds(sm6Case == "recovery" ? 60 : 20);
     o.RecoveryInterval = TimeSpan.FromMilliseconds(100); o.IdleDelay = TimeSpan.FromMilliseconds(100);

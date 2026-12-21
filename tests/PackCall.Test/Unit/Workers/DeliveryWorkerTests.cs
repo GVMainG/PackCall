@@ -110,6 +110,40 @@ public class DeliveryWorkerTests
         }
     }
 
+    [Fact]
+    public async Task Worker_ReadsTelegramAvailabilityWhenExecutionStarts()
+    {
+        using var json = new MemoryStream(Encoding.UTF8.GetBytes("""
+            { "DeliveryWorker": { "Parallelism": 2, "BatchSize": 1 } }
+            """));
+        using var configuration = new ConfigurationManager();
+        configuration.AddJsonStream(json);
+        var processor = new BatchProcessor(2, 1);
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .Configure<DeliveryWorkerOptions>(configuration.GetSection(DeliveryWorkerOptions.SectionName))
+            .AddSingleton<IDeliveryProcessingService>(processor)
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        var availability = new MutableOperators();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger, operators: availability);
+        availability.Enabled = true;
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await processor.AllLanesStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Single(processor.Lanes, lane => lane.Channel == ContactChannel.Telegram && lane.ExcludeChannel is null);
+            Assert.Contains(processor.Lanes, lane => lane.Channel is null && lane.ExcludeChannel == ContactChannel.Telegram);
+            processor.ContinueProcessing.TrySetResult();
+            await processor.AllProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
@@ -268,4 +302,10 @@ public class DeliveryWorkerTests
     }
 
     private sealed class CoreOnlySendException() : SendException("CoreOnlyFailure", Outcome.Protocol);
+
+    private sealed class MutableOperators : IChannelOperatorAvailability
+    {
+        public bool Enabled { get; set; }
+        public bool HasOperator(string channel) => Enabled && channel == ContactChannel.Telegram;
+    }
 }

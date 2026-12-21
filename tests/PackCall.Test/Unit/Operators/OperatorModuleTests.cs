@@ -442,16 +442,22 @@ public class OperatorModuleTests
     }
 
     [Fact]
-    public async Task ProdWorkerRejectsMissingTokenBeforeHttp()
+    public async Task ProdWorkerRejectsMissingTokenDuringPreparationBeforeHttp()
     {
         var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
             ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"));
-        var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => AddWorker(services, configuration));
-        Assert.Equal("TelegramInvalidBotToken", error.Message);
-        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IMessageSender)
+        var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test").AddLogging();
+        await AddWorker(services, configuration);
+        await using var provider = services.BuildServiceProvider();
+        Assert.Equal(new[] { TelegramKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
+        Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(IMessageSender)
             && (Equals(descriptor.ServiceKey, TelegramKey) || Equals(descriptor.ServiceKey, ContactChannel.Telegram)));
-        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(ConfiguredOperators));
+        var initializer = Assert.Single(provider.GetKeyedServices<IWorkerOperatorInitializer>(TelegramKey));
+        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => initializer.PrepareAsync(default));
+        Assert.Equal("TelegramInvalidBotToken", error.Message);
+        Assert.Null(error.InnerException);
+        Assert.Throws<InvalidOperationException>(() =>
+            provider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
     }
 
     [Fact]
