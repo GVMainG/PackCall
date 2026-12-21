@@ -117,39 +117,68 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
     public async Task<bool> TryStartAsync(Campaign campaign, CampaignStatus expectedStatus,
         IReadOnlyList<(string Channel, string Operator)> routes, CancellationToken ct)
     {
-        // Внешняя транзакция контекста (тестовые гонки) сохраняется; в обычной работе создаётся своя.
-        await using var transaction = dbContext.Database.CurrentTransaction is null
-            ? await dbContext.Database.BeginTransactionAsync(ct)
-            : null;
-        // Сначала CAS статуса (блокировка campaigns, как у DeleteIfInactiveAsync), затем закрепление:
-        // единый порядок блокировок исключает AB-BA deadlock конкурентных старта и удаления.
-        if (!await TryUpdateStatusAsync(campaign, expectedStatus, ct))
-            return false;
-        foreach (var (channel, operatorName) in routes)
-        {
-            var pinned = await dbContext.CampaignChannels
-                .Where(row => row.CampaignId == campaign.Id && row.Channel == channel && row.Operator == null)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Operator, operatorName), ct);
-            // Неудача закрепления: своя транзакция откатывает статус, внешняя остаётся владельцу.
-            if (pinned != 1)
-                return false;
-        }
         ct.ThrowIfCancellationRequested();
-        // Backfill всех закреплённых маршрутов кампании в той же транзакции, включая закреплённые
-        // при создании (8.4): доставки, сформированные до появления deliveries.operator, наследуют ключ.
-        await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE deliveries AS delivery
-            SET operator = route.operator
-            FROM campaign_channels AS route
-            WHERE delivery.campaign_id = {campaign.Id}
-              AND route.campaign_id = delivery.campaign_id
-              AND route.channel = delivery.channel
-              AND delivery.operator IS NULL
-              AND route.operator IS NOT NULL
-            """, ct);
-        if (transaction is not null)
-            await transaction.CommitAsync(CancellationToken.None);
-        return true;
+        var externalTransaction = dbContext.Database.CurrentTransaction;
+        var transaction = externalTransaction ?? await dbContext.Database.BeginTransactionAsync(ct);
+        await using var ownedTransaction = externalTransaction is null ? transaction : null;
+        var savepoint = externalTransaction is null ? null : $"campaign_start_{Guid.NewGuid():N}";
+        if (savepoint is not null)
+            await transaction.CreateSavepointAsync(savepoint, CancellationToken.None);
+
+        var started = false;
+        Exception? startError = null;
+        try
+        {
+            // Сначала CAS статуса, как у DeleteIfInactiveAsync: единый порядок блокировок исключает deadlock.
+            if (!await TryUpdateStatusAsync(campaign, expectedStatus, ct))
+                return false;
+            foreach (var (channel, operatorName) in routes)
+            {
+                var pinned = await dbContext.CampaignChannels
+                    .Where(row => row.CampaignId == campaign.Id && row.Channel == channel && row.Operator == null)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Operator, operatorName), ct);
+                if (pinned != 1)
+                    return false;
+            }
+            ct.ThrowIfCancellationRequested();
+            // Доставки без ключа наследуют закреплённый маршрут, включая маршруты, заданные при создании.
+            await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE deliveries AS delivery
+                SET operator = route.operator
+                FROM campaign_channels AS route
+                WHERE delivery.campaign_id = {campaign.Id}
+                  AND route.campaign_id = delivery.campaign_id
+                  AND route.channel = delivery.channel
+                  AND delivery.operator IS NULL
+                  AND route.operator IS NOT NULL
+                """, ct);
+            ct.ThrowIfCancellationRequested();
+            if (ownedTransaction is not null)
+                await ownedTransaction.CommitAsync(CancellationToken.None);
+            started = true;
+            return true;
+        }
+        catch (Exception error)
+        {
+            startError = error;
+            throw;
+        }
+        finally
+        {
+            if (savepoint is not null)
+            {
+                try
+                {
+                    if (!started)
+                        await transaction.RollbackToSavepointAsync(savepoint, CancellationToken.None);
+                    await transaction.ReleaseSavepointAsync(savepoint, CancellationToken.None);
+                }
+                catch (Exception cleanupError) when (startError is not null)
+                {
+                    startError.Data["CampaignStartSavepointCleanupException"] = cleanupError;
+                }
+            }
+        }
     }
 
     public Task<int> CompleteFinishedCampaignsAsync(CancellationToken ct) =>

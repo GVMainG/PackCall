@@ -68,6 +68,42 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
     }
 
     [PostgresFact]
+    public async Task MixedCampaign_StartPreservesExplicitEmailAndPinsTelegram()
+    {
+        await using var app = await StartRouteApiAsync(
+            [.. BothEmails, ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_API_BASE_URL", "http://localhost:12345")]);
+        using var client = CreateClient(app);
+        await CreateEmailContactAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+        var mixed = await contacts.CreateAsync(Contact.Create(
+            [(ContactChannel.Email, "mixed@example.com"), (ContactChannel.Telegram, "12345")], DateTime.UtcNow), default);
+        var id = await CreateCampaignAsync(client,
+            new[] { new { channel = "email", name = "EmailMockAgnosticHttp" } }, ["email", "telegram"]);
+        await contacts.ReplaceAddressesAsync(mixed.Id,
+            [(ContactChannel.Email, "after@example.com"), (ContactChannel.Telegram, "67890")], default);
+
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var repository = scope.ServiceProvider.GetRequiredService<ICampaignRepository>();
+        Assert.Equal([("email", "EmailMockAgnosticHttp"), ("telegram", null)], await repository.GetRoutesAsync(id, default));
+
+        using var started = await client.PostAsync($"/api/campaigns/{id}/start", null);
+
+        Assert.Equal(HttpStatusCode.OK, started.StatusCode);
+        Assert.Equal([("email", "EmailMockAgnosticHttp"), ("telegram", "telegram-bot")],
+            await repository.GetRoutesAsync(id, default));
+        var deliveries = await db.Deliveries.AsNoTracking().Where(row => row.CampaignId == id)
+            .OrderBy(row => row.Channel).ThenBy(row => row.AddressSnapshot).ToArrayAsync();
+        Assert.Collection(deliveries,
+            email => Assert.Equal((mixed.Id, "email", "EmailMockAgnosticHttp", "mixed@example.com"),
+                (email.ContactId, email.Channel, email.Operator, email.AddressSnapshot)),
+            email => Assert.Equal(("email", "EmailMockAgnosticHttp", "user@example.com"),
+                (email.Channel, email.Operator, email.AddressSnapshot)),
+            telegram => Assert.Equal((mixed.Id, "telegram", "telegram-bot", "12345"),
+                (telegram.ContactId, telegram.Channel, telegram.Operator, telegram.AddressSnapshot)));
+    }
+
+    [PostgresFact]
     public async Task ForeignOrUnknownPair_RejectedBeforeCreation()
     {
         await using var app = await StartRouteApiAsync(LocalEmail);
@@ -172,7 +208,8 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
     {
         using var deadline = new CancellationTokenSource(Timeout);
         var ct = deadline.Token;
-        await using var app = await StartRouteApiAsync(LocalEmail);
+        // Победитель использует локальный Email из PostgresTestBase, проигравший выбирает HTTP.
+        await using var app = await StartRouteApiAsync(HttpEmail);
         using var client = CreateClient(app);
         await CreateEmailContactAsync();
         var id = await CreateCampaignAsync(client);
@@ -193,6 +230,8 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
         Assert.Equal("EmailMockAgnostic", await ReadPinnedOperatorAsync(id));
         Assert.Equal(CampaignStatus.InProgress,
             await db.Campaigns.AsNoTracking().Where(row => row.Id == id).Select(row => row.Status).SingleAsync(ct));
+        var delivery = await db.Deliveries.AsNoTracking().SingleAsync(row => row.CampaignId == id, ct);
+        Assert.Equal(("EmailMockAgnostic", "user@example.com"), (delivery.Operator, delivery.AddressSnapshot));
     }
 
     // Регрессия AB-BA deadlock: конкурентные старт незакреплённого черновика и удаление без барьера.
@@ -254,6 +293,9 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
         var stored = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id);
         Assert.Equal(CampaignStatus.Draft, stored.Status);
         Assert.Null(stored.StartedAt);
+        var delivery = await db.Deliveries.AsNoTracking().SingleAsync(row => row.CampaignId == id);
+        Assert.Equal(("EmailMockAgnosticHttp", "user@example.com", DeliveryStatus.Waiting),
+            (delivery.Operator, delivery.AddressSnapshot, delivery.DeliveryStatus));
     }
 
     [PostgresFact]
@@ -321,7 +363,11 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
         var configuration = new Dictionary<string, string?>
         {
             ["PACKCALL_ENVIRONMENT"] = "test",
-            ["TEST_SENDER_MODE"] = null
+            ["TEST_SENDER_MODE"] = null,
+            ["Operators:telegram-bot:Enabled"] = "false",
+            ["TELEGRAM_SEND_MODE"] = null,
+            ["TELEGRAM_BOT_TOKEN"] = null,
+            ["TELEGRAM_TEST_CHAT_ID"] = null
         };
         foreach (var (key, value) in settings)
             configuration[key] = value;
@@ -350,11 +396,11 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
         await contacts.CreateAsync(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow), default);
     }
 
-    private static async Task<Guid> CreateCampaignAsync(HttpClient client, object? operators = null)
+    private static async Task<Guid> CreateCampaignAsync(HttpClient client, object? operators = null, string[]? channels = null)
     {
         using var response = await client.PostAsJsonAsync("/api/campaigns", new
         {
-            name = "Route", messageText = "text", selection = "all", channels = new[] { "email" }, operators
+            name = "Route", messageText = "text", selection = "all", channels = channels ?? ["email"], operators
         });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
