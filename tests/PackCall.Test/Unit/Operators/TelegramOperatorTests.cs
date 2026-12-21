@@ -5,7 +5,10 @@ using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnostic;
+using PackCall.Operators.Telegram.TelegramBot;
 
 namespace PackCall.Core.Test;
 
@@ -14,15 +17,18 @@ namespace PackCall.Core.Test;
 public class TelegramOperatorTests
 {
     internal static TelegramOperatorSettings Parse(string environment, string? url = null, string? token = null,
-        string? chatId = null) =>
-        TelegramOperatorSettings.Parse(new ConfigurationBuilder().AddInMemoryCollection(
+        string? chatId = null)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string, string?>
             {
                 ["PACKCALL_ENVIRONMENT"] = environment,
                 ["TELEGRAM_API_BASE_URL"] = url,
                 ["TELEGRAM_BOT_TOKEN"] = token,
                 ["TELEGRAM_TEST_CHAT_ID"] = chatId
-            }).Build());
+            }).Build();
+        return TelegramOperatorSettings.Parse(configuration, PackCallConfiguration.ParseEnvironment(configuration));
+    }
 
     [Fact]
     public async Task DisabledTelegramModuleKeepsStartupWithoutTelegram()
@@ -133,7 +139,7 @@ public class TelegramOperatorTests
             ["TELEGRAM_SEND_MODE"] = mode,
             ["TELEGRAM_API_BASE_URL"] = "http://127.0.0.1:8081"
         }).Build();
-        var error = Assert.Throws<PackCallConfigurationException>(() => TelegramOperatorSettings.Parse(configuration));
+        var error = Assert.Throws<PackCallConfigurationException>(() => PackCallConfiguration.ParseEnvironment(configuration));
         Assert.Contains("TELEGRAM_SEND_MODE", error.Message);
         Assert.Contains("PACKCALL_ENVIRONMENT=test|prod", error.Message);
         Assert.Contains("Operators:telegram-bot:Enabled", error.Message);

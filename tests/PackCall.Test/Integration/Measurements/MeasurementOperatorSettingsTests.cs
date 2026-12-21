@@ -6,8 +6,10 @@ using PackCall.Core.Entities;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
-using PackCall.Infrastructure.Sending.Modules;
+using PackCall.Operators;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnostic;
+using PackCall.Operators.Email.EmailMockAgnosticHttp;
 
 namespace PackCall.Core.Test;
 

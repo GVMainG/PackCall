@@ -8,7 +8,7 @@ using PackCall.Core.Exceptions;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators.Telegram.TelegramBot;
 
 public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? allowedChatId = null, ILogger<TelegramSender>? logger = null)
     : IMessageSender, IDisposable

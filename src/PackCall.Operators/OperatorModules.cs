@@ -5,9 +5,8 @@ using PackCall.Core.Channels;
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
-using PackCall.Infrastructure.Hosting;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators;
 
 // Включённые пары операторов; Api читает настроенные маршруты без создания отправителей.
 public sealed class ConfiguredOperators(IReadOnlyList<OperatorKey> keys)
@@ -17,14 +16,6 @@ public sealed class ConfiguredOperators(IReadOnlyList<OperatorKey> keys)
 
 public static class OperatorModules
 {
-    public static Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
-        IConfiguration configuration, OperatorHostRole role, CancellationToken ct = default) =>
-        services.AddOperatorModules(configuration, PackCallConfiguration.ParseEnvironment(configuration), role, ct);
-
-    public static Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
-        IConfiguration configuration, OperatorHostRole role, IReadOnlyList<IOperatorModule> modules, CancellationToken ct = default)
-        => services.AddOperatorModules(configuration, PackCallConfiguration.ParseEnvironment(configuration), role, modules, ct);
-
     public static Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
         IConfiguration configuration, PackCallEnvironment environment, OperatorHostRole role, CancellationToken ct = default) =>
         services.AddOperatorModules(configuration, environment, role, Discover(), ct);
@@ -68,7 +59,7 @@ public static class OperatorModules
             if (!module.IsEnabled(configuration)) continue;
             if (!module.SupportedEnvironments.Contains(environment))
                 throw new PackCallConfigurationException(
-                    $"Operator module {module.Key} is not supported in PACKCALL_ENVIRONMENT={PackCallConfiguration.Name(environment)}.");
+                    $"Operator module {module.Key} is not supported in PACKCALL_ENVIRONMENT={environment.ToString().ToLowerInvariant()}.");
             await module.RegisterAsync(services, configuration, environment, role, ct);
             enabled.Add(module.Key);
             if (module.MeasurementProfile(configuration) is { } profile)
@@ -95,7 +86,7 @@ public static class OperatorModules
     internal static string LegacySenderMode(IConfiguration configuration) =>
         configuration["TEST_SENDER_MODE"]?.Trim().ToLowerInvariant() ?? "";
 
-    private static IReadOnlyList<IOperatorModule> Discover() =>
+    internal static IReadOnlyList<IOperatorModule> Discover() =>
         typeof(OperatorModules).Assembly.GetTypes()
             .Where(type => !type.IsAbstract && !type.IsInterface && typeof(IOperatorModule).IsAssignableFrom(type)
                 && type.GetConstructor(Type.EmptyTypes) is not null)

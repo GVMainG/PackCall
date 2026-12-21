@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PackCall.Core\PackCall.Core.csproj" />
+    <ProjectReference Include="..\..\src\PackCall.Infrastructure\PackCall.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\PackCall.Operators\PackCall.Operators.csproj" />
     <ProjectReference Include="..\..\src\PackCall.Api\PackCall.Api.csproj" />
     <ProjectReference Include="..\..\src\PackCall.Migrator\PackCall.Migrator.csproj" />
   </ItemGroup>

@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
+using PackCall.Core.Hosting;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Journaling;
 using PackCall.Core.Sending;
@@ -11,6 +12,11 @@ using System.Text.Json;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnostic;
+using PackCall.Operators.Email.EmailMockAgnosticHttp;
+using PackCall.Operators.Telegram.TelegramBot;
 
 namespace PackCall.Core.Test;
 
@@ -30,7 +36,7 @@ public class OperatorRegistrationTests : OperatorTestBase
             context.Response.ContentType="application/json";
             await context.Response.WriteAsync(flag ? "{\"result\":\"rejected\",\"code\":\"SimulatedOperatorRejected\"}" : "{\"result\":\"accepted\",\"code\":\"AcceptedByProvider\"}");
         });
-        var settings=TestOperatorSettings.Parse(Config(mode:mode,simulate:simulate.ToString())) with { OperatorUrl=server.Url };
+        var settings=TestOperatorSettings.Parse(Config(mode:mode,simulate:simulate.ToString()), PackCallEnvironment.Test) with { OperatorUrl=server.Url };
         var deliveries=new FakeDeliveryRepository();var campaigns=new FakeCampaignRepository(deliveries);
         var campaign=Campaign.Create("Policy","text");campaign.StatusFromDraftToInProgress();
         await campaigns.Create(campaign,default);
@@ -59,7 +65,7 @@ public class OperatorRegistrationTests : OperatorTestBase
             context.Response.ContentType = "application/json";
             await context.Response.WriteAsync("{\"result\":\"accepted\",\"code\":\"AcceptedByProvider\"}");
         });
-        var settings = TestOperatorSettings.Parse(Config(mode: mode, simulate: "false")) with { OperatorUrl = server.Url };
+        var settings = TestOperatorSettings.Parse(Config(mode: mode, simulate: "false"), PackCallEnvironment.Test) with { OperatorUrl = server.Url };
         var deliveries = new FakeDeliveryRepository(); var campaigns = new FakeCampaignRepository(deliveries);
         var campaign = Campaign.Create("Policy", "text"); campaign.StatusFromDraftToInProgress();
         await campaigns.Create(campaign, default);

@@ -2,7 +2,7 @@ using System.Net.Mail;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators.Email;
 
 internal static class EmailRequestValidation
 {

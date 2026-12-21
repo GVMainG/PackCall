@@ -1,6 +1,6 @@
 using PackCall.Core.Sending;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators.Email.EmailMockAgnostic;
 
 public sealed class MockEmailSender(bool simulateErrors, Func<double>? nextDouble = null) : IMessageSender
 {

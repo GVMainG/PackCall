@@ -9,6 +9,7 @@ using PackCall.Core.Repositorys;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
+using PackCall.Operators.Email;
 
 namespace PackCall.Core.Test;
 

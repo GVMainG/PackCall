@@ -6,9 +6,11 @@ using PackCall.Core.Entities;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
-using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
-using PackCall.Infrastructure.Sending.Modules;
+using PackCall.Operators;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnostic;
+using PackCall.Operators.Email.EmailMockAgnosticHttp;
+using PackCall.Operators.Telegram.TelegramBot;
 
 namespace PackCall.Core.Test;
 
@@ -72,6 +74,30 @@ public class OperatorModuleTests
         await services.AddOperatorModules(BothEmailsAndFakeTelegram(), OperatorHostRole.Worker);
         await using var provider = services.BuildServiceProvider();
         await AssertStableResolution(provider);
+    }
+
+    [Fact]
+    public void BuiltInDiscoveryReadsOnlyOperatorsAssemblyAndIncludesAllBuiltIns()
+    {
+        var modules = OperatorModules.Discover();
+
+        Assert.NotEmpty(modules);
+        Assert.All(modules, module => Assert.Equal("PackCall.Operators", module.GetType().Assembly.GetName().Name));
+        Assert.Contains(modules, module => module is EmailMockAgnosticModule);
+        Assert.Contains(modules, module => module is EmailMockAgnosticHttpModule);
+        Assert.Contains(modules, module => module is TelegramBotModule);
+    }
+
+    [Fact]
+    public async Task DiscoveryIgnoresModuleInConsumerTestAssembly()
+    {
+        var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
+        await services.AddOperatorModules(BothEmailsAndFakeTelegram(), PackCallEnvironment.Test, OperatorHostRole.Worker);
+        await using var provider = services.BuildServiceProvider();
+
+        await AssertStableResolution(provider);
+        Assert.DoesNotContain(provider.GetRequiredService<ConfiguredOperators>().Keys, key => key.Name == "ConsumerOnly");
+        Assert.DoesNotContain(provider.GetRequiredService<IOperatorCatalog>().Routes, route => route.Name == "ConsumerOnly");
     }
 
     [Fact]
@@ -481,6 +507,15 @@ public class OperatorModuleTests
             Registered = true;
             return Task.CompletedTask;
         }
+    }
+
+    public sealed class ConsumerOnlyModule : IOperatorModule
+    {
+        public OperatorKey Key => new(ContactChannel.Email, "ConsumerOnly");
+        public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
+        public bool IsEnabled(IConfiguration configuration) => true;
+        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
+            OperatorHostRole role, CancellationToken ct) => Task.CompletedTask;
     }
 
     private sealed class NamedChannel(string name) : IChannel

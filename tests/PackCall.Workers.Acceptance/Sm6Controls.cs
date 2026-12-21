@@ -5,7 +5,6 @@ using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
-using PackCall.Infrastructure.Sending;
 
 // Only the acceptance host registers these controls. All database work is delegated to the production service.
 sealed class Sm6Controls

@@ -1,7 +1,7 @@
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Sending;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators;
 
 public abstract class TestOperatorException(string code, Outcome outcome) : SendException(code, outcome);
 

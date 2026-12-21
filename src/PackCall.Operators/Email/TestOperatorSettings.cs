@@ -3,15 +3,14 @@ using Microsoft.Extensions.Configuration;
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Hosting;
 
-namespace PackCall.Infrastructure.Hosting;
+namespace PackCall.Operators.Email;
 
 public enum TestSenderMode { Inprocess, Http }
 
 public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErrors, Uri? OperatorUrl = null, TimeSpan? Timeout = null)
 {
-    public static TestOperatorSettings Parse(IConfiguration configuration)
+    public static TestOperatorSettings Parse(IConfiguration configuration, PackCallEnvironment environment)
     {
-        var environment = PackCallConfiguration.ParseEnvironment(configuration);
         if (environment == PackCallEnvironment.Prod)
             throw new PackCallConfigurationException("PACKCALL_ENVIRONMENT=prod is not supported");
         var mode = configuration["TEST_SENDER_MODE"]?.Trim().ToLowerInvariant() switch

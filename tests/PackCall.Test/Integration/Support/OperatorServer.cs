@@ -5,8 +5,8 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnosticHttp;
 
 namespace PackCall.Core.Test;
 

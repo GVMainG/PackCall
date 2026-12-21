@@ -4,7 +4,7 @@ using PackCall.Core.Diagnostics;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators;
 
 public enum OperatorHostRole { Api, Worker }
 

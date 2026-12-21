@@ -2,11 +2,11 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
-using PackCall.Infrastructure.Hosting;
+using PackCall.Operators.ProbeDemo;
 
-namespace PackCall.Infrastructure.Sending.Modules;
+namespace PackCall.Operators.ProbeDemo.ProbeAlpha;
 
-// Образец оператора пробного канала: собственный флаг включения, обнаруживается сканированием Infrastructure.
+// Образец оператора пробного канала: собственный флаг включения, обнаруживается сканированием Operators.
 public sealed class ProbeAlphaModule : IOperatorModule
 {
     public OperatorKey Key => new("probe-demo", "ProbeAlpha");

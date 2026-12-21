@@ -2,7 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Core.Sending;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators;
 
 // Агрегирует DI-регистрации маршрутов: дубль пары от оркестратора и обёртки не удваивает операторов.
 internal sealed class OperatorCatalog(IEnumerable<OperatorRoute> routes) : IOperatorCatalog
@@ -17,7 +17,7 @@ internal sealed class OperatorCatalog(IEnumerable<OperatorRoute> routes) : IOper
 
 public static class OperatorCatalogExtensions
 {
-    // Пару добавляют и оркестратор модулей, и переходные обёртки: тестовые хосты получают каталог без AddOperatorModules.
+    // Пару добавляют оркестратор и тестовые обёртки потребителей.
     public static IServiceCollection AddOperatorRoute(this IServiceCollection services, OperatorKey key, bool enabled)
     {
         services.TryAddSingleton<IOperatorCatalog, OperatorCatalog>();

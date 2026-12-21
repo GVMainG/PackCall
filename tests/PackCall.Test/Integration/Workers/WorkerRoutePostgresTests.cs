@@ -24,6 +24,8 @@ using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.Telegram.TelegramBot;
 using PackCall.Worker.Background;
 using Serilog;
 

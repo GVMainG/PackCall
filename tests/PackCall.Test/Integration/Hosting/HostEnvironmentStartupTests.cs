@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 
 namespace PackCall.Core.Test;
 
@@ -48,6 +49,24 @@ public sealed class HostEnvironmentStartupTests
         Assert.Equal(1, result.ExitCode);
         Assert.Contains(RemovedSwitchMessage, result.Output);
         AssertSafeConfigurationFailure(result.Output);
+    }
+
+    [Fact]
+    public void MigratorOutputAndDepsDoNotContainOperators()
+    {
+        var assembly = HostAssemblyPath("Migrator");
+        Assert.True(File.Exists(assembly), $"Migrator assembly was not found: {assembly}");
+        var directory = Path.GetDirectoryName(assembly)!;
+        Assert.False(File.Exists(Path.Combine(directory, "PackCall.Operators.dll")));
+        Assert.False(File.Exists(Path.Combine(directory, "PackCall.Operators.pdb")));
+
+        var depsPath = Path.Combine(directory, "PackCall.Migrator.deps.json");
+        Assert.True(File.Exists(depsPath), $"Migrator deps were not found: {depsPath}");
+        var deps = File.ReadAllText(depsPath);
+        Assert.DoesNotContain("PackCall.Operators", deps);
+        using var document = JsonDocument.Parse(deps);
+        Assert.DoesNotContain(document.RootElement.GetProperty("libraries").EnumerateObject(),
+            library => library.Name.StartsWith("PackCall.Operators", StringComparison.Ordinal));
     }
 
     private static void AssertSafeConfigurationFailure(string output)

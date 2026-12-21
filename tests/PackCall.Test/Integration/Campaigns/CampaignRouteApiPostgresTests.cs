@@ -17,7 +17,7 @@ using PackCall.Core.Repositorys;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
 using Serilog;
 
 namespace PackCall.Core.Test;

@@ -1,4 +1,4 @@
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators.Telegram.TelegramBot;
 
 public interface ITelegramQuota
 {

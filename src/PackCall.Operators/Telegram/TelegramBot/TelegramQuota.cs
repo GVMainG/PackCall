@@ -1,6 +1,6 @@
 using PackCall.Core.Sending;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators.Telegram.TelegramBot;
 
 public sealed class TelegramQuota(ISendQuotaStore store, long quotaId, TimeSpan interval) : ITelegramQuota
 {

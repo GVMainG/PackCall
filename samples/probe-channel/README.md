@@ -15,15 +15,15 @@
 | Файл образца | Куда копируется | Назначение |
 | --- | --- | --- |
 | `src/PackCall.Core/Channels/ProbeChannel.cs` | `src/PackCall.Core/Channels/` | Стратегия канала `probe-demo`: нормализация адреса (trim, нижний регистр, без пробелов), без лимита текста. Обнаруживается `ChannelRegistry` сканированием сборки Core. |
-| `src/PackCall.Infrastructure/Sending/ProbeSender.cs` | `src/PackCall.Infrastructure/Sending/` | Тестовый отправитель: мгновенное подтверждение `SendResult.Success()`. |
-| `src/PackCall.Infrastructure/Sending/Modules/ProbeAlphaModule.cs` | `src/PackCall.Infrastructure/Sending/Modules/` | Модуль оператора `probe-demo/ProbeAlpha`, флаг `Operators:ProbeAlpha:Enabled`, keyed `IMessageSender` под `OperatorKey`. |
-| `src/PackCall.Infrastructure/Sending/Modules/ProbeBetaModule.cs` | `src/PackCall.Infrastructure/Sending/Modules/` | Модуль оператора `probe-demo/ProbeBeta`, независимый флаг `Operators:ProbeBeta:Enabled`. |
+| `src/PackCall.Operators/ProbeDemo/ProbeSender.cs` | `src/PackCall.Operators/ProbeDemo/` | Тестовый отправитель: мгновенное подтверждение `SendResult.Success()`. |
+| `src/PackCall.Operators/ProbeDemo/ProbeAlpha/ProbeAlphaModule.cs` | `src/PackCall.Operators/ProbeDemo/ProbeAlpha/` | Модуль оператора `probe-demo/ProbeAlpha`, флаг `Operators:ProbeAlpha:Enabled`, keyed `IMessageSender` под `OperatorKey`. |
+| `src/PackCall.Operators/ProbeDemo/ProbeBeta/ProbeBetaModule.cs` | `src/PackCall.Operators/ProbeDemo/ProbeBeta/` | Модуль оператора `probe-demo/ProbeBeta`, независимый флаг `Operators:ProbeBeta:Enabled`. |
 | `config/probe-operators.json` | фрагмент appsettings или переменные окружения | Включение обоих модулей. |
 | `tests/PackCall.Test/Integration/Probe/ProbeChannelPostgresTests.cs` | `tests/PackCall.Test/Integration/Probe/` | Проба: обнаружение канала/операторов, две кампании с явным выбором, эквиваленты SM-2 и SM-6. |
 
 Существующие классы регистрации, точки входа `Api/Program.cs` и `Worker/Program.cs`,
 списки модулей и API править не нужно: канал находится сканированием Core, модули —
-сканированием Infrastructure, ключи — пара `(Channel, Name)` в Keyed DI.
+сканированием сборки Operators, ключи — пара `(Channel, Name)` в Keyed DI.
 
 ## Стоимость расширения: точные контрактные проверки списка каналов
 

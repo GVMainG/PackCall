@@ -2,7 +2,7 @@ using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
 using PackCall.Core.Services;
 using PackCall.Core.Sending;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
 
 namespace PackCall.Core.Test;
 

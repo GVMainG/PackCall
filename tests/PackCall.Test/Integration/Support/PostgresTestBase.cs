@@ -17,7 +17,7 @@ using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators.Email;
 using Serilog;
 using System.Text.Json;
 

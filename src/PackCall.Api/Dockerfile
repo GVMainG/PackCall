@@ -14,6 +14,7 @@ WORKDIR /src
 COPY ["src/PackCall.Api/PackCall.Api.csproj", "src/PackCall.Api/"]
 COPY ["src/PackCall.Core/PackCall.Core.csproj", "src/PackCall.Core/"]
 COPY ["src/PackCall.Infrastructure/PackCall.Infrastructure.csproj", "src/PackCall.Infrastructure/"]
+COPY ["src/PackCall.Operators/PackCall.Operators.csproj", "src/PackCall.Operators/"]
 RUN dotnet restore "./src/PackCall.Api/PackCall.Api.csproj"
 COPY . .
 WORKDIR "/src/src/PackCall.Api"

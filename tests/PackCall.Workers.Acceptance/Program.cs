@@ -11,7 +11,10 @@ using PackCall.Core.Services;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnostic;
+using PackCall.Operators.Email.EmailMockAgnosticHttp;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Worker.Background;
 
@@ -21,13 +24,14 @@ var environment = PackCallConfiguration.ParseEnvironment(builder.Configuration);
 var id = Environment.GetEnvironmentVariable("IDENTITY") ?? $"acceptance-{Guid.NewGuid():N}";
 builder.Services.AddPackCallLogging(builder.Configuration, "Workers.Acceptance", id);
 builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration) + ";Application Name=" + id);
-builder.Services.AddDeliveryProcessing(PackCall.Infrastructure.Hosting.TestOperatorSettings.Parse(builder.Configuration));
+builder.Services.AddDeliveryProcessing();
+await builder.Services.AddOperatorModules(builder.Configuration, environment, OperatorHostRole.Worker);
 // Стенд API закрепляет маршрут в своём режиме, а probe-воркер SM-6 может работать в другом:
 // обе Email-пары объявлены доступными, сценарный отправитель регистрируется под обоими ключами.
 builder.Services.AddOperatorRoute(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"), enabled: true);
 builder.Services.AddOperatorRoute(new OperatorKey(ContactChannel.Email, "EmailMockAgnosticHttp"), enabled: true);
 builder.Services.AddSingleton(new WorkerIdentity(id));
-var settings = TestOperatorSettings.Parse(builder.Configuration);
+var settings = TestOperatorSettings.Parse(builder.Configuration, environment);
 builder.Services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
 IMessageSender CreateSender() => settings.Mode == TestSenderMode.Http
     ? new HttpTestEmailSender(settings) : new MockEmailSender(settings.SimulateErrors);

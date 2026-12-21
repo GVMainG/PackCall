@@ -2,9 +2,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
-using PackCall.Infrastructure.Hosting;
+using PackCall.Operators.ProbeDemo;
 
-namespace PackCall.Infrastructure.Sending.Modules;
+namespace PackCall.Operators.ProbeDemo.ProbeBeta;
 
 // Второй образец оператора пробного канала: независимый флаг и собственный отправитель под ключом-парой.
 public sealed class ProbeBetaModule : IOperatorModule

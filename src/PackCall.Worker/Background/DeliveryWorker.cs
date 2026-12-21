@@ -7,7 +7,6 @@ using PackCall.Core.Entities;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
 using ILogger = Serilog.ILogger;
 
 namespace PackCall.Worker.Background;

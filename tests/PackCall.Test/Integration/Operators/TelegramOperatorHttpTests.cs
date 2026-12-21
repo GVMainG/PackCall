@@ -9,7 +9,8 @@ using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.Telegram.TelegramBot;
 
 namespace PackCall.Core.Test;
 

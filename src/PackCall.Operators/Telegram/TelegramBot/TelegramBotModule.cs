@@ -1,11 +1,11 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using PackCall.Core.Entities;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
-using PackCall.Infrastructure.Hosting;
 
-namespace PackCall.Infrastructure.Sending.Modules;
+namespace PackCall.Operators.Telegram.TelegramBot;
 
 public sealed class TelegramBotModule : IOperatorModule
 {
@@ -42,8 +42,37 @@ public sealed class TelegramBotModule : IOperatorModule
             ? await settings.ValidateLiveEndpointAsync(configuration, _getMe, ct)
             : null;
         var quotaPolicy = QuotaPolicy(settings, liveBot);
-        // Маршрут один раз добавляет оркестратор; обёртка AddTelegramOperator здесь не используется.
+        // Маршрут один раз добавляет оркестратор.
         services.AddTelegramOperatorCore(settings, liveBot, quotaPolicy);
         services.AddKeyedTelegramSender(Key, settings, liveBot, quotaPolicy);
+    }
+}
+
+internal static class TelegramOperatorRegistrationExtensions
+{
+    internal static IServiceCollection AddTelegramOperatorCore(this IServiceCollection services, TelegramOperatorSettings settings,
+        (Uri Endpoint, long BotId)? liveBot, (long QuotaId, TimeSpan Interval) quotaPolicy)
+    {
+        services.AddKeyedTelegramSender(ContactChannel.Telegram, settings, liveBot, quotaPolicy);
+        if (settings.LiveChatId is not null && liveBot is null && settings.Endpoint is null)
+            services.AddSingleton<IChannelOperatorAvailability>(provider =>
+                new KeyedChannelOperatorAvailability(provider.GetRequiredService<IServiceProviderIsKeyedService>(),
+                    telegramLiveConfigured: true));
+        return services;
+    }
+
+    internal static IServiceCollection AddKeyedTelegramSender(this IServiceCollection services, object key,
+        TelegramOperatorSettings settings, (Uri Endpoint, long BotId)? liveBot,
+        (long QuotaId, TimeSpan Interval) quotaPolicy)
+    {
+        if (settings.LiveChatId is { } chatId && liveBot is { } bot)
+            services.AddKeyedSingleton<IMessageSender>(key, (provider, _) =>
+                new TelegramSender(bot.Endpoint, new TelegramQuota(provider.GetRequiredService<ISendQuotaStore>(),
+                    quotaPolicy.QuotaId, quotaPolicy.Interval), chatId, provider.GetRequiredService<ILogger<TelegramSender>>()));
+        else if (settings.Endpoint is { } endpoint)
+            services.AddKeyedSingleton<IMessageSender>(key, (provider, _) =>
+                new TelegramSender(endpoint, new TelegramQuota(provider.GetRequiredService<ISendQuotaStore>(),
+                    quotaPolicy.QuotaId, quotaPolicy.Interval), logger: provider.GetService<ILogger<TelegramSender>>()));
+        return services;
     }
 }

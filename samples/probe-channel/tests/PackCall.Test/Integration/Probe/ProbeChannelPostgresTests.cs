@@ -16,12 +16,14 @@ using PackCall.Api.Controllers;
 using PackCall.Core.Channels;
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
+using PackCall.Core.Hosting;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.ProbeDemo;
 using PackCall.Worker.Background;
 using Serilog;
 
@@ -331,7 +333,8 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
             ["Operators:ProbeBeta:Enabled"] = "true"
         });
         builder.Services.AddStorage(_connectionString).AddCampaignManagement();
-        await builder.Services.AddOperatorModules(builder.Configuration, OperatorHostRole.Api);
+        await builder.Services.AddOperatorModules(builder.Configuration,
+            PackCallConfiguration.ParseEnvironment(builder.Configuration), OperatorHostRole.Api);
         builder.Services.AddSingleton<ILogger>(Log.Logger);
         builder.Services.AddControllers().AddApplicationPart(typeof(ContactsController).Assembly)
             .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -358,7 +361,7 @@ public sealed class ProbeChannelPostgresTests : PostgresTestBase
             ["Operators:ProbeAlpha:Enabled"] = "true",
             ["Operators:ProbeBeta:Enabled"] = "true"
         }).Build();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await services.AddOperatorModules(configuration, PackCallConfiguration.ParseEnvironment(configuration), OperatorHostRole.Worker);
         if (alpha is not null)
         {
             services.RemoveAllKeyed<IMessageSender>(AlphaKey);
