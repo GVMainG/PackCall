@@ -1,9 +1,12 @@
+using System.Diagnostics;
 using System.Text.Json;
 using FakeItEasy;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using PackCall.Core.Entities;
+using PackCall.Core.Exceptions;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Sending;
@@ -15,6 +18,7 @@ namespace PackCall.Core.Test;
 public class TelegramOperatorHttpTests
 {
     private const string SuccessBody = """{"ok":true,"result":{"message_id":1}}""";
+    private const string RateLimitBody = """{"ok":false,"error_code":429,"parameters":{"retry_after":123}}""";
     private static readonly SendRequest Request = TestOperatorTests.Request with
     {
         Channel = ContactChannel.Telegram, Address = "-9223372036854775808", MessageText = "Исходный <текст>\n🚀"
@@ -27,8 +31,8 @@ public class TelegramOperatorHttpTests
         return quota;
     }
 
-    private static TelegramSender Sender(Uri baseUrl, ITelegramQuota? quota = null) =>
-        new(TelegramOperatorTests.Parse("test", baseUrl.AbsoluteUri).Endpoint!, quota ?? Quota());
+    private static TelegramSender Sender(Uri baseUrl, ITelegramQuota? quota = null, ILogger<TelegramSender>? logger = null) =>
+        new(TelegramOperatorTests.Parse("test", baseUrl.AbsoluteUri).Endpoint!, quota ?? Quota(), logger: logger);
 
     [Fact]
     public async Task SendsNumericChatIdAndOriginalTextToFixedEndpoint()
@@ -149,11 +153,12 @@ public class TelegramOperatorHttpTests
         await using var server = await OperatorServer.Start(context =>
         {
             context.Response.StatusCode = 429;
-            return context.Response.WriteAsync("""{"ok":false,"error_code":429,"parameters":{"retry_after":123}}""");
+            return context.Response.WriteAsync(RateLimitBody);
         });
         var quota = Quota();
         var pause = A.CallTo(() => quota.PauseAsync(TimeSpan.FromSeconds(123), A<CancellationToken>._));
-        if (pauseFails) pause.Throws(new Npgsql.NpgsqlException("test-quota-write"));
+        if (pauseFails) pause.Throws(new SendQuotaStoreException("pause", "DatabaseError",
+            new InvalidOperationException("provider-secret-marker")));
         else pause.Returns(Task.CompletedTask);
         using var sender = Sender(server.Url, quota);
 
@@ -163,6 +168,123 @@ public class TelegramOperatorHttpTests
         Assert.Equal(TimeSpan.FromSeconds(123), result.RetryAfter);
         A.CallTo(() => quota.WaitForPermitAsync(A<CancellationToken>._)).MustHaveHappenedOnceExactly();
         pause.MustHaveHappenedOnceExactly();
+    }
+
+    [Fact]
+    public async Task PermissionFailureSkipsHttpAndPropagatesStoreError()
+    {
+        var calls = 0;
+        await using var server = await OperatorServer.Start(context =>
+        {
+            Interlocked.Increment(ref calls);
+            return context.Response.WriteAsync(SuccessBody);
+        });
+        var quota = A.Fake<ITelegramQuota>(options => options.Strict());
+        var failure = new SendQuotaStoreException("wait", "DatabaseError",
+            new InvalidOperationException("provider-secret-marker"));
+        A.CallTo(() => quota.WaitForPermitAsync(A<CancellationToken>._)).Throws(failure);
+        using var sender = Sender(server.Url, quota);
+
+        var error = await Assert.ThrowsAsync<SendQuotaStoreException>(() => sender.SendAsync(Request, default));
+
+        Assert.Same(failure, error);
+        Assert.Equal(0, Volatile.Read(ref calls));
+        A.CallTo(() => quota.PauseAsync(A<TimeSpan>._, A<CancellationToken>._)).MustNotHaveHappened();
+    }
+
+    [Fact]
+    public async Task PermissionCancellationKeepsCallerTokenAndSkipsHttp()
+    {
+        var calls = 0;
+        await using var server = await OperatorServer.Start(context =>
+        {
+            Interlocked.Increment(ref calls);
+            return context.Response.WriteAsync(SuccessBody);
+        });
+        var quota = A.Fake<ITelegramQuota>(options => options.Strict());
+        A.CallTo(() => quota.WaitForPermitAsync(A<CancellationToken>._))
+            .ReturnsLazily((CancellationToken token) => Task.Delay(Timeout.InfiniteTimeSpan, token));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        using var sender = Sender(server.Url, quota);
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sender.SendAsync(Request, cts.Token));
+
+        Assert.Equal(cts.Token, error.CancellationToken);
+        Assert.Equal(0, Volatile.Read(ref calls));
+    }
+
+    [Fact]
+    public async Task SharedPauseStoreFailureLogsDeliveryIdAndSafeReasonWithoutProviderText()
+    {
+        await using var server = await OperatorServer.Start(context =>
+        {
+            context.Response.StatusCode = 429;
+            return context.Response.WriteAsync(RateLimitBody);
+        });
+        const string secret = "provider-secret-marker";
+        var quota = Quota();
+        A.CallTo(() => quota.PauseAsync(TimeSpan.FromSeconds(123), A<CancellationToken>._))
+            .Throws(new SendQuotaStoreException("pause", "DatabaseError", new InvalidOperationException(secret)));
+        var logger = new RecordingLogger<TelegramSender>();
+        using var sender = Sender(server.Url, quota, logger);
+
+        var result = await sender.SendAsync(Request, default);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(TimeSpan.FromSeconds(123), result.RetryAfter);
+        var warning = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Contains(Request.DeliveryId.ToString(), warning.Message);
+        Assert.Contains("DatabaseError", warning.Message);
+        Assert.DoesNotContain(secret, warning.Message);
+        Assert.DoesNotContain("Npgsql", warning.Message);
+        Assert.Null(warning.Exception);
+    }
+
+    [Fact]
+    public async Task SharedPauseTimeoutLogsTimeoutAndPreservesRetryAfter()
+    {
+        await using var server = await OperatorServer.Start(context =>
+        {
+            context.Response.StatusCode = 429;
+            return context.Response.WriteAsync(RateLimitBody);
+        });
+        var quota = Quota();
+        A.CallTo(() => quota.PauseAsync(TimeSpan.FromSeconds(123), A<CancellationToken>._))
+            .ReturnsLazily((TimeSpan _, CancellationToken token) => Task.Delay(Timeout.InfiniteTimeSpan, token));
+        var logger = new RecordingLogger<TelegramSender>();
+        using var sender = Sender(server.Url, quota, logger);
+
+        var started = Stopwatch.GetTimestamp();
+        var result = await sender.SendAsync(Request, default);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(TimeSpan.FromSeconds(123), result.RetryAfter);
+        Assert.True(Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(4));
+        var warning = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Contains(Request.DeliveryId.ToString(), warning.Message);
+        Assert.Contains("Timeout", warning.Message);
+        Assert.Null(warning.Exception);
+        A.CallTo(() => quota.PauseAsync(TimeSpan.FromSeconds(123), A<CancellationToken>._))
+            .MustHaveHappenedOnceExactly();
+    }
+
+    [Fact]
+    public async Task SharedPauseCancellationOutsideOwnDeadlineIsNotSwallowed()
+    {
+        await using var server = await OperatorServer.Start(context =>
+        {
+            context.Response.StatusCode = 429;
+            return context.Response.WriteAsync(RateLimitBody);
+        });
+        var quota = Quota();
+        using var external = new CancellationTokenSource();
+        A.CallTo(() => quota.PauseAsync(TimeSpan.FromSeconds(123), A<CancellationToken>._))
+            .Throws(new OperationCanceledException(external.Token));
+        using var sender = Sender(server.Url, quota);
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sender.SendAsync(Request, default));
+
+        Assert.Equal(external.Token, error.CancellationToken);
     }
 
     [Theory]
@@ -221,6 +343,19 @@ public class TelegramOperatorHttpTests
         Assert.Equal("TestOperatorTimeout", error.Message);
         Assert.Null(error.InnerException);
     }
+
+    private sealed class RecordingLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception), exception));
+    }
 }
 
 // F9: разрешённый чат должен доходить до отправителя через DI-фабрику под обоими ключами.
@@ -256,5 +391,7 @@ public class TelegramOperatorDiTests : PostgresTestBase
 
         Assert.Equal(SendResult.Success(), await pairSender.SendAsync(foreign with { Address = "12345" }, default));
         Assert.Equal(1, Volatile.Read(ref requests));
+        Assert.Equal(777L, await db.Database.SqlQuery<long>(
+            $"SELECT bot_id AS \"Value\" FROM telegram_bot_quotas").SingleAsync());
     }
 }

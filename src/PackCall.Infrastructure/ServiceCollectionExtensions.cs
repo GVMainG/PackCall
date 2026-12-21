@@ -20,6 +20,7 @@ namespace PackCall.Infrastructure
             ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
             services.AddDbContextFactory<AppDbContext>(options => options.UseNpgsql(connectionString,
                 postgres => postgres.CommandTimeout(30)));
+            services.TryAddSingleton<ISendQuotaStore, PostgresSendQuotaStore>();
             return services;
         }
 
@@ -78,16 +79,18 @@ namespace PackCall.Infrastructure
         public static IServiceCollection AddTelegramOperator(this IServiceCollection services, Hosting.TelegramOperatorSettings settings,
             (Uri Endpoint, long BotId)? liveBot = null)
         {
-            services.AddOperatorRoute(new Sending.Modules.TelegramBotModule().Key, enabled: true);
-            services.AddTelegramOperatorCore(settings, liveBot);
-            return services.AddKeyedTelegramSender(new Sending.Modules.TelegramBotModule().Key, settings, liveBot);
+            var module = new Sending.Modules.TelegramBotModule();
+            services.AddOperatorRoute(module.Key, enabled: true);
+            var quotaPolicy = Sending.Modules.TelegramBotModule.QuotaPolicy(settings, liveBot);
+            services.AddTelegramOperatorCore(settings, liveBot, quotaPolicy);
+            return services.AddKeyedTelegramSender(module.Key, settings, liveBot, quotaPolicy);
         }
 
         // Маршрут добавляет оркестратор модулей или публичная обёртка — ровно один раз на путь регистрации.
         internal static IServiceCollection AddTelegramOperatorCore(this IServiceCollection services, Hosting.TelegramOperatorSettings settings,
-            (Uri Endpoint, long BotId)? liveBot)
+            (Uri Endpoint, long BotId)? liveBot, (long QuotaId, TimeSpan Interval) quotaPolicy)
         {
-            services.AddKeyedTelegramSender(ContactChannel.Telegram, settings, liveBot);
+            services.AddKeyedTelegramSender(ContactChannel.Telegram, settings, liveBot, quotaPolicy);
             if (settings.LiveChatId is not null && liveBot is null && settings.Endpoint is null)
                 services.AddSingleton<IChannelOperatorAvailability>(provider =>
                     new KeyedChannelOperatorAvailability(provider.GetRequiredService<IServiceProviderIsKeyedService>(),
@@ -96,16 +99,17 @@ namespace PackCall.Infrastructure
         }
 
         internal static IServiceCollection AddKeyedTelegramSender(this IServiceCollection services, object key,
-            Hosting.TelegramOperatorSettings settings, (Uri Endpoint, long BotId)? liveBot)
+            Hosting.TelegramOperatorSettings settings, (Uri Endpoint, long BotId)? liveBot,
+            (long QuotaId, TimeSpan Interval) quotaPolicy)
         {
             if (settings.LiveChatId is { } chatId && liveBot is { } bot)
                 services.AddKeyedSingleton<IMessageSender>(key, (provider, _) =>
-                    new TelegramSender(bot.Endpoint, new PostgresTelegramQuota(provider.GetRequiredService<IDbContextFactory<AppDbContext>>(),
-                        bot.BotId), chatId, provider.GetRequiredService<ILogger<TelegramSender>>()));
+                    new TelegramSender(bot.Endpoint, new TelegramQuota(provider.GetRequiredService<ISendQuotaStore>(),
+                        quotaPolicy.QuotaId, quotaPolicy.Interval), chatId, provider.GetRequiredService<ILogger<TelegramSender>>()));
             else if (settings.Endpoint is { } endpoint)
                 services.AddKeyedSingleton<IMessageSender>(key, (provider, _) =>
-                    new TelegramSender(endpoint, new PostgresTelegramQuota(provider.GetRequiredService<IDbContextFactory<AppDbContext>>(),
-                        botId: 0), logger: provider.GetService<ILogger<TelegramSender>>()));
+                    new TelegramSender(endpoint, new TelegramQuota(provider.GetRequiredService<ISendQuotaStore>(),
+                        quotaPolicy.QuotaId, quotaPolicy.Interval), logger: provider.GetService<ILogger<TelegramSender>>()));
             return services;
         }
     }

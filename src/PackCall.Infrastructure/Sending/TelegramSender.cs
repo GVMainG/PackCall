@@ -3,8 +3,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
-using Npgsql;
 using PackCall.Core.Entities;
+using PackCall.Core.Exceptions;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure.Hosting;
 
@@ -41,11 +41,13 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
             {
                 await quota.PauseAsync(retryAfter, persistDeadline.Token);
             }
-            catch (Exception error) when (error is NpgsqlException or TimeoutException ||
+            catch (Exception error) when (error is SendQuotaStoreException ||
                 error is OperationCanceledException && persistDeadline.IsCancellationRequested)
             {
                 // Даже при сбое общей паузы передаём подтверждённый retry_after для записи срока этой доставки.
-                logger?.LogWarning("TelegramQuotaPauseFailed: доставка {DeliveryId}", request.DeliveryId);
+                var reason = error is SendQuotaStoreException storeError ? storeError.Reason : "Timeout";
+                logger?.LogWarning("TelegramQuotaPauseFailed: доставка {DeliveryId}, причина {Reason}",
+                    request.DeliveryId, reason);
             }
         }
         return result;

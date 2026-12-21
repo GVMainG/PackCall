@@ -51,7 +51,11 @@ public sealed class TelegramOperatorSettings
         return new(endpoint.Uri);
     }
 
-    public async Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration, CancellationToken ct = default)
+    public Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration, CancellationToken ct = default) =>
+        ValidateLiveEndpointAsync(configuration, TelegramSender.VerifyBotAsync, ct);
+
+    internal async Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration,
+        Func<Uri, CancellationToken, Task<long>> getMe, CancellationToken ct = default)
     {
         if (LiveChatId is null) return null;
 
@@ -60,7 +64,7 @@ public sealed class TelegramOperatorSettings
             throw new PackCallConfigurationException("TelegramInvalidBotToken");
 
         var endpoint = new Uri($"{OfficialBaseUrl}/bot{token}/sendMessage");
-        var botId = await TelegramSender.VerifyBotAsync(new Uri(endpoint, "getMe"), ct);
+        var botId = await getMe(new Uri(endpoint, "getMe"), ct);
         return (endpoint, botId);
     }
 }

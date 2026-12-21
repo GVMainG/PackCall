@@ -152,6 +152,7 @@ public class OperatorRegistrationTests : OperatorTestBase
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<IDeliveryRepository>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<ICampaignService>());
         Assert.False(scope.ServiceProvider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Email));
+        Assert.IsType<PostgresSendQuotaStore>(scope.ServiceProvider.GetRequiredService<ISendQuotaStore>());
     }
 }
 
@@ -173,6 +174,7 @@ public class OperatorRegistrationPostgresTests : PostgresTestBase
         AddServices(services);
         services.AddTelegramOperator(TelegramOperatorTests.Parse("test", server.Url.AbsoluteUri));
         await using var provider = services.BuildServiceProvider();
+        Assert.IsType<PostgresSendQuotaStore>(provider.GetRequiredService<ISendQuotaStore>());
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(new OperatorKey(ContactChannel.Telegram, "telegram-bot")));
         await using var scope = provider.CreateAsyncScope();
