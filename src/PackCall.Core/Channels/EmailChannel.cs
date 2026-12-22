@@ -7,7 +7,7 @@ namespace PackCall.Core.Channels;
 public sealed class EmailChannel : IChannel
 {
     public string Name => ContactChannel.Email;
-    public int? MaxMessageLength => null;
+    public string? ValidateMessage(string text) => null;
 
     public string NormalizeAddress(string? address)
     {

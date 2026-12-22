@@ -7,7 +7,7 @@ public sealed class ProbeChannel : IChannel
 {
     public string Name => "probe-demo";
 
-    public int? MaxMessageLength => null;
+    public string? ValidateMessage(string text) => null;
 
     public string NormalizeAddress(string? address)
     {

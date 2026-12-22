@@ -105,9 +105,12 @@ public sealed class ChannelRegistryTests
         Assert.Throws<ContactValidationException>(() => new TelegramChannel().NormalizeAddress(address));
 
     [Fact]
-    public void MessageLimitsArePerChannel()
+    public void MessageRulesArePerChannel()
     {
-        Assert.Null(new EmailChannel().MaxMessageLength);
-        Assert.Equal(4096, new TelegramChannel().MaxMessageLength);
+        var boundary = new string('t', 4095) + "😀";
+        var telegram = new TelegramChannel();
+        Assert.Null(telegram.ValidateMessage(boundary));
+        Assert.Contains("4096 символов", telegram.ValidateMessage(boundary + "t"));
+        Assert.Null(new EmailChannel().ValidateMessage(boundary + "t"));
     }
 }

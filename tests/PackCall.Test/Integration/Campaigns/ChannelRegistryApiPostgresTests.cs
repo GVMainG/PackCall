@@ -128,7 +128,7 @@ public sealed class ChannelRegistryApiPostgresTests : PostgresTestBase
 internal sealed class ProbeChannel(string name = "probe", Func<string?, string>? normalize = null) : IChannel
 {
     public string Name => name;
-    public int? MaxMessageLength => null;
+    public string? ValidateMessage(string text) => null;
 
     public string NormalizeAddress(string? address)
     {

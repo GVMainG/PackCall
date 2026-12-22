@@ -1,6 +1,6 @@
 namespace PackCall.Core.Channels;
 
-// Стратегия канала: имя, нормализация адреса и лимит текста в скалярных значениях Unicode.
+// Стратегия канала: имя, нормализация адреса и проверка текста сообщения.
 public interface IChannel
 {
     string Name { get; }
@@ -8,6 +8,6 @@ public interface IChannel
     // Бросает ContactValidationException, если адрес недопустим.
     string NormalizeAddress(string? address);
 
-    // null — без лимита.
-    int? MaxMessageLength { get; }
+    // Получает текст после общих проверок. Возвращает причину отказа или null.
+    string? ValidateMessage(string text);
 }

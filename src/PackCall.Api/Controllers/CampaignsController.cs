@@ -70,6 +70,11 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
             ModelState.AddModelError("contactIds", CampaignContactsNotFoundException.Reason);
             return ValidationProblem(ModelState);
         }
+        catch (CampaignMessageValidationException error)
+        {
+            ModelState.AddModelError(nameof(CreateCampaignRequest.MessageText), error.Reason);
+            return ValidationProblem(ModelState);
+        }
         catch (ArgumentException error)
         {
             ModelState.AddModelError("operators", error.Message);
@@ -86,8 +91,9 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
     [HttpPatch("{id:guid}")]
     [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status200OK)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json",
-        Description = "Ошибка валидации: новый текст превышает лимит сохранённого канала (errors.messageText), " +
-            "имя или текст состоят только из пробелов (errors.name или errors.messageText). " +
+        Description = "Ошибка валидации. Новый текст должен содержать непробельные символы, быть корректным Unicode, " +
+            "не содержать U+0000 и удовлетворять правилам сохранённых каналов (errors.messageText). " +
+            "Имя должно содержать непробельные символы (errors.name). " +
             "Если ни одного поля не указано, возвращается ProblemDetails без errors.")]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]

@@ -43,8 +43,6 @@ public sealed record CreateCampaignRequest : IValidatableObject
     {
         if (Name.Contains('\0'))
             yield return new("Название кампании содержит нулевой символ.", [nameof(Name)]);
-        if (MessageText.Contains('\0'))
-            yield return new("Текст сообщения содержит нулевой символ.", [nameof(MessageText)]);
         if (Selection == "all" && ContactIds is not null)
             yield return new("В режиме all поле contactIds должно отсутствовать или быть равно null.", [nameof(ContactIds)]);
         if (Selection == "contactIds" && ContactIds is null)
@@ -52,14 +50,6 @@ public sealed record CreateCampaignRequest : IValidatableObject
         var names = ChannelRegistry.Names;
         if (Channels.Any(channel => channel is null || !names.Contains(channel, StringComparer.Ordinal)))
             yield return new($"Допустимые каналы: {FormatNames(names)}.", [nameof(Channels)]);
-        foreach (var channel in Channels.Distinct(StringComparer.Ordinal))
-        {
-            if (channel is null || !names.Contains(channel, StringComparer.Ordinal))
-                continue;
-            if (ChannelRegistry.Resolve(channel).MaxMessageLength is { } limit &&
-                MessageText.EnumerateRunes().Count() > limit)
-                yield return new($"Для {channel} текст сообщения должен содержать не более {limit} символов.", [nameof(MessageText)]);
-        }
         if (Operators is null)
             yield break;
 

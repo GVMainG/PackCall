@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Services;
@@ -114,23 +115,24 @@ public sealed class ChannelsApiPostgresTests : PostgresTestBase
         using var client = CreateClient(app);
         await using var scope = _provider!.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var invalid = new (string? Name, string? Text, string Reason)[]
+        var overBoundary = new string('t', 4096) + "😀";
+        var invalid = new (string? Name, string? Text, string Channel, string Reason)[]
         {
-            (null, "text", "Укажите название"), ("", "text", "Укажите название"),
-            (" \t", "text", "Укажите название"), (new string('n', 256), "text", "255 символов"),
-            ("name", null, "Укажите текст"), ("name", "", "Укажите текст"),
-            ("name", " \t", "Укажите текст"), ("name", new string('t', 4097), "4096 символов"),
-            ("na\0me", "text", "нулевой символ"), ("name", "te\0xt", "нулевой символ")
+            (null, "text", "email", "Укажите название"), ("", "text", "email", "Укажите название"),
+            (" \t", "text", "email", "Укажите название"), (new string('n', 256), "text", "email", "255 символов"),
+            ("name", null, "email", "Укажите текст"), ("name", "", "email", "Укажите текст"),
+            ("name", " \t", "email", "Укажите текст"), ("name", overBoundary, "telegram", "4096 символов"),
+            ("na\0me", "text", "email", "нулевой символ"), ("name", "te\0xt", "email", "нулевой символ")
         };
-        foreach (var (name, messageText, reason) in invalid)
+        foreach (var (name, messageText, channel, reason) in invalid)
         {
             using var response = await client.PostAsJsonAsync("/api/campaigns",
-                new { name, messageText, selection = "all", channels = new[] { "telegram" } });
+                new { name, messageText, selection = "all", channels = new[] { channel } });
             await AssertBadRequest(response, reason, db);
         }
         using var mixed = await client.PostAsJsonAsync("/api/campaigns", new
         {
-            name = "Mixed channels", messageText = new string('t', 4097), selection = "all",
+            name = "Mixed channels", messageText = overBoundary, selection = "all",
             channels = new[] { "email", "telegram" }
         });
         await AssertBadRequest(mixed, "4096 символов", db);
@@ -138,7 +140,7 @@ public sealed class ChannelsApiPostgresTests : PostgresTestBase
         // Повторяющийся канал учитывается один раз: одно сообщение о лимите.
         using var duplicated = await client.PostAsJsonAsync("/api/campaigns", new
         {
-            name = "Duplicate channels", messageText = new string('t', 4097), selection = "all",
+            name = "Duplicate channels", messageText = overBoundary, selection = "all",
             channels = new[] { "telegram", "telegram" }
         });
         Assert.Equal(HttpStatusCode.BadRequest, duplicated.StatusCode);
@@ -165,6 +167,33 @@ public sealed class ChannelsApiPostgresTests : PostgresTestBase
         Assert.Equal(2, await db.Campaigns.CountAsync());
         Assert.False(await db.CampaignContacts.AnyAsync());
         Assert.False(await db.Deliveries.AnyAsync());
+    }
+
+    [PostgresFact]
+    public async Task PostRejectsUnknownOperatorBeforeCallingMessageRule()
+    {
+        var format = new FormatChannel();
+        using var registration = ChannelRegistry.Register(format);
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        using var response = await client.PostAsJsonAsync("/api/campaigns", new
+        {
+            name = "Campaign", messageText = "text", selection = "all",
+            channels = new[] { format.Name, ContactChannel.Email },
+            operators = new[] { new { channel = format.Name, name = "unknown" } }
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var error = Assert.Single(problem.GetProperty("errors").EnumerateObject());
+        Assert.Equal("operators", error.Name);
+        Assert.Contains("Неизвестная пара оператора", Assert.Single(error.Value.EnumerateArray()).GetString());
+        Assert.Equal(0, format.ValidationCount);
+        await AssertEmptyCampaigns(db);
     }
 
     [PostgresTheory]
