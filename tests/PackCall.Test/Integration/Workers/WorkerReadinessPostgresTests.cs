@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,6 +25,7 @@ namespace PackCall.Core.Test;
 public sealed class WorkerReadinessPostgresTests : PostgresTestBase
 {
     private static readonly OperatorKey LocalKey = new(ContactChannel.Email, "EmailMockAgnostic");
+    private static readonly OperatorKey HttpKey = new(ContactChannel.Email, "EmailMockAgnosticHttp");
     private static readonly OperatorKey TelegramKey = new(ContactChannel.Telegram, "telegram-bot");
     private static readonly TimeSpan QuotaInterval = TimeSpan.FromMilliseconds(33.5);
 
@@ -271,9 +274,163 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
         await fixedHost.StopAsync().WaitAsync(Timeout);
     }
 
+    // E09-REQ-31: после смены конфигурации старую доставку обслуживает только исходный Email-модуль.
+    [PostgresTheory]
+    [InlineData("inprocess")]
+    [InlineData("http")]
+    public async Task LegacyEmailWaitsForOriginalOperatorAcrossWorkerRestarts(string originalMode)
+    {
+        const string restoredWorker = "legacy-restored-worker";
+        var usesHttp = originalMode == "http";
+        await PrepareSchemaGateAsync("test");
+        var campaignId = await CreateStartedCampaignAsync();
+        var deliveryId = await DeliveryIdAsync(campaignId);
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var deliveries = db.Deliveries.Where(row => row.Id == deliveryId);
+        var routes = db.CampaignChannels.Where(row => row.CampaignId == campaignId);
+        Assert.Equal(1, await deliveries.ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Operator, (string?)null)));
+        Assert.Equal(1, await routes.ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Operator, (string?)null)));
+
+        var original = await ReadDelivery(deliveryId);
+        Assert.Equal(DeliveryStatus.Waiting, original.DeliveryStatus);
+        Assert.Null(original.WorkerId);
+        Assert.Null(original.LockExpiresAt);
+        Assert.Null(original.Operator);
+        var originalJournal = await Journal(deliveryId);
+        var localCalls = 0;
+        var httpCalls = new ConcurrentQueue<(string Method, string? Path, JsonElement Body)>();
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            using var request = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
+            httpCalls.Enqueue((context.Request.Method, context.Request.Path.Value, request.RootElement.Clone()));
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync("""{"result":"accepted","code":"AcceptedByProvider"}""", context.RequestAborted);
+        });
+
+        await CheckIdleWorkerAsync(EmailConfig(mode: null, localEnabled: !usesHttp, httpEnabled: usesHttp),
+            "legacy-unknown-worker", usesHttp ? HttpKey : LocalKey);
+        await CheckIdleWorkerAsync(EmailConfig(originalMode, localEnabled: usesHttp, httpEnabled: !usesHttp),
+            "legacy-alternative-worker", usesHttp ? LocalKey : HttpKey);
+
+        var campaigns = GetCampaignService(scope);
+        Assert.Equal(CampaignStatus.Paused, (await campaigns.PauseCampaignAsync(campaignId, default)).Status);
+        var processGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restoredProbe = new ReadinessProbe { ProcessGate = processGate };
+        using (var host = await CreateWorkerAsync(EmailConfig(originalMode, localEnabled: true, httpEnabled: true),
+            restoredProbe, restoredWorker))
+        {
+            try
+            {
+                await host.StartAsync().WaitAsync(Timeout);
+                Assert.Equal([LocalKey, HttpKey], host.Services.GetRequiredService<ConfiguredOperators>().Keys);
+                await AssertIdleAfterPollAsync(restoredProbe);
+
+                Assert.Equal(CampaignStatus.InProgress, (await campaigns.ResumeCampaignAsync(campaignId, default)).Status);
+                await WaitUntilAsync(() => Task.FromResult(restoredProbe.Count("capture") > 0), Timeout);
+                var captured = await ReadDelivery(deliveryId);
+                Assert.Equal(DeliveryStatus.InProgress, captured.DeliveryStatus);
+                Assert.Equal(restoredWorker, captured.WorkerId);
+                Assert.NotNull(captured.LockExpiresAt);
+                Assert.Null(captured.Operator);
+
+                processGate.SetResult();
+                await WaitUntilAsync(() => Task.FromResult(restoredProbe.Count("process-complete") > 0), Timeout);
+            }
+            finally
+            {
+                await host.StopAsync().WaitAsync(Timeout);
+            }
+        }
+
+        Assert.Equal(1, restoredProbe.Count("capture"));
+        Assert.Equal(usesHttp ? 0 : 1, Volatile.Read(ref localCalls));
+        if (usesHttp)
+        {
+            var request = Assert.Single(httpCalls);
+            Assert.Equal(("POST", "/v1/email/send"), (request.Method, request.Path));
+            Assert.Equal(deliveryId, request.Body.GetProperty("delivery_id").GetGuid());
+            Assert.Equal(campaignId, request.Body.GetProperty("campaign_id").GetGuid());
+            Assert.Equal(original.ContactId, request.Body.GetProperty("recipient_id").GetGuid());
+            Assert.Equal(original.AddressSnapshot, request.Body.GetProperty("recipient_email").GetString());
+        }
+        else
+        {
+            Assert.Empty(httpCalls);
+        }
+
+        var stored = await ReadDelivery(deliveryId);
+        Assert.Equal(deliveryId, await DeliveryIdAsync(campaignId));
+        Assert.Equal((original.Id, original.CampaignId, original.ContactId, original.Channel, original.AddressSnapshot, original.CreatedAt),
+            (stored.Id, stored.CampaignId, stored.ContactId, stored.Channel, stored.AddressSnapshot, stored.CreatedAt));
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.NotNull(stored.CompletedAt);
+        Assert.Null(stored.WorkerId);
+        Assert.Null(stored.LockExpiresAt);
+        Assert.Null(stored.Operator);
+        Assert.Null(await routes.Select(row => row.Operator).SingleAsync());
+
+        using var journal = JsonDocument.Parse(await Journal(deliveryId));
+        var terminal = Assert.Single(journal.RootElement.EnumerateArray(), entry =>
+            entry.GetProperty("new_status").GetInt32() is (int)DeliveryStatus.Sent or (int)DeliveryStatus.Failed);
+        Assert.Equal((int)DeliveryStatus.Sent, terminal.GetProperty("new_status").GetInt32());
+        Assert.Equal((int)DeliveryStatus.InProgress, terminal.GetProperty("previous_status").GetInt32());
+        Assert.Equal("AcceptedByProvider", terminal.GetProperty("operator_result").GetString());
+        Assert.Equal(restoredWorker, terminal.GetProperty("worker_id").GetString());
+
+        IConfiguration EmailConfig(string? mode, bool localEnabled, bool httpEnabled) => Config(PackCallEnvironment.Test,
+            ("TEST_SENDER_MODE", mode),
+            ("Operators:email:EmailMockAgnostic:Enabled", localEnabled ? "true" : "false"),
+            ("Operators:email:EmailMockAgnostic:SimulateErrors", "true"),
+            ("Operators:email:EmailMockAgnosticHttp:Enabled", httpEnabled ? "true" : "false"),
+            ("Operators:email:EmailMockAgnosticHttp:Url", server.Url.ToString()));
+
+        Task<IHost> CreateWorkerAsync(IConfiguration configuration, ReadinessProbe probe, string workerId) =>
+            BuildHostAsync(configuration, PackCallEnvironment.Test, modules: null, configureServices: services =>
+            {
+                AddProbe(services, probe);
+                services.AddKeyedSingleton<Func<double>>(LocalKey, ObserveLocalSend);
+                services.AddKeyedSingleton<Func<double>>(ContactChannel.Email, ObserveLocalSend);
+            }, workerId: workerId);
+
+        double ObserveLocalSend()
+        {
+            Interlocked.Increment(ref localCalls);
+            return 0.5;
+        }
+
+        async Task CheckIdleWorkerAsync(IConfiguration configuration, string workerId, OperatorKey enabledPair)
+        {
+            var probe = new ReadinessProbe();
+            using var host = await CreateWorkerAsync(configuration, probe, workerId);
+            try
+            {
+                await host.StartAsync().WaitAsync(Timeout);
+                Assert.Equal(enabledPair, Assert.Single(host.Services.GetRequiredService<ConfiguredOperators>().Keys));
+                await AssertIdleAfterPollAsync(probe);
+            }
+            finally
+            {
+                await host.StopAsync().WaitAsync(Timeout);
+            }
+        }
+
+        async Task AssertIdleAfterPollAsync(ReadinessProbe probe)
+        {
+            await WaitUntilAsync(() => Task.FromResult(probe.Count("capture-complete") > 0), Timeout);
+            Assert.Equal(0, probe.Count("capture"));
+            Assert.Equal(Snapshot(original), Snapshot(await ReadDelivery(deliveryId)));
+            Assert.Equal(originalJournal, await Journal(deliveryId));
+            Assert.Null(await routes.Select(row => row.Operator).SingleAsync());
+            Assert.Equal(0, Volatile.Read(ref localCalls));
+            Assert.Empty(httpCalls);
+        }
+    }
+
     private async Task<IHost> BuildHostAsync(IConfiguration configuration, PackCallEnvironment environment,
         IReadOnlyList<IOperatorModule>? modules, Action<IServiceCollection>? afterOperators = null,
-        Action<IServiceCollection>? beforeGate = null, Action<IServiceCollection>? configureServices = null)
+        Action<IServiceCollection>? beforeGate = null, Action<IServiceCollection>? configureServices = null,
+        string workerId = "readiness-worker")
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [] });
         builder.ConfigureContainer(new DefaultServiceProviderFactory(new ServiceProviderOptions { ValidateScopes = true }));
@@ -281,7 +438,7 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
         services.AddLogging();
         services.AddSingleton<ILogger>(new LoggerConfiguration().MinimumLevel.Warning().CreateLogger());
         services.AddStorage(_connectionString);
-        services.AddSingleton(new WorkerIdentity("readiness-worker"));
+        services.AddSingleton(new WorkerIdentity(workerId));
         services.AddDeliveryProcessing();
         configureServices?.Invoke(services);
         if (modules is null)
@@ -413,6 +570,7 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
         private readonly Dictionary<string, int> _counts = [];
 
         public TaskCompletionSource? CaptureGate { get; set; }
+        public TaskCompletionSource? ProcessGate { get; init; }
 
         public void Record(string name)
         {
@@ -445,10 +603,16 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
             var captured = await inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, channel, excludeChannel);
             // Пустые опросы очереди после обработки не являются захватом.
             if (captured.Count > 0) probe.Record("capture");
+            probe.Record("capture-complete");
             return captured;
         }
 
-        public Task ProcessAsync(Delivery delivery, CancellationToken ct) => inner.ProcessAsync(delivery, ct);
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
+        {
+            if (probe.ProcessGate is { } gate) await gate.Task.WaitAsync(ct);
+            await inner.ProcessAsync(delivery, ct);
+            probe.Record("process-complete");
+        }
 
         public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct)
         {
