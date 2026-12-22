@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using PackCall.Core.Diagnostics;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Hosting;
@@ -20,12 +21,13 @@ public sealed class DeliveryWorker : BackgroundService
     private readonly string _workerId;
     private readonly TimeProvider _timeProvider;
     private readonly IChannelOperatorAvailability? _operators;
+    private readonly IOperatorCatalog? _catalog;
 
     public DeliveryWorker(
         IServiceScopeFactory scopeFactory,
         IOptions<DeliveryWorkerOptions> options,
         ILogger logger, WorkerIdentity? identity = null, TimeProvider? timeProvider = null,
-        IChannelOperatorAvailability? operators = null)
+        IChannelOperatorAvailability? operators = null, IOperatorCatalog? catalog = null)
     {
         _scopeFactory = scopeFactory;
         _options = options.Value;
@@ -40,6 +42,7 @@ public sealed class DeliveryWorker : BackgroundService
         _workerId = identity?.Id ?? WorkerIdentity.CreateId();
         _timeProvider = timeProvider ?? TimeProvider.System;
         _operators = operators;
+        _catalog = catalog;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -48,18 +51,25 @@ public sealed class DeliveryWorker : BackgroundService
             _workerId, _options.Parallelism, _options.BatchSize);
 
         // Восстановление идёт отдельно, чтобы возврат просроченных доставок не ждал конца отправки пакета.
+        // Разрешённый набор фиксируется на запуск из включённого каталога; без каталога передаётся null (все включённые пары).
         // Parallelism=1 — одна полоса всех каналов; иначе Telegram изолирован в полосе 0,
-        // остальные полосы обслуживают все прочие каналы (включая третий) через excludeChannel.
+        // остальные полосы обслуживают все прочие пары (включая третий канал).
         // Доступность Telegram читается после подготовки отправителей, а не в конструкторе до гейта.
+        var all = _catalog?.Routes.Where(route => route.Enabled)
+            .Select(route => new OperatorKey(route.Channel, route.Name)).ToFrozenSet();
+        var telegram = all?.Where(key => key.Channel == ContactChannel.Telegram).ToFrozenSet();
+        var other = all?.Where(key => key.Channel != ContactChannel.Telegram).ToFrozenSet();
         var separateTelegram = _options.Parallelism > 1 && _operators?.HasOperator(ContactChannel.Telegram) == true;
+        if (separateTelegram && _catalog is null)
+            throw new InvalidOperationException(
+                "IOperatorCatalog is required to isolate Telegram lanes when Parallelism > 1 and Telegram is available.");
         var processing = Enumerable.Range(0, _options.Parallelism)
             .Select(lane => RunLoopAsync(lane, stoppingToken,
-                channel: separateTelegram && lane == 0 ? ContactChannel.Telegram : null,
-                excludeChannel: separateTelegram && lane != 0 ? ContactChannel.Telegram : null));
-        await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, channel: null)));
+                separateTelegram ? (lane == 0 ? telegram : other) : all));
+        await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, allowed: null)));
     }
 
-    private async Task RunLoopAsync(int? processingLane, CancellationToken ct, string? channel, string? excludeChannel = null)
+    private async Task RunLoopAsync(int? processingLane, CancellationToken ct, IReadOnlySet<OperatorKey>? allowed)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -78,7 +88,7 @@ public sealed class DeliveryWorker : BackgroundService
                     continue;
                 }
 
-                var captured = await processor.CaptureBatchAsync(_options.BatchSize, _workerId, _options.LockDuration, ct, channel, excludeChannel);
+                var captured = await processor.CaptureBatchAsync(_options.BatchSize, _workerId, _options.LockDuration, ct, allowed);
                 if (captured.Count == 0)
                 {
                     await Task.Delay(_options.IdleDelay, ct);

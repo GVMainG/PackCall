@@ -1,4 +1,5 @@
 using PackCall.Core.Entities;
+using PackCall.Core.Sending;
 
 namespace PackCall.Core.Repositorys
 {
@@ -15,12 +16,13 @@ namespace PackCall.Core.Repositorys
         /// только у запущенных кампаний,
         /// переводит их в "Отправляется", записывает идентификатор воркера и срок закрепления
         /// и возвращает только успешно захваченные доставки.
-        /// Закреплённые доставки отбираются по доступным парам канал/оператор,
-        /// legacy-доставки без оператора — только при зарегистрированном канальном ключе отправителя.
+        /// Закреплённые доставки отбираются по доступным включённым парам канал/оператор из
+        /// <paramref name="allowed"/> до LIMIT; null — все включённые пары, пустой набор — ничего.
+        /// Legacy-доставки без оператора доступны только набору с владельцем зарегистрированного канального ключа.
         /// </summary>
         Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
-            string? excludeChannel = null);
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null);
 
         /// <summary>
         /// Атомарно возвращает доставки со статусом "Отправляется" и истёкшим сроком закрепления

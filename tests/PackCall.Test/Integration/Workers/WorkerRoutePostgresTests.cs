@@ -160,6 +160,7 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         services.AddKeyedSingleton<IMessageSender>(LocalKey, sender);
         services.AddScoped<ICampaignService, CampaignService>();
         await using var provider = services.BuildServiceProvider();
+        Assert.Null(provider.GetRequiredService<IOperatorCatalog>().LegacyOwner(ContactChannel.Email));
 
         Guid pinnedCampaignId, legacyCampaignId;
         await using (var scope = provider.CreateAsyncScope())
@@ -292,7 +293,8 @@ public class WorkerRoutePostgresTests : PostgresTestBase
                 IdleDelay = TimeSpan.FromMilliseconds(20),
                 RecoveryInterval = TimeSpan.FromMilliseconds(50),
                 ErrorDelay = TimeSpan.FromMilliseconds(20)
-            }), logger, operators: new TestOperators(ContactChannel.Email, ContactChannel.Telegram, "probe"));
+            }), logger, operators: new TestOperators(ContactChannel.Email, ContactChannel.Telegram, "probe"),
+            catalog: provider.GetRequiredService<IOperatorCatalog>());
         await worker.StartAsync(CancellationToken.None);
         try
         {
@@ -312,7 +314,8 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             await using (var scope = provider.CreateAsyncScope())
             {
                 var repository = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
-                var expired = Assert.Single(await repository.CaptureBatchAsync(1, "expired-owner", TimeSpan.FromSeconds(30), default, ContactChannel.Telegram));
+                var expired = Assert.Single(await repository.CaptureBatchAsync(1, "expired-owner",
+                    TimeSpan.FromSeconds(30), default, new HashSet<OperatorKey> { TelegramKey }));
                 Assert.Equal(extraTelegramId, expired.Id);
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 await db.Database.ExecuteSqlInterpolatedAsync(
@@ -351,7 +354,8 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         await using (var scope = provider.CreateAsyncScope())
         {
             var repository = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
-            var batch = await repository.CaptureBatchAsync(10, "expired-owner", TimeSpan.FromSeconds(30), default, ContactChannel.Telegram);
+            var batch = await repository.CaptureBatchAsync(10, "expired-owner", TimeSpan.FromSeconds(30), default,
+                new HashSet<OperatorKey> { TelegramKey });
             var extra = Assert.Single(batch, delivery => delivery.Id == extraTelegramId);
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             // Просрочиваем весь захваченный пакет, чтобы воркер не ждал чужого закрепления.
@@ -369,7 +373,8 @@ public class WorkerRoutePostgresTests : PostgresTestBase
                 IdleDelay = TimeSpan.FromMilliseconds(20),
                 RecoveryInterval = TimeSpan.FromMilliseconds(50),
                 ErrorDelay = TimeSpan.FromMilliseconds(20)
-            }), logger, operators: new TestOperators(ContactChannel.Email, ContactChannel.Telegram, "probe"));
+            }), logger, operators: new TestOperators(ContactChannel.Email, ContactChannel.Telegram, "probe"),
+            catalog: provider.GetRequiredService<IOperatorCatalog>());
         await worker.StartAsync(CancellationToken.None);
         try
         {
@@ -729,16 +734,384 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             .GetAsync(campaignId, default))!.Status);
     }
 
+    [PostgresFact]
+    public async Task AllowedPairsFilterBeforeLimitAndLeaveForbiddenRowsUntouched()
+    {
+        using var channelA = ChannelRegistry.Register(new NamedChannel("filter-a"));
+        using var channelB = ChannelRegistry.Register(new NamedChannel("filter-b"));
+        OperatorKey ax = new("filter-a", "x");
+        OperatorKey ay = new("filter-a", "y");
+        OperatorKey bx = new("filter-b", "x");
+        OperatorKey by = new("filter-b", "y");
+        await using var provider = BuildProvider(services =>
+        {
+            foreach (var key in new[] { ax, ay, bx, by })
+                services.AddOperatorRoute(key, enabled: true);
+        });
+        var contactA = await CreateContactAsync(provider, ax.Channel, "1");
+        var contactB = await CreateContactAsync(provider, bx.Channel, "2");
+        // Порядок по Id: перекрёстные (a,y), (b,x) впереди, затем разрешённые (a,x), (b,y), затем ещё запрещённые.
+        OperatorKey[] pairs = [ay, bx, ax, by, ay, bx];
+        Guid[] contactIds = [contactA, contactB, contactA, contactB, contactA, contactB];
+        var campaignIds = new List<Guid>();
+        for (var i = 0; i < pairs.Length; i++)
+            campaignIds.Add(await CreateStartedCampaignAsync(provider, contactIds[i], pairs[i].Channel, pairs[i].Name, $"Filter {i}"));
+        var oldIds = new Guid[pairs.Length];
+        var newIds = new Guid[pairs.Length];
+        for (var i = 0; i < pairs.Length; i++)
+        {
+            oldIds[i] = await DeliveryId(campaignIds[i]);
+            newIds[i] = Guid.Parse($"00000000-0000-0000-0000-{i + 1:D12}");
+        }
+        await RenameDeliveriesAsync(oldIds, newIds);
+        var before = new Dictionary<Guid, Delivery>();
+        foreach (var id in newIds)
+            before[id] = await ReadDelivery(id);
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+            // BatchSize=2: две запрещённые строки впереди заняли бы LIMIT, поэтому фильтр обязан работать до него.
+            var allowed = await processor.CaptureBatchAsync(2, "worker-local", Lease, default,
+                new HashSet<OperatorKey> { ax, by });
+            Assert.Equal(new[] { newIds[2], newIds[3] }, allowed.Select(delivery => delivery.Id));
+            Assert.Equal(new[] { ax, by }, allowed.Select(delivery => new OperatorKey(delivery.Channel, delivery.Operator!)));
+            Assert.All(allowed, delivery =>
+            {
+                Assert.Equal("worker-local", delivery.WorkerId);
+                Assert.NotNull(delivery.LockExpiresAt);
+            });
+            Assert.Empty(await processor.CaptureBatchAsync(2, "worker-local", Lease, default,
+                new HashSet<OperatorKey> { ax, by }));
+        }
+
+        foreach (var index in new[] { 0, 1, 4, 5 })
+        {
+            var stored = await ReadDelivery(newIds[index]);
+            Assert.Equal(DeliveryStatus.Waiting, stored.DeliveryStatus);
+            Assert.Null(stored.WorkerId);
+            Assert.Null(stored.LockExpiresAt);
+            Assert.Equal(Snapshot(before[newIds[index]]), Snapshot(stored));
+        }
+        foreach (var index in new[] { 2, 3 })
+        {
+            var stored = await ReadDelivery(newIds[index]);
+            Assert.Equal(DeliveryStatus.InProgress, stored.DeliveryStatus);
+            Assert.Equal(pairs[index], new OperatorKey(stored.Channel, stored.Operator!));
+            Assert.Equal("worker-local", stored.WorkerId);
+            Assert.NotNull(stored.LockExpiresAt);
+        }
+    }
+
+    [PostgresFact]
+    public async Task EmptyAllowedSetCapturesNothingAndLeavesQueueAndJournalUnchanged()
+    {
+        var campaignId = await CreateStartedCampaignAsync();
+        var deliveryId = await DeliveryId(campaignId);
+        var before = await ReadDelivery(deliveryId);
+        var journalBefore = await Journal(deliveryId);
+        await using var scope = _provider!.CreateAsyncScope();
+        var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+
+        Assert.Empty(await processor.CaptureBatchAsync(10, "worker-empty", Lease, default, new HashSet<OperatorKey>()));
+
+        Assert.Equal(Snapshot(before), Snapshot(await ReadDelivery(deliveryId)));
+        Assert.Equal(journalBefore, await Journal(deliveryId));
+        var stored = await ReadDelivery(deliveryId);
+        Assert.Equal(DeliveryStatus.Waiting, stored.DeliveryStatus);
+        Assert.Null(stored.WorkerId);
+        Assert.Null(stored.LockExpiresAt);
+    }
+
+    [PostgresFact]
+    public async Task LegacyNullIsCapturedOnlyByAllowedSetWithChannelKeyOwner()
+    {
+        using var registration = ChannelRegistry.Register(new NamedChannel("owner-a"));
+        var ownerSender = new FakeMessageSender();
+        var otherSender = new FakeMessageSender();
+        var ownerKey = new OperatorKey("owner-a", "x/owner");
+        var otherKey = new OperatorKey("owner-a", "y");
+        await using var provider = BuildProvider(services =>
+        {
+            services.AddOperatorRoute(ownerKey, enabled: true, legacyChannelKey: true);
+            services.AddOperatorRoute(otherKey, enabled: true);
+            services.AddKeyedSingleton<IMessageSender>(ownerKey, ownerSender);
+            services.AddKeyedSingleton<IMessageSender>(otherKey, otherSender);
+            services.AddKeyedSingleton<IMessageSender>(ownerKey.Channel, ownerSender);
+        });
+        Assert.Equal(ownerKey, provider.GetRequiredService<IOperatorCatalog>().LegacyOwner("owner-a"));
+
+        var contactId = await CreateContactAsync(provider, "owner-a", "1");
+        var ownerCampaignId = await CreateStartedCampaignAsync(provider, contactId, "owner-a", ownerKey.Name, "Owner");
+        var otherCampaignId = await CreateStartedCampaignAsync(provider, contactId, "owner-a", otherKey.Name, "Other");
+        var legacyCampaignId = await CreateStartedCampaignAsync(provider, contactId, "owner-a", ownerKey.Name, "Legacy");
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE campaign_channels SET operator = NULL WHERE campaign_id = {legacyCampaignId}");
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE deliveries SET operator = NULL WHERE campaign_id = {legacyCampaignId}");
+        }
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+            var otherBatch = await processor.CaptureBatchAsync(10, "worker-other", Lease, default,
+                new HashSet<OperatorKey> { otherKey });
+            Assert.Equal(otherCampaignId, Assert.Single(otherBatch).CampaignId);
+            Assert.Equal(otherKey.Name, otherBatch[0].Operator);
+        }
+
+        var ownerDelivery = await ReadDelivery(ownerCampaignId, "owner-a");
+        Assert.Equal(DeliveryStatus.Waiting, ownerDelivery.DeliveryStatus);
+        Assert.Null(ownerDelivery.WorkerId);
+        var waitingLegacy = await ReadDelivery(legacyCampaignId, "owner-a");
+        Assert.Equal(DeliveryStatus.Waiting, waitingLegacy.DeliveryStatus);
+        Assert.Null(waitingLegacy.WorkerId);
+        Assert.Null(waitingLegacy.LockExpiresAt);
+
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+            var ownerBatch = await processor.CaptureBatchAsync(10, "worker-owner", Lease, default,
+                new HashSet<OperatorKey> { ownerKey });
+            Assert.Equal(2, ownerBatch.Count);
+            Assert.Contains(ownerBatch, delivery => delivery.Id == ownerDelivery.Id && delivery.Operator == ownerKey.Name);
+            var capturedLegacy = Assert.Single(ownerBatch, delivery => delivery.CampaignId == legacyCampaignId);
+            Assert.Null(capturedLegacy.Operator);
+            Assert.Equal("owner-a", capturedLegacy.Channel);
+            Assert.Equal("worker-owner", capturedLegacy.WorkerId);
+            Assert.NotNull(capturedLegacy.LockExpiresAt);
+        }
+        Assert.Equal(DeliveryStatus.InProgress, (await ReadDelivery(legacyCampaignId, "owner-a")).DeliveryStatus);
+        Assert.Null((await ReadDelivery(legacyCampaignId, "owner-a")).Operator);
+        Assert.Equal("worker-owner", (await ReadDelivery(legacyCampaignId, "owner-a")).WorkerId);
+    }
+
+    [PostgresFact]
+    public async Task ParallelCapturesWithDisjointAllowedSetsBatchSize1HaveSingleOwnerAndValidLease()
+    {
+        var otherKey = new OperatorKey(ContactChannel.Email, "Other");
+        var localSender = new FakeMessageSender();
+        var httpSender = new FakeMessageSender();
+        var otherSender = new FakeMessageSender();
+        await using var provider = BuildRouteProvider((LocalKey, localSender), (HttpKey, httpSender), (otherKey, otherSender));
+        var contactId = await CreateContactAsync(provider, ContactChannel.Email, "parallel@example.test");
+        var localIds = new List<Guid>
+        {
+            await DeliveryId(await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email, LocalName, "A1")),
+            await DeliveryId(await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email, LocalName, "A2"))
+        };
+        var httpIds = new List<Guid>
+        {
+            await DeliveryId(await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email, HttpName, "B1")),
+            await DeliveryId(await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email, HttpName, "B2"))
+        };
+        var otherId = await DeliveryId(await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email, otherKey.Name, "Other"));
+        var otherBefore = await ReadDelivery(otherId);
+        var allowedA = new HashSet<OperatorKey> { LocalKey };
+        var allowedB = new HashSet<OperatorKey> { HttpKey };
+        var before = await DatabaseNow();
+        var capturedIds = new List<Guid>();
+        for (var round = 0; round < 2; round++)
+        {
+            var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var taskA = CaptureOnceAsync(provider, "worker-A", allowedA, barrier.Task);
+            var taskB = CaptureOnceAsync(provider, "worker-B", allowedB, barrier.Task);
+            barrier.SetResult();
+            var results = await Task.WhenAll(taskA, taskB).WaitAsync(Timeout);
+            Assert.Equal("worker-A", results[0].Worker);
+            Assert.Equal("worker-B", results[1].Worker);
+            var batchA = Assert.Single(results[0].Batch);
+            var batchB = Assert.Single(results[1].Batch);
+            Assert.Equal(LocalName, batchA.Operator);
+            Assert.Equal(HttpName, batchB.Operator);
+            Assert.Equal("worker-A", batchA.WorkerId);
+            Assert.Equal("worker-B", batchB.WorkerId);
+            capturedIds.Add(batchA.Id);
+            capturedIds.Add(batchB.Id);
+        }
+        var after = await DatabaseNow();
+        Assert.Equal(4, capturedIds.Distinct().Count());
+        Assert.Equal(localIds.Concat(httpIds).Order(), capturedIds.Order());
+
+        var dbNow = await DatabaseNow();
+        foreach (var id in localIds)
+        {
+            var stored = await ReadDelivery(id);
+            Assert.Equal(DeliveryStatus.InProgress, stored.DeliveryStatus);
+            Assert.Equal("worker-A", stored.WorkerId);
+            Assert.NotNull(stored.LockExpiresAt);
+            Assert.InRange(stored.UpdatedAt, before, after);
+            Assert.Equal(stored.UpdatedAt.Add(Lease), stored.LockExpiresAt);
+            Assert.True(stored.LockExpiresAt > dbNow);
+        }
+        foreach (var id in httpIds)
+        {
+            var stored = await ReadDelivery(id);
+            Assert.Equal(DeliveryStatus.InProgress, stored.DeliveryStatus);
+            Assert.Equal("worker-B", stored.WorkerId);
+            Assert.NotNull(stored.LockExpiresAt);
+            Assert.InRange(stored.UpdatedAt, before, after);
+            Assert.Equal(stored.UpdatedAt.Add(Lease), stored.LockExpiresAt);
+            Assert.True(stored.LockExpiresAt > dbNow);
+        }
+        Assert.Equal(Snapshot(otherBefore), Snapshot(await ReadDelivery(otherId)));
+        Assert.Equal(DeliveryStatus.Waiting, (await ReadDelivery(otherId)).DeliveryStatus);
+    }
+
+    [PostgresFact]
+    public async Task CaptureSkipsRowLockedByAnotherTransactionAndTakesNextAllowed()
+    {
+        var sender = new FakeMessageSender();
+        await using var provider = BuildRouteProvider((LocalKey, sender), (HttpKey, new FakeMessageSender()));
+        var contactId = await CreateContactAsync(provider, ContactChannel.Email, "locked@example.test");
+        var firstCampaign = await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email, LocalName, "First");
+        var secondCampaign = await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email, LocalName, "Second");
+        var firstId = await DeliveryId(firstCampaign);
+        var secondId = await DeliveryId(secondCampaign);
+        var firstNewId = Guid.Parse("00000000-0000-0000-0000-000000000101");
+        var secondNewId = Guid.Parse("00000000-0000-0000-0000-000000000102");
+        await RenameDeliveriesAsync([firstId, secondId], [firstNewId, secondNewId]);
+        firstId = firstNewId;
+        secondId = secondNewId;
+        var allowed = new HashSet<OperatorKey> { LocalKey };
+
+        await using var blockerScope = provider.CreateAsyncScope();
+        var blockerDb = blockerScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await using var transaction = await blockerDb.Database.BeginTransactionAsync();
+        await blockerDb.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM deliveries WHERE id = {firstId} FOR UPDATE");
+
+        Guid capturedId;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var captured = Assert.Single(await processor.CaptureBatchAsync(1, "worker-B", Lease, deadline.Token, allowed)
+                .WaitAsync(Timeout));
+            Assert.False(deadline.IsCancellationRequested);
+            capturedId = captured.Id;
+            Assert.Equal(secondId, captured.Id);
+            Assert.Equal("worker-B", captured.WorkerId);
+            Assert.Equal(LocalName, captured.Operator);
+        }
+        Assert.Equal(DeliveryStatus.Waiting, (await ReadDelivery(firstId)).DeliveryStatus);
+        Assert.Null((await ReadDelivery(firstId)).WorkerId);
+        Assert.Equal(DeliveryStatus.InProgress, (await ReadDelivery(secondId)).DeliveryStatus);
+        Assert.Equal("worker-B", (await ReadDelivery(secondId)).WorkerId);
+
+        await transaction.CommitAsync();
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+            var next = Assert.Single(await processor.CaptureBatchAsync(1, "worker-C", Lease, default, allowed));
+            Assert.Equal(firstId, next.Id);
+            Assert.Equal("worker-C", next.WorkerId);
+            Assert.NotNull(next.LockExpiresAt);
+        }
+        Assert.Equal(DeliveryStatus.InProgress, (await ReadDelivery(firstId)).DeliveryStatus);
+        Assert.Equal("worker-C", (await ReadDelivery(firstId)).WorkerId);
+        Assert.Equal("worker-B", (await ReadDelivery(secondId)).WorkerId);
+        Assert.Equal(secondId, capturedId);
+    }
+
+    [PostgresFact]
+    public async Task CancelledAllowedCaptureLeavesDeliveryAndJournalUnchanged()
+    {
+        var sender = new FakeMessageSender();
+        await using var provider = BuildRouteProvider((LocalKey, sender));
+        var contactId = await CreateContactAsync(provider, ContactChannel.Email, "cancelled@example.test");
+        var campaignId = await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email, LocalName, "Cancelled");
+        var deliveryId = await DeliveryId(campaignId);
+        var before = await ReadDelivery(deliveryId);
+        var journalBefore = await Journal(deliveryId);
+        var allowed = new HashSet<OperatorKey> { LocalKey };
+
+        await using var blockerScope = provider.CreateAsyncScope();
+        var blockerDb = blockerScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await using var transaction = await blockerDb.Database.BeginTransactionAsync();
+        await blockerDb.Database.ExecuteSqlRawAsync("LOCK TABLE deliveries IN ACCESS EXCLUSIVE MODE");
+
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.OpenConnectionAsync();
+        var pid = await db.Database.SqlQuery<int>($"SELECT pg_backend_pid() AS \"Value\"").SingleAsync();
+        using var cancellation = new CancellationTokenSource();
+        var capture = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>()
+            .CaptureBatchAsync(1, "worker-cancelled", Lease, cancellation.Token, allowed);
+        await WaitBlocked(pid);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => capture.WaitAsync(Timeout));
+        await transaction.RollbackAsync();
+
+        Assert.Equal(Snapshot(before), Snapshot(await ReadDelivery(deliveryId)));
+        Assert.Equal(journalBefore, await Journal(deliveryId));
+        var stored = await ReadDelivery(deliveryId);
+        Assert.Equal(DeliveryStatus.Waiting, stored.DeliveryStatus);
+        Assert.Null(stored.WorkerId);
+        Assert.Null(stored.LockExpiresAt);
+        Assert.Empty(sender.Requests);
+    }
+
+    private async Task<(string Worker, IReadOnlyList<Delivery> Batch)> CaptureOnceAsync(ServiceProvider provider,
+        string worker, IReadOnlySet<OperatorKey> allowed, Task barrier)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        await barrier;
+        return (worker, await processor.CaptureBatchAsync(1, worker, Lease, default, allowed));
+    }
+
+    private ServiceProvider BuildProvider(Action<IServiceCollection> configureRoutes)
+    {
+        var services = new ServiceCollection();
+        services.AddStorage(_connectionString).AddDeliveryProcessing();
+        configureRoutes(services);
+        services.AddScoped<ICampaignService, CampaignService>();
+        return services.BuildServiceProvider();
+    }
+
+    private static async Task<Guid> CreateContactAsync(ServiceProvider provider, string channel, string address)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+        return (await contacts.CreateAsync(Contact.Create([(channel, address)], DateTime.UtcNow), default)).Id;
+    }
+
+    private static async Task<Guid> CreateStartedCampaignAsync(ServiceProvider provider, Guid contactId,
+        string channel, string operatorName, string name)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaign = await campaigns.CreateCampaignAsync(name, "text", [contactId], [channel], default,
+            [(channel, operatorName)]);
+        await campaigns.StartCampaignAsync(campaign.Id, default);
+        return campaign.Id;
+    }
+
+    private async Task RenameDeliveriesAsync(Guid[] oldIds, Guid[] newIds)
+    {
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        for (var i = 0; i < oldIds.Length; i++)
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE deliveries SET id = {newIds[i]} WHERE id = {oldIds[i]}");
+    }
+
     private ServiceProvider BuildRouteProvider(params (OperatorKey Key, IMessageSender Sender)[] pairs)
     {
         var services = new ServiceCollection();
         services.AddStorage(_connectionString).AddDeliveryProcessing();
+        var legacyChannels = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (key, sender) in pairs)
         {
-            services.AddOperatorRoute(key, enabled: true);
+            // Один согласованный владелец канального ключа на канал: только он объявляет и регистрирует ключ.
+            var legacy = legacyChannels.Add(key.Channel);
+            services.AddOperatorRoute(key, enabled: true, legacyChannelKey: legacy);
             services.AddKeyedSingleton<IMessageSender>(key, sender);
-            // Канальный ключ для legacy NULL: тот же отправитель, что и у пары (поведение 1А).
-            services.AddKeyedSingleton<IMessageSender>(key.Channel, sender);
+            if (legacy)
+                services.AddKeyedSingleton<IMessageSender>(key.Channel, sender);
         }
         services.AddScoped<ICampaignService, CampaignService>();
         return services.BuildServiceProvider();

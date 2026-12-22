@@ -13,7 +13,7 @@ public class DeliveryOperatorRouteTests
     private const string HttpName = "EmailMockAgnosticHttp";
 
     [Fact]
-    public async Task CaptureFiltersPinnedPairsAndLegacyNullByChannel()
+    public async Task CaptureFiltersAllowedPairsAndLegacyNullByChannelKeyOwner()
     {
         var deliveries = new FakeDeliveryRepository();
         var campaigns = new FakeCampaignRepository(deliveries);
@@ -34,20 +34,35 @@ public class DeliveryOperatorRouteTests
         Assert.Equal(DeliveryStatus.Waiting, legacy.DeliveryStatus);
         Assert.Null(legacy.WorkerId);
 
+        deliveries.Catalog.LegacyOwners[ContactChannel.Email] = new(ContactChannel.Email, LocalName);
         deliveries.HasChannelOperator = channel => channel == ContactChannel.Email;
         var batch = await deliveries.CaptureBatchAsync(10, "worker-1", TimeSpan.FromMinutes(2), default);
         Assert.Equal(new[] { legacy.Id }, batch.Select(delivery => delivery.Id));
         Assert.Equal(DeliveryStatus.Waiting, http.DeliveryStatus);
         Assert.Equal(DeliveryStatus.Waiting, unavailable.DeliveryStatus);
 
-        // Полоса excludeChannel не берёт свой канал ни в закреплённой, ни в legacy-ветке.
+        // Пустой набор запрещает захват; чужая пара того же канала не забирает legacy NULL без владельца в наборе.
         deliveries.Catalog = new TestCatalog(
             new OperatorRoute(ContactChannel.Email, LocalName, true),
             new OperatorRoute(ContactChannel.Email, HttpName, true));
+        deliveries.Catalog.LegacyOwners[ContactChannel.Email] = new(ContactChannel.Email, LocalName);
+        var legacy2 = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "legacy2@example.com", DateTime.UtcNow);
+        deliveries.Add(legacy2);
         Assert.Empty(await deliveries.CaptureBatchAsync(10, "worker-2", TimeSpan.FromMinutes(2), default,
-            excludeChannel: ContactChannel.Email));
-        var httpBatch = await deliveries.CaptureBatchAsync(10, "worker-2", TimeSpan.FromMinutes(2), default, ContactChannel.Email);
+            new HashSet<OperatorKey>()));
+        Assert.Equal(DeliveryStatus.Waiting, legacy2.DeliveryStatus);
+        Assert.Null(legacy2.WorkerId);
+
+        var httpBatch = await deliveries.CaptureBatchAsync(10, "worker-2", TimeSpan.FromMinutes(2), default,
+            new HashSet<OperatorKey> { new(ContactChannel.Email, HttpName) });
         Assert.Equal(http.Id, Assert.Single(httpBatch).Id);
+        Assert.Equal(DeliveryStatus.Waiting, legacy2.DeliveryStatus);
+        Assert.Null(legacy2.WorkerId);
+
+        var localBatch = await deliveries.CaptureBatchAsync(10, "worker-2", TimeSpan.FromMinutes(2), default,
+            new HashSet<OperatorKey> { new(ContactChannel.Email, LocalName) });
+        Assert.Equal(legacy2.Id, Assert.Single(localBatch).Id);
+        Assert.Equal(DeliveryStatus.InProgress, legacy2.DeliveryStatus);
     }
 
     [Fact]

@@ -40,16 +40,16 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     /// </summary>
     /// <returns>Только успешно захваченные доставки.</returns>
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
-        string? excludeChannel = null)
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+        IReadOnlySet<OperatorKey>? allowed = null)
     {
         PerformanceMetrics.Count(Event.CaptureCalls);
         return MeasuredOperation.Run(Operation.CaptureTotal,
-            () => CaptureCoreAsync(batchSize, workerId, lockDuration, ct, channel, excludeChannel), time: _time);
+            () => CaptureCoreAsync(batchSize, workerId, lockDuration, ct, allowed), time: _time);
     }
 
     private async Task<IReadOnlyList<Delivery>> CaptureCoreAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel, string? excludeChannel)
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, IReadOnlySet<OperatorKey>? allowed)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
@@ -59,7 +59,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         ct.ThrowIfCancellationRequested();
 
         var captured = await MeasuredOperation.Run(Operation.CaptureStorage,
-            () => _deliveryRepository.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, channel, excludeChannel), time: _time);
+            () => _deliveryRepository.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, allowed), time: _time);
         CaptureTiming.Record(captured, _time);
         PerformanceMetrics.Count(Event.CaptureRows, value: captured.Count);
         if (captured.Count == 0) PerformanceMetrics.Count(Event.CaptureEmpty);

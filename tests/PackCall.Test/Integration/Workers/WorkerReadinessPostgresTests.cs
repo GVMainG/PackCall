@@ -596,11 +596,11 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
         : IDeliveryProcessingService
     {
         public async Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int batchSize, string workerId,
-            TimeSpan lockDuration, CancellationToken ct, string? channel = null, string? excludeChannel = null)
+            TimeSpan lockDuration, CancellationToken ct, IReadOnlySet<OperatorKey>? allowed = null)
         {
             probe.Record("capture-enter");
             if (probe.CaptureGate is { } gate) await gate.Task.WaitAsync(ct);
-            var captured = await inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, channel, excludeChannel);
+            var captured = await inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, allowed);
             // Пустые опросы очереди после обработки не являются захватом.
             if (captured.Count > 0) probe.Record("capture");
             probe.Record("capture-complete");

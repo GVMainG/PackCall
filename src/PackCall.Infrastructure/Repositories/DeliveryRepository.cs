@@ -53,8 +53,7 @@ public sealed class DeliveryRepository(
         string workerId,
         TimeSpan lockDuration,
         CancellationToken ct,
-        string? channel = null,
-        string? excludeChannel = null)
+        IReadOnlySet<OperatorKey>? allowed = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
@@ -65,16 +64,19 @@ public sealed class DeliveryRepository(
         var waiting = (int)DeliveryStatus.Waiting;
         var inProgress = (int)DeliveryStatus.InProgress;
         var campaignInProgress = (int)CampaignStatus.InProgress;
-        // Доступные пары — включённые маршруты каталога полосы; legacy NULL — только по зарегистрированному канальному ключу.
+        // Явный набор пересекается с включённым каталогом; null означает все включённые пары, пустой набор — запрет.
         var routes = catalog.Routes.Where(route => route.Enabled &&
-            (channel is null || route.Channel == channel) &&
-            (excludeChannel is null || route.Channel != excludeChannel)).ToArray();
-        var channels = routes.Select(route => route.Channel).Distinct().ToArray();
-        var legacyChannels = channels.Where(availability.HasOperator).ToArray();
+            (allowed is null || allowed.Contains(new OperatorKey(route.Channel, route.Name)))).ToArray();
+        // Legacy NULL доступен только набору с владельцем зарегистрированного канального ключа этого канала.
+        var legacyChannels = routes.Select(route => route.Channel).Where(channel =>
+                availability.HasOperator(channel)
+                && catalog.LegacyOwner(channel) is { } owner
+                && routes.Any(route => route.Channel == owner.Channel && route.Name == owner.Name))
+            .Distinct(StringComparer.Ordinal).ToArray();
         // Параллельные массивы сравнивают пару поэлементно: склеивание channel||'/'||operator давало коллизию (a/b,c)≡(a,b/c).
         var pairChannels = routes.Select(route => route.Channel).ToArray();
         var pairNames = routes.Select(route => route.Name).ToArray();
-        if (channels.Length == 0)
+        if (routes.Length == 0)
             return [];
 
         // SKIP LOCKED позволяет воркерам брать непересекающиеся пакеты без ожидания чужих блокировок.

@@ -50,6 +50,7 @@ public sealed class TelegramBotModule : IOperatorModule
             var fakePolicy = QuotaPolicy(settings, liveBot: null);
             services.AddTelegramOperatorCore(settings, liveBot: null, fakePolicy);
             services.AddKeyedTelegramSender(Key, settings, liveBot: null, fakePolicy);
+            services.AddLegacyChannelOwner(Key);
             return Task.CompletedTask;
         }
         // prod: getMe выполняется только в подготовке после SchemaGate, до первого захвата.
@@ -62,6 +63,7 @@ public sealed class TelegramBotModule : IOperatorModule
             (provider, _) => CreateLiveSender(provider, initializer));
         services.AddKeyedSingleton<IMessageSender>(Key,
             (provider, _) => CreateLiveSender(provider, initializer));
+        services.AddLegacyChannelOwner(Key);
         return Task.CompletedTask;
     }
 

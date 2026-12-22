@@ -7,4 +7,7 @@ public sealed record OperatorRoute(string Channel, string Name, bool Enabled);
 public interface IOperatorCatalog
 {
     IReadOnlyList<OperatorRoute> Routes { get; }
+
+    // Пара-владелец канального ключа, зарегистрированного Worker; null — legacy NULL канал не обслуживает.
+    OperatorKey? LegacyOwner(string channel) => null;
 }

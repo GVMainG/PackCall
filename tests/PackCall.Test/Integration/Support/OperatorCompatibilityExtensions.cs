@@ -24,14 +24,14 @@ internal static class OperatorCompatibilityExtensions
             EmailMockAgnosticModule.RegisterSender(services, ContactChannel.Email, settings);
             // Закреплённые доставки резолвятся по паре; канальный ключ остаётся для legacy NULL.
             EmailMockAgnosticModule.RegisterSender(services, key, settings);
-            services.AddOperatorRoute(key, enabled: true);
+            services.AddOperatorRoute(key, enabled: true, legacyChannelKey: true);
         }
         else
         {
             var key = new EmailMockAgnosticHttpModule().Key;
             EmailMockAgnosticHttpModule.RegisterSender(services, ContactChannel.Email, settings);
             EmailMockAgnosticHttpModule.RegisterSender(services, key, settings);
-            services.AddOperatorRoute(key, enabled: true);
+            services.AddOperatorRoute(key, enabled: true, legacyChannelKey: true);
         }
         return services;
     }
@@ -40,7 +40,7 @@ internal static class OperatorCompatibilityExtensions
         (Uri Endpoint, long BotId)? liveBot = null)
     {
         var module = new TelegramBotModule();
-        services.AddOperatorRoute(module.Key, enabled: true);
+        services.AddOperatorRoute(module.Key, enabled: true, legacyChannelKey: true);
         var quotaPolicy = TelegramBotModule.QuotaPolicy(settings, liveBot);
         services.AddTelegramOperatorCore(settings, liveBot, quotaPolicy);
         return services.AddKeyedTelegramSender(module.Key, settings, liveBot, quotaPolicy);

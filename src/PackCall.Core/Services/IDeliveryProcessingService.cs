@@ -1,5 +1,6 @@
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
+using PackCall.Core.Sending;
 
 namespace PackCall.Core.Services;
 
@@ -17,8 +18,8 @@ public interface IDeliveryProcessingService
     /// <exception cref="ArgumentOutOfRangeException">Размер пакета или срок закрепления не положителен.</exception>
     /// <exception cref="ArgumentException">Идентификатор воркера не заполнен.</exception>
     Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
-        string? excludeChannel = null);
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+        IReadOnlySet<OperatorKey>? allowed = null);
 
     /// <summary>Обрабатывает одну доставку из захваченного пакета и проверяет завершение её кампании.</summary>
     /// <remarks>

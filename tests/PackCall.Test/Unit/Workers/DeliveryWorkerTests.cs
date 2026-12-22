@@ -20,6 +20,11 @@ namespace PackCall.Core.Test;
 [Trait("Module", "Workers")]
 public class DeliveryWorkerTests
 {
+    private static readonly OperatorKey TelegramKey = new(ContactChannel.Telegram, "telegram-bot");
+    private static readonly OperatorKey TelegramExtraKey = new(ContactChannel.Telegram, "telegram-extra");
+    private static readonly OperatorKey EmailKey = new(ContactChannel.Email, "EmailMockAgnostic");
+    private static readonly OperatorKey ProbeKey = new("probe", "probe-demo");
+
     [Fact]
     public async Task Worker_CapturesProcessesAndRecoversWithAnAssignedId()
     {
@@ -49,6 +54,7 @@ public class DeliveryWorkerTests
 
             Assert.False(string.IsNullOrWhiteSpace(capturedWorkerId));
             Assert.Equal(1, processor.RequestedBatchSize);
+            Assert.Null(processor.RequestedAllowed);
             Assert.Equal(DeliveryStatus.InProgress, processor.ProcessedStatus);
         }
         finally
@@ -69,6 +75,21 @@ public class DeliveryWorkerTests
         using var configuration = new ConfigurationManager();
         configuration.AddJsonStream(json);
         var processor = new BatchProcessor(parallelism, batchSize);
+        var routes = new List<OperatorRoute>
+        {
+            new(ContactChannel.Email, EmailKey.Name, true),
+            new(ContactChannel.Email, "Disabled", false),
+            new(ProbeKey.Channel, ProbeKey.Name, true)
+        };
+        if (telegramEnabled)
+        {
+            routes.Add(new OperatorRoute(TelegramKey.Channel, TelegramKey.Name, true));
+            routes.Add(new OperatorRoute(TelegramExtraKey.Channel, TelegramExtraKey.Name, true));
+        }
+        var fullSet = routes.Where(route => route.Enabled)
+            .Select(route => new OperatorKey(route.Channel, route.Name)).ToHashSet();
+        var telegramSet = fullSet.Where(key => key.Channel == ContactChannel.Telegram).ToHashSet();
+        var otherSet = fullSet.Where(key => key.Channel != ContactChannel.Telegram).ToHashSet();
         using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
             .Configure<DeliveryWorkerOptions>(configuration.GetSection(DeliveryWorkerOptions.SectionName))
             .AddSingleton<IDeliveryProcessingService>(processor)
@@ -76,7 +97,8 @@ public class DeliveryWorkerTests
         using var logger = new LoggerConfiguration().CreateLogger();
         using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
             provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
-            operators: telegramEnabled ? new TestOperators(ChannelRegistry.Names.ToArray()) : new TestOperators(ContactChannel.Email));
+            operators: telegramEnabled ? new TestOperators(ChannelRegistry.Names.ToArray()) : new TestOperators(ContactChannel.Email),
+            catalog: new TestCatalog([.. routes]));
 
         await worker.StartAsync(CancellationToken.None);
         try
@@ -85,15 +107,18 @@ public class DeliveryWorkerTests
             Assert.Equal(parallelism * batchSize, processor.Captured.Count);
             if (telegramEnabled && parallelism > 1)
             {
-                // Полоса 0 изолирует Telegram; остальные полосы берут все прочие каналы через excludeChannel.
-                Assert.Single(processor.Lanes, lane => lane.Channel == ContactChannel.Telegram && lane.ExcludeChannel is null);
-                Assert.Equal(parallelism - 1, processor.Lanes.Count(lane => lane.Channel is null && lane.ExcludeChannel == ContactChannel.Telegram));
+                // Полоса 0 получает все Telegram-пары; остальные полосы — все прочие включённые пары.
+                Assert.Equal(parallelism, processor.Lanes.Count);
+                Assert.Single(processor.Lanes, allowed => allowed is not null && allowed.SetEquals(telegramSet));
+                Assert.Equal(parallelism - 1,
+                    processor.Lanes.Count(allowed => allowed is not null && allowed.SetEquals(otherSet)));
             }
             else
                 Assert.All(processor.Lanes, lane =>
                 {
-                    Assert.Null(lane.Channel);
-                    Assert.Null(lane.ExcludeChannel);
+                    Assert.NotNull(lane);
+                    Assert.True(lane!.SetEquals(fullSet));
+                    Assert.DoesNotContain(new OperatorKey(ContactChannel.Email, "Disabled"), lane);
                 });
 
             processor.ContinueProcessing.TrySetResult();
@@ -125,16 +150,20 @@ public class DeliveryWorkerTests
             .BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
         var availability = new MutableOperators();
+        var catalog = new TestCatalog(
+            new OperatorRoute(ContactChannel.Email, EmailKey.Name, true),
+            new OperatorRoute(ContactChannel.Telegram, TelegramKey.Name, true));
         using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
-            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger, operators: availability);
+            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger, operators: availability,
+            catalog: catalog);
         availability.Enabled = true;
 
         await worker.StartAsync(CancellationToken.None);
         try
         {
             await processor.AllLanesStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Single(processor.Lanes, lane => lane.Channel == ContactChannel.Telegram && lane.ExcludeChannel is null);
-            Assert.Contains(processor.Lanes, lane => lane.Channel is null && lane.ExcludeChannel == ContactChannel.Telegram);
+            Assert.Single(processor.Lanes, lane => lane is not null && lane.SetEquals(new[] { TelegramKey }));
+            Assert.Single(processor.Lanes, lane => lane is not null && lane.SetEquals(new[] { EmailKey }));
             processor.ContinueProcessing.TrySetResult();
             await processor.AllProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
@@ -142,6 +171,68 @@ public class DeliveryWorkerTests
         {
             await worker.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public async Task Worker_WithoutCatalogPassesNullAllowedSetWhenIsolationIsNotNeeded(int parallelism, bool telegramAvailable)
+    {
+        using var json = new MemoryStream(Encoding.UTF8.GetBytes($$"""
+            { "DeliveryWorker": { "Parallelism": {{parallelism}}, "BatchSize": 1 } }
+            """));
+        using var configuration = new ConfigurationManager();
+        configuration.AddJsonStream(json);
+        var processor = new BatchProcessor(parallelism, 1);
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .Configure<DeliveryWorkerOptions>(configuration.GetSection(DeliveryWorkerOptions.SectionName))
+            .AddSingleton<IDeliveryProcessingService>(processor)
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
+            operators: telegramAvailable
+                ? new TestOperators(ContactChannel.Email, ContactChannel.Telegram)
+                : new TestOperators(ContactChannel.Email));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await processor.AllLanesStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(parallelism, processor.Lanes.Count);
+            Assert.All(processor.Lanes, allowed => Assert.Null(allowed));
+            processor.ContinueProcessing.TrySetResult();
+            await processor.AllProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Worker_WithoutCatalogFailsWhenTelegramIsolationIsRequired()
+    {
+        using var json = new MemoryStream(Encoding.UTF8.GetBytes("""
+            { "DeliveryWorker": { "Parallelism": 2, "BatchSize": 1 } }
+            """));
+        using var configuration = new ConfigurationManager();
+        configuration.AddJsonStream(json);
+        var processor = new BatchProcessor(2, 1);
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .Configure<DeliveryWorkerOptions>(configuration.GetSection(DeliveryWorkerOptions.SectionName))
+            .AddSingleton<IDeliveryProcessingService>(processor)
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
+            operators: new TestOperators(ContactChannel.Email, ContactChannel.Telegram));
+
+        await worker.StartAsync(CancellationToken.None);
+        Assert.NotNull(worker.ExecuteTask);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.ExecuteTask!);
+        Assert.Contains("IOperatorCatalog", error.Message);
+        Assert.Empty(processor.Lanes);
     }
 
     [Theory]
@@ -167,20 +258,20 @@ public class DeliveryWorkerTests
         public ConcurrentBag<Delivery> Captured { get; } = [];
         public ConcurrentBag<Guid> ProcessedIds { get; } = [];
         public ConcurrentBag<int> RequestedBatchSizes { get; } = [];
-        public ConcurrentBag<(string? Channel, string? ExcludeChannel)> Lanes { get; } = [];
+        public ConcurrentBag<IReadOnlySet<OperatorKey>?> Lanes { get; } = [];
         public ConcurrentBag<int> ConcurrentProcessingCounts { get; } = [];
         public TaskCompletionSource AllLanesStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ContinueProcessing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AllProcessed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-            int requestedBatchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
-            string? excludeChannel = null)
+            int requestedBatchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null)
         {
             RequestedBatchSizes.Add(requestedBatchSize);
             var batch = Interlocked.Increment(ref _batches);
             var count = batch <= parallelism ? requestedBatchSize : batch == parallelism + 1 ? 1 : 0;
-            if (batch <= parallelism) Lanes.Add((channel, excludeChannel));
+            if (batch <= parallelism) Lanes.Add(allowed);
             var deliveries = new List<Delivery>();
             var now = DateTime.UtcNow;
             for (var i = 0; i < count; i++)
@@ -259,13 +350,15 @@ public class DeliveryWorkerTests
         public TaskCompletionSource Recovered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int RequestedBatchSize { get; private set; }
+        public IReadOnlySet<OperatorKey>? RequestedAllowed { get; private set; }
         public DeliveryStatus ProcessedStatus { get; private set; }
 
         public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
-            string? excludeChannel = null)
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null)
         {
             RequestedBatchSize = batchSize;
+            RequestedAllowed = allowed;
             if (Interlocked.Exchange(ref _captured, 1) != 0)
                 return Task.FromResult<IReadOnlyList<Delivery>>([]);
 
