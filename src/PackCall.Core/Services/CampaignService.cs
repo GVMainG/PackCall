@@ -164,7 +164,11 @@ public sealed class CampaignService(
 
         campaign.UpdateDetails(name, messageText, DateTime.UtcNow);
         ct.ThrowIfCancellationRequested();
-        return await campaignRepository.UpdateAsync(campaign, ct);
+        if (await campaignRepository.TryUpdateDraftDetailsAsync(campaign, ct))
+            return campaign;
+
+        await GetRequiredCampaignAsync(campaignId, ct);
+        throw new DomainException("Статус кампании изменился другим запросом. Повторите операцию.");
     }
 
     public async Task<bool> DeleteCampaignAsync(Guid campaignId, CancellationToken ct)

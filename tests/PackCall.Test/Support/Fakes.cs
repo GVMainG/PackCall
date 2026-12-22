@@ -116,7 +116,18 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
         TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
 
-    public Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct)
+    public Task<bool> TryUpdateDraftDetailsAsync(Campaign campaign, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!_statuses.TryGetValue(campaign.Id, out var status) || status != CampaignStatus.Draft)
+            return Task.FromResult(false);
+
+        _store[campaign.Id].UpdateDetails(campaign.Name, campaign.MessageText, campaign.UpdatedAt!.Value);
+        UpdateCount++;
+        return Task.FromResult(true);
+    }
+
+    private Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct)
     {
         if (!_store.ContainsKey(campaign.Id))
             throw new KeyNotFoundException($"Кампания {campaign.Id} не найдена.");

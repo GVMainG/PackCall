@@ -88,15 +88,17 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return true;
     }
 
-    public async Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct)
+    public async Task<bool> TryUpdateDraftDetailsAsync(Campaign campaign, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(campaign);
 
-        if (dbContext.Entry(campaign).State == EntityState.Detached)
-            dbContext.Campaigns.Update(campaign);
-
-        await dbContext.SaveChangesAsync(ct);
-        return campaign;
+        var updated = await dbContext.Campaigns
+            .Where(row => row.Id == campaign.Id && row.Status == CampaignStatus.Draft)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(row => row.Name, campaign.Name)
+                .SetProperty(row => row.MessageText, campaign.MessageText)
+                .SetProperty(row => row.UpdatedAt, campaign.UpdatedAt), ct);
+        return updated == 1;
     }
 
     public async Task<bool> TryUpdateStatusAsync(Campaign campaign, CampaignStatus expectedStatus, CancellationToken ct)
