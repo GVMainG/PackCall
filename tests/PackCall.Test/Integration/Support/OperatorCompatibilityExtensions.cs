@@ -40,7 +40,7 @@ internal static class OperatorCompatibilityExtensions
         (Uri Endpoint, long BotId)? liveBot = null)
     {
         var module = new TelegramBotModule();
-        services.AddOperatorRoute(module.Key, enabled: true, legacyChannelKey: true);
+        services.AddOperatorRoute(module.Key, enabled: true, legacyChannelKey: true, requiresIsolation: true);
         var quotaPolicy = TelegramBotModule.QuotaPolicy(settings, liveBot);
         services.AddTelegramOperatorCore(settings, liveBot, quotaPolicy);
         return services.AddKeyedTelegramSender(module.Key, settings, liveBot, quotaPolicy);

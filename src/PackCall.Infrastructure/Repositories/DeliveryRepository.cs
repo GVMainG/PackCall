@@ -71,6 +71,7 @@ public sealed class DeliveryRepository(
         var legacyChannels = routes.Select(route => route.Channel).Where(channel =>
                 availability.HasOperator(channel)
                 && catalog.LegacyOwner(channel) is { } owner
+                && availability.IsReady(owner)
                 && routes.Any(route => route.Channel == owner.Channel && route.Name == owner.Name))
             .Distinct(StringComparer.Ordinal).ToArray();
         // Параллельные массивы сравнивают пару поэлементно: склеивание channel||'/'||operator давало коллизию (a/b,c)≡(a,b/c).

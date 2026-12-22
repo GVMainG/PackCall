@@ -17,7 +17,8 @@ internal sealed class OperatorCatalog : IOperatorCatalog
     {
         Routes = routes
             .GroupBy(route => (route.Channel, route.Name))
-            .Select(group => new OperatorRoute(group.Key.Channel, group.Key.Name, group.Any(route => route.Enabled)))
+            .Select(group => new OperatorRoute(group.Key.Channel, group.Key.Name, group.Any(route => route.Enabled),
+                group.Any(route => route.RequiresIsolation)))
             .OrderBy(route => route.Channel, StringComparer.Ordinal)
             .ThenBy(route => route.Name, StringComparer.Ordinal)
             .ToArray();
@@ -44,10 +45,10 @@ public static class OperatorCatalogExtensions
 {
     // Пару добавляют оркестратор и тестовые обёртки потребителей; legacy-ключ публикует только зарегистрировавший его модуль.
     public static IServiceCollection AddOperatorRoute(this IServiceCollection services, OperatorKey key, bool enabled,
-        bool legacyChannelKey = false)
+        bool legacyChannelKey = false, bool requiresIsolation = false)
     {
         services.TryAddSingleton<IOperatorCatalog, OperatorCatalog>();
-        services.AddSingleton(new OperatorRoute(key.Channel, key.Name, enabled));
+        services.AddSingleton(new OperatorRoute(key.Channel, key.Name, enabled, requiresIsolation));
         if (legacyChannelKey)
             services.AddLegacyChannelOwner(key);
         return services;

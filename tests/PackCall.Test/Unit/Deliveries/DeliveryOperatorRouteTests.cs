@@ -36,6 +36,11 @@ public class DeliveryOperatorRouteTests
 
         deliveries.Catalog.LegacyOwners[ContactChannel.Email] = new(ContactChannel.Email, LocalName);
         deliveries.HasChannelOperator = channel => channel == ContactChannel.Email;
+        // Канальный ключ зарегистрирован, но пара-владелец ещё не готова — legacy NULL ждёт.
+        Assert.Empty(await deliveries.CaptureBatchAsync(10, "worker-1", TimeSpan.FromMinutes(2), default));
+        Assert.Equal(DeliveryStatus.Waiting, legacy.DeliveryStatus);
+        Assert.Null(legacy.WorkerId);
+        deliveries.IsOperatorReady = key => key == new OperatorKey(ContactChannel.Email, LocalName);
         var batch = await deliveries.CaptureBatchAsync(10, "worker-1", TimeSpan.FromMinutes(2), default);
         Assert.Equal(new[] { legacy.Id }, batch.Select(delivery => delivery.Id));
         Assert.Equal(DeliveryStatus.Waiting, http.DeliveryStatus);

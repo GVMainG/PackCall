@@ -35,10 +35,10 @@ public sealed class TelegramBotModule : IOperatorModule
     {
         _settings = null;
         if (!OperatorConfiguration.EnabledFlag(configuration, Key))
-            return OperatorRouteDescription.Disabled;
+            return OperatorRouteDescription.Disabled with { RequiresIsolation = true };
         // Настройки маршрута без токена и getMe; секрет читает только Worker при подготовке.
         _settings = TelegramOperatorSettings.Parse(configuration, environment);
-        return new OperatorRouteDescription(true, null);
+        return new OperatorRouteDescription(true, null, RequiresIsolation: true);
     }
 
     public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
@@ -50,15 +50,14 @@ public sealed class TelegramBotModule : IOperatorModule
             var fakePolicy = QuotaPolicy(settings, liveBot: null);
             services.AddTelegramOperatorCore(settings, liveBot: null, fakePolicy);
             services.AddKeyedTelegramSender(Key, settings, liveBot: null, fakePolicy);
+            services.AddKeyedSingleton<IOperatorReadiness>(Key, ReadyOperatorReadiness.Instance);
             services.AddLegacyChannelOwner(Key);
             return Task.CompletedTask;
         }
         // prod: getMe выполняется только в подготовке после SchemaGate, до первого захвата.
         var initializer = new TelegramWorkerInitializer(settings, configuration, _getMe);
         services.AddKeyedSingleton<IWorkerOperatorInitializer>(Key, initializer);
-        services.AddSingleton<IChannelOperatorAvailability>(provider =>
-            new KeyedChannelOperatorAvailability(provider.GetRequiredService<IServiceProviderIsKeyedService>(),
-                telegramReady: () => initializer.Prepared is not null));
+        services.AddKeyedSingleton<IOperatorReadiness>(Key, initializer);
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram,
             (provider, _) => CreateLiveSender(provider, initializer));
         services.AddKeyedSingleton<IMessageSender>(Key,
@@ -81,13 +80,14 @@ public sealed class TelegramBotModule : IOperatorModule
 }
 
 internal sealed class TelegramWorkerInitializer(TelegramOperatorSettings settings, IConfiguration configuration,
-    Func<Uri, CancellationToken, Task<long>> getMe) : IWorkerOperatorInitializer
+    Func<Uri, CancellationToken, Task<long>> getMe) : IWorkerOperatorInitializer, IOperatorReadiness
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private (Uri Endpoint, long BotId)? _prepared;
 
     public TelegramOperatorSettings Settings { get; } = settings;
     public (Uri Endpoint, long BotId)? Prepared => _prepared;
+    public bool IsReady => _prepared is not null;
 
     public async Task PrepareAsync(CancellationToken ct)
     {
@@ -112,10 +112,6 @@ internal static class TelegramOperatorRegistrationExtensions
         (Uri Endpoint, long BotId)? liveBot, (long QuotaId, TimeSpan Interval) quotaPolicy)
     {
         services.AddKeyedTelegramSender(ContactChannel.Telegram, settings, liveBot, quotaPolicy);
-        if (settings.LiveChatId is not null && liveBot is null && settings.Endpoint is null)
-            services.AddSingleton<IChannelOperatorAvailability>(provider =>
-                new KeyedChannelOperatorAvailability(provider.GetRequiredService<IServiceProviderIsKeyedService>(),
-                    telegramLiveConfigured: true));
         return services;
     }
 

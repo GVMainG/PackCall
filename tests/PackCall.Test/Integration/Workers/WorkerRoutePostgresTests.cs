@@ -402,6 +402,372 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         }
     }
 
+    [PostgresTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(64)]
+    public async Task WorkerSchedulesSharedAndIsolatedGroupsAtParallelism(int parallelism)
+    {
+        using var registration = ChannelRegistry.Register(new ProbeChannel());
+        var sharedEmailSender = new FakeMessageSender();
+        var sharedProbeSender = new FakeMessageSender();
+        var isolatedSender = new FakeMessageSender();
+        var telegramEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var telegramRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var telegramSender = new FakeMessageSender
+        {
+            AsyncHandler = async (_, ct) =>
+            {
+                telegramEntered.TrySetResult();
+                await telegramRelease.Task.WaitAsync(ct);
+                return SendResult.Success();
+            }
+        };
+        var captures = new CaptureLog();
+        await using var provider = await BuildSchedulingProvider(sharedEmailSender, sharedProbeSender,
+            isolatedSender, telegramSender, captures);
+        Guid contactId;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+            contactId = (await contacts.CreateAsync(Contact.Create([
+                (ContactChannel.Email, "scheduling@example.test"),
+                (ContactChannel.Telegram, "42"),
+                ("probe", "42")
+            ], DateTime.UtcNow), default)).Id;
+        }
+        var localCampaign = await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email,
+            LocalName, "Shared email");
+        var probeCampaign = await CreateStartedCampaignAsync(provider, contactId, "probe",
+            ProbeKey.Name, "Shared probe");
+        var httpCampaign1 = await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email,
+            HttpName, "Isolated HTTP 1");
+        var httpCampaign2 = await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email,
+            HttpName, "Isolated HTTP 2");
+        var telegramCampaign = await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Telegram,
+            "telegram-bot", "Isolated Telegram");
+        var localId = await DeliveryId(localCampaign);
+        var probeId = await DeliveryId(probeCampaign);
+        var httpId1 = await DeliveryId(httpCampaign1);
+        var httpId2 = await DeliveryId(httpCampaign2);
+        var telegramId = await DeliveryId(telegramCampaign);
+        var expectedShared = AllowedKey(new HashSet<OperatorKey> { LocalKey, ProbeKey });
+        var expectedHttp = AllowedKey(new HashSet<OperatorKey> { HttpKey });
+        var expectedTelegram = AllowedKey(new HashSet<OperatorKey> { TelegramKey });
+        async Task<bool> HttpSplitAsync()
+        {
+            var first = (await ReadDelivery(httpId1)).DeliveryStatus;
+            var second = (await ReadDelivery(httpId2)).DeliveryStatus;
+            return first == DeliveryStatus.Sent && second == DeliveryStatus.Waiting
+                || first == DeliveryStatus.Waiting && second == DeliveryStatus.Sent;
+        }
+
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new DeliveryWorkerOptions
+            {
+                Parallelism = parallelism,
+                BatchSize = 1,
+                LockDuration = TimeSpan.FromSeconds(30),
+                IdleDelay = TimeSpan.FromMilliseconds(20),
+                RecoveryInterval = TimeSpan.FromMilliseconds(50),
+                ErrorDelay = TimeSpan.FromMilliseconds(20)
+            }), logger, operators: provider.GetRequiredService<IChannelOperatorAvailability>(),
+            catalog: provider.GetRequiredService<IOperatorCatalog>());
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await telegramEntered.Task.WaitAsync(Timeout);
+            if (parallelism == 1)
+                telegramRelease.TrySetResult();
+            else if (parallelism == 2)
+            {
+                // Медленная Telegram-группа занимает общий для изолированных цикл; общий поток идёт отдельно.
+                await WaitUntilAsync(async () =>
+                    (await ReadDelivery(localId)).DeliveryStatus == DeliveryStatus.Sent &&
+                    (await ReadDelivery(probeId)).DeliveryStatus == DeliveryStatus.Sent &&
+                    await HttpSplitAsync());
+                Assert.Equal(DeliveryStatus.InProgress, (await ReadDelivery(telegramId)).DeliveryStatus);
+                telegramRelease.TrySetResult();
+            }
+            else
+            {
+                // При 64 циклах обе изолированные группы получают собственные циклы и не ждут Telegram.
+                await WaitUntilAsync(async () =>
+                    (await ReadDelivery(localId)).DeliveryStatus == DeliveryStatus.Sent &&
+                    (await ReadDelivery(probeId)).DeliveryStatus == DeliveryStatus.Sent &&
+                    (await ReadDelivery(httpId1)).DeliveryStatus == DeliveryStatus.Sent &&
+                    (await ReadDelivery(httpId2)).DeliveryStatus == DeliveryStatus.Sent);
+                Assert.Equal(DeliveryStatus.InProgress, (await ReadDelivery(telegramId)).DeliveryStatus);
+                telegramRelease.TrySetResult();
+            }
+
+            await WaitUntilAsync(async () =>
+                (await ReadDelivery(localId)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(probeId)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(httpId1)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(httpId2)).DeliveryStatus == DeliveryStatus.Sent &&
+                (await ReadDelivery(telegramId)).DeliveryStatus == DeliveryStatus.Sent);
+        }
+        finally
+        {
+            telegramRelease.TrySetResult();
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        Assert.Single(sharedEmailSender.Requests);
+        Assert.Single(sharedProbeSender.Requests);
+        Assert.Equal(2, isolatedSender.Requests.Count);
+        Assert.Single(telegramSender.Requests);
+        foreach (var id in new[] { localId, probeId, httpId1, httpId2, telegramId })
+        {
+            using var journal = JsonDocument.Parse(await Journal(id));
+            var entries = journal.RootElement.EnumerateArray().ToArray();
+            Assert.Equal(2, entries.Length);
+            Assert.Single(entries, entry =>
+                entry.GetProperty("previous_status").GetInt32() == (int)DeliveryStatus.Waiting &&
+                entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.InProgress);
+            Assert.Single(entries, entry =>
+                entry.GetProperty("previous_status").GetInt32() == (int)DeliveryStatus.InProgress &&
+                entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Sent);
+        }
+
+        var observedGroups = captures.Snapshot().Select(AllowedKey).Distinct().Order().ToArray();
+        if (parallelism == 1)
+            Assert.Equal(new[] { AllowedKey(new HashSet<OperatorKey> { LocalKey, ProbeKey, HttpKey, TelegramKey }) },
+                observedGroups);
+        else
+            Assert.Equal(new[] { expectedShared, expectedHttp, expectedTelegram }.Order(), observedGroups);
+    }
+
+    [PostgresTheory]
+    [InlineData(1, true)]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    [InlineData(64, true)]
+    [InlineData(64, false)]
+    public async Task RealWorkerLateResultAfterRecoveryDoesNotApplyTerminalEffects(int parallelism, bool lateSuccess)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<SendResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateProcessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateSender = new FakeMessageSender
+        {
+            AsyncHandler = (_, _) =>
+            {
+                entered.TrySetResult();
+                return release.Task;
+            }
+        };
+        await using var lateProvider = BuildLateProvider(lateSender, () => lateProcessed.TrySetResult());
+        var contactId = await CreateContactAsync(lateProvider, ContactChannel.Email, "late@example.test");
+        var campaignId = await CreateStartedCampaignAsync(lateProvider, contactId, ContactChannel.Email,
+            LocalName, "Late result");
+        var deliveryId = await DeliveryId(campaignId);
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var lateWorker = CreateRouteWorker(lateProvider, parallelism, "late-A", logger);
+        await lateWorker.StartAsync(CancellationToken.None);
+        try
+        {
+            await entered.Task.WaitAsync(Timeout);
+            await using (var scope = _provider!.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {deliveryId}");
+            }
+            // Recovery возвращает просроченное закрепление в очередь, не меняя закреплённую пару.
+            await WaitUntilAsync(async () =>
+            {
+                var waiting = await ReadDelivery(deliveryId);
+                return waiting.DeliveryStatus == DeliveryStatus.Waiting && waiting.WorkerId is null &&
+                    waiting.Operator == LocalName;
+            });
+
+            var successSender = new FakeMessageSender();
+            await using var successProvider = BuildLateProvider(successSender, () => { });
+            using var successWorker = CreateRouteWorker(successProvider, parallelism, "late-B", logger);
+            await successWorker.StartAsync(CancellationToken.None);
+            try
+            {
+                await WaitUntilAsync(async () =>
+                    (await ReadDelivery(deliveryId)).DeliveryStatus == DeliveryStatus.Sent &&
+                    successSender.Requests.Count == 1);
+                await WaitForSentJournalAsync(deliveryId);
+            }
+            finally
+            {
+                await successWorker.StopAsync(CancellationToken.None);
+            }
+
+            var stored = await ReadDelivery(deliveryId);
+            Assert.Equal(LocalName, stored.Operator);
+            var beforeLate = Snapshot(stored);
+            var journalBeforeLate = await Journal(deliveryId);
+            using (var completedJournal = JsonDocument.Parse(journalBeforeLate))
+            {
+                var terminal = Assert.Single(completedJournal.RootElement.EnumerateArray(), entry =>
+                    entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Sent);
+                Assert.Equal("late-B", terminal.GetProperty("worker_id").GetString());
+            }
+            using var measurements = new MeasurementCollector(new()
+            {
+                Enabled = true, SessionId = Guid.NewGuid(), OutputDirectory = "unused"
+            });
+            release.SetResult(lateSuccess ? SendResult.Success() : SendResult.Failure("LateRejected"));
+            await lateProcessed.Task.WaitAsync(Timeout);
+            var window = measurements.Close()!;
+
+            Assert.Equal(beforeLate, Snapshot(await ReadDelivery(deliveryId)));
+            Assert.Equal(journalBeforeLate, await Journal(deliveryId));
+            Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(deliveryId)).DeliveryStatus);
+            Assert.Equal(0, window.Counters[new((int)Event.TerminalApplied, Outcome.Sent, Purpose.None)].Delta);
+            Assert.Equal(0, window.Counters[new((int)Event.TerminalApplied, Outcome.Failed, Purpose.None)].Delta);
+        }
+        finally
+        {
+            release.TrySetResult(SendResult.Failure("Cleanup"));
+            await lateWorker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [PostgresTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(64)]
+    public async Task RealWorkerRetryAfterKeepsPinnedPairAndRecovers(int parallelism)
+    {
+        var delay = TimeSpan.FromMilliseconds(800);
+        var calls = 0;
+        var sender = new FakeMessageSender
+        {
+            Handler = _ =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                    return SendResult.RateLimited(delay);
+                return SendResult.Success();
+            }
+        };
+        await using var provider = BuildRouteProvider((LocalKey, sender));
+        var contactId = await CreateContactAsync(provider, ContactChannel.Email, "retry@example.test");
+        var campaignId = await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email,
+            LocalName, "RetryAfter");
+        var deliveryId = await DeliveryId(campaignId);
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = CreateRouteWorker(provider, parallelism, "retry", logger);
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilAsync(async () =>
+            {
+                var current = await ReadDelivery(deliveryId);
+                return current.DeliveryStatus == DeliveryStatus.InProgress &&
+                    current.Operator == LocalName &&
+                    current.LockExpiresAt is { } expires &&
+                    expires - current.UpdatedAt >= delay - TimeSpan.FromMilliseconds(100) &&
+                    expires - current.UpdatedAt <= delay + TimeSpan.FromMilliseconds(100);
+            });
+            var deferred = await ReadDelivery(deliveryId);
+            Assert.Equal(DeliveryStatus.InProgress, deferred.DeliveryStatus);
+            Assert.Equal(LocalName, deferred.Operator);
+            Assert.InRange(deferred.LockExpiresAt!.Value - deferred.UpdatedAt,
+                delay - TimeSpan.FromMilliseconds(100), delay + TimeSpan.FromMilliseconds(100));
+            Assert.Equal(1, Volatile.Read(ref calls));
+            await Task.Delay(200);
+            Assert.Equal(DeliveryStatus.InProgress, (await ReadDelivery(deliveryId)).DeliveryStatus);
+            Assert.Equal(1, Volatile.Read(ref calls));
+            await WaitUntilAsync(async () => (await ReadDelivery(deliveryId)).DeliveryStatus == DeliveryStatus.Sent);
+            await WaitForSentJournalAsync(deliveryId);
+            Assert.Equal(2, Volatile.Read(ref calls));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        var stored = await ReadDelivery(deliveryId);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(LocalName, stored.Operator);
+        Assert.Equal(new[] { deliveryId, deliveryId }, sender.Requests.Select(request => request.DeliveryId));
+        using var journal = JsonDocument.Parse(await Journal(deliveryId));
+        var entries = journal.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(2, entries.Count(entry =>
+            entry.GetProperty("previous_status").GetInt32() == (int)DeliveryStatus.Waiting &&
+            entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.InProgress));
+        Assert.Single(entries, entry =>
+            entry.GetProperty("previous_status").GetInt32() == (int)DeliveryStatus.InProgress &&
+            entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Waiting);
+        Assert.Single(entries, entry =>
+            entry.GetProperty("previous_status").GetInt32() == (int)DeliveryStatus.InProgress &&
+            entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Sent);
+        Assert.DoesNotContain(entries, entry => entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Failed);
+    }
+
+    [PostgresTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(64)]
+    public async Task RealWorkerUnknownTimeoutKeepsPinnedPairRecoverable(int parallelism)
+    {
+        var calls = 0;
+        var firstFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sender = new FakeMessageSender
+        {
+            Handler = _ =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    firstFailed.TrySetResult();
+                    throw new TestOperatorTimeoutException();
+                }
+                return SendResult.Success();
+            }
+        };
+        await using var provider = BuildRouteProvider((LocalKey, sender));
+        var contactId = await CreateContactAsync(provider, ContactChannel.Email, "unknown@example.test");
+        var campaignId = await CreateStartedCampaignAsync(provider, contactId, ContactChannel.Email,
+            LocalName, "Unknown result");
+        var deliveryId = await DeliveryId(campaignId);
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = CreateRouteWorker(provider, parallelism, "unknown", logger);
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await firstFailed.Task.WaitAsync(Timeout);
+            await using (var scope = _provider!.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {deliveryId}");
+            }
+            await WaitUntilAsync(async () => (await ReadDelivery(deliveryId)).DeliveryStatus == DeliveryStatus.Sent);
+            await WaitForSentJournalAsync(deliveryId);
+            Assert.Equal(2, Volatile.Read(ref calls));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        var stored = await ReadDelivery(deliveryId);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(LocalName, stored.Operator);
+        Assert.Equal(new[] { deliveryId, deliveryId }, sender.Requests.Select(request => request.DeliveryId));
+        using var journal = JsonDocument.Parse(await Journal(deliveryId));
+        var entries = journal.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(2, entries.Count(entry =>
+            entry.GetProperty("previous_status").GetInt32() == (int)DeliveryStatus.Waiting &&
+            entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.InProgress));
+        Assert.Single(entries, entry =>
+            entry.GetProperty("previous_status").GetInt32() == (int)DeliveryStatus.InProgress &&
+            entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Waiting);
+        Assert.Single(entries, entry =>
+            entry.GetProperty("previous_status").GetInt32() == (int)DeliveryStatus.InProgress &&
+            entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Sent);
+        Assert.DoesNotContain(entries, entry => entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Failed);
+    }
+
     [PostgresFact]
     public async Task ProdEmailCampaignStartReturns409AndWorkerCapturesNothing()
     {
@@ -545,12 +911,18 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         Assert.Empty(channelSender.Requests);
     }
 
-    [PostgresFact]
-    public async Task LateResultAfterRecaptureOnPinnedRouteIsNotApplied()
+    [PostgresTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateResultAfterRecaptureOnPinnedRouteIsNotApplied(bool lateSuccess)
     {
         await CreateStartedCampaignAsync();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<SendResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var measurements = new MeasurementCollector(new()
+        {
+            Enabled = true, SessionId = Guid.NewGuid(), OutputDirectory = "unused"
+        });
         _sender.AsyncHandler = (_, _) => { entered.TrySetResult(); return release.Task; };
         await using var scope = _provider!.CreateAsyncScope();
         var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
@@ -570,15 +942,19 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         _sender.AsyncHandler = null;
         _sender.Handler = _ => SendResult.Success();
         await processor.ProcessAsync(next, default);
+        _ = measurements.Close();
 
         var before = Snapshot(await ReadDelivery(old.Id));
         var journal = await Journal(old.Id);
-        release.SetResult(SendResult.Success());
+        release.SetResult(lateSuccess ? SendResult.Success() : SendResult.Failure("LateRejected"));
         await late.WaitAsync(Timeout);
         Assert.Equal(Outcome.StaleResult, observation.Outcome);
         Assert.Equal(before, Snapshot(await ReadDelivery(old.Id)));
         Assert.Equal(journal, await Journal(old.Id));
         Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(old.Id)).DeliveryStatus);
+        var window = measurements.Close()!;
+        Assert.Equal(0, window.Counters[new((int)Event.TerminalApplied, Outcome.Sent, Purpose.None)].Delta);
+        Assert.Equal(0, window.Counters[new((int)Event.TerminalApplied, Outcome.Failed, Purpose.None)].Delta);
     }
 
     [PostgresFact]
@@ -1117,6 +1493,58 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         return services.BuildServiceProvider();
     }
 
+    private ServiceProvider BuildLateProvider(IMessageSender sender, Action onProcessed)
+    {
+        var services = new ServiceCollection();
+        services.AddStorage(_connectionString).AddDeliveryProcessing();
+        services.AddOperatorRoute(LocalKey, enabled: true, legacyChannelKey: true, requiresIsolation: true);
+        services.AddKeyedSingleton<IMessageSender>(LocalKey, sender);
+        services.AddKeyedSingleton<IMessageSender>(LocalKey.Channel, sender);
+        var captures = new CaptureLog();
+        services.AddScoped<IDeliveryProcessingService>(provider =>
+            new RecordingDeliveryProcessingService(provider.GetRequiredService<DeliveryProcessingService>(), captures, onProcessed));
+        services.AddScoped<ICampaignService, CampaignService>();
+        return services.BuildServiceProvider();
+    }
+
+    private static DeliveryWorker CreateRouteWorker(ServiceProvider provider, int parallelism, string workerId,
+        Serilog.ILogger logger) => new(provider.GetRequiredService<IServiceScopeFactory>(),
+        Options.Create(new DeliveryWorkerOptions
+        {
+            Parallelism = parallelism,
+            BatchSize = 1,
+            LockDuration = TimeSpan.FromSeconds(30),
+            IdleDelay = TimeSpan.FromMilliseconds(20),
+            RecoveryInterval = TimeSpan.FromMilliseconds(50),
+            ErrorDelay = TimeSpan.FromMilliseconds(20)
+        }), logger, identity: new WorkerIdentity(workerId),
+        operators: provider.GetRequiredService<IChannelOperatorAvailability>(),
+        catalog: provider.GetRequiredService<IOperatorCatalog>());
+
+    private async Task<ServiceProvider> BuildSchedulingProvider(
+        FakeMessageSender sharedEmailSender, FakeMessageSender sharedProbeSender,
+        FakeMessageSender isolatedSender, FakeMessageSender telegramSender, CaptureLog captures)
+    {
+        var services = new ServiceCollection();
+        services.AddStorage(_connectionString).AddDeliveryProcessing();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["PACKCALL_ENVIRONMENT"] = "test"
+        }).Build();
+        await services.AddWorkerOperatorsAsync(configuration, PackCallConfiguration.ParseEnvironment(configuration),
+            [new ProbeOperatorModule(ProbeKey, sharedProbeSender)]);
+        services.AddOperatorRoute(LocalKey, enabled: true);
+        services.AddKeyedSingleton<IMessageSender>(LocalKey, sharedEmailSender);
+        services.AddOperatorRoute(HttpKey, enabled: true, requiresIsolation: true);
+        services.AddKeyedSingleton<IMessageSender>(HttpKey, isolatedSender);
+        services.AddOperatorRoute(TelegramKey, enabled: true, requiresIsolation: true);
+        services.AddKeyedSingleton<IMessageSender>(TelegramKey, telegramSender);
+        services.AddScoped<IDeliveryProcessingService>(provider =>
+            new RecordingDeliveryProcessingService(provider.GetRequiredService<DeliveryProcessingService>(), captures));
+        services.AddScoped<ICampaignService, CampaignService>();
+        return services.BuildServiceProvider();
+    }
+
     private async Task<ServiceProvider> BuildThreeChannelProvider(
         FakeMessageSender emailSender, FakeMessageSender telegramSender, FakeMessageSender probeSender)
     {
@@ -1131,7 +1559,7 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             [new ProbeOperatorModule(ProbeKey, probeSender)]);
         services.AddOperatorRoute(LocalKey, enabled: true);
         services.AddKeyedSingleton<IMessageSender>(LocalKey, emailSender);
-        services.AddOperatorRoute(TelegramKey, enabled: true);
+        services.AddOperatorRoute(TelegramKey, enabled: true, requiresIsolation: true);
         services.AddKeyedSingleton<IMessageSender>(TelegramKey, telegramSender);
         services.AddScoped<ICampaignService, CampaignService>();
         return services.BuildServiceProvider();
@@ -1191,6 +1619,59 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         using var deadline = new CancellationTokenSource(Timeout);
         while (!await probe())
             await Task.Delay(25, deadline.Token);
+    }
+
+    private async Task WaitForSentJournalAsync(Guid deliveryId)
+    {
+        await WaitUntilAsync(async () =>
+        {
+            using var journal = JsonDocument.Parse(await Journal(deliveryId));
+            return journal.RootElement.EnumerateArray().Any(entry =>
+                entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Sent);
+        });
+    }
+
+    private static string AllowedKey(IReadOnlySet<OperatorKey>? allowed) => allowed is null
+        ? "null"
+        : string.Join(",", allowed.OrderBy(key => key.Channel, StringComparer.Ordinal)
+            .ThenBy(key => key.Name, StringComparer.Ordinal).Select(key => $"{key.Channel}/{key.Name}"));
+
+    private sealed class CaptureLog
+    {
+        private readonly object _gate = new();
+        private readonly List<IReadOnlySet<OperatorKey>?> _allowed = [];
+
+        public void Add(IReadOnlySet<OperatorKey>? allowed)
+        {
+            lock (_gate) _allowed.Add(allowed is null ? null : new HashSet<OperatorKey>(allowed));
+        }
+
+        public IReadOnlyList<IReadOnlySet<OperatorKey>?> Snapshot()
+        {
+            lock (_gate) return _allowed.ToArray();
+        }
+    }
+
+    private sealed class RecordingDeliveryProcessingService(IDeliveryProcessingService inner, CaptureLog captures,
+        Action? onProcessed = null)
+        : IDeliveryProcessingService
+    {
+        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null)
+        {
+            captures.Add(allowed);
+            return inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, allowed);
+        }
+
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
+        {
+            try { await inner.ProcessAsync(delivery, ct); }
+            finally { onProcessed?.Invoke(); }
+        }
+        public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => inner.ReleaseExpiredLocksAsync(ct);
+        public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) =>
+            inner.CompleteCampaignIfFinishedAsync(campaignId, ct);
     }
 
     private sealed class ProbeOperatorModule(OperatorKey key, FakeMessageSender sender) : IOperatorModule

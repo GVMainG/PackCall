@@ -25,6 +25,34 @@ public class DeliveryWorkerTests
     private static readonly OperatorKey EmailKey = new(ContactChannel.Email, "EmailMockAgnostic");
     private static readonly OperatorKey ProbeKey = new("probe", "probe-demo");
 
+    private static readonly OperatorKey SharedEmail = new(ContactChannel.Email, "SharedEmail");
+    private static readonly OperatorKey SharedProbe = new("probe", "SharedProbe");
+    private static readonly OperatorKey IsolatedA = new(ContactChannel.Email, "IsolatedA");
+    private static readonly OperatorKey IsolatedB = new(ContactChannel.Email, "IsolatedB");
+    private static readonly OperatorKey IsolatedC = new("probe", "IsolatedC");
+    private static readonly OperatorKey DisabledKey = new(ContactChannel.Email, "Disabled");
+    private static readonly OperatorKey UnavailableKey = new(ContactChannel.Email, "Unavailable");
+
+    private static DeliveryWorker CreateWorker(IServiceProvider provider, IOptions<DeliveryWorkerOptions> options, ILogger logger,
+        IChannelOperatorAvailability? operators = null, IOperatorCatalog? catalog = null) =>
+        new(provider.GetRequiredService<IServiceScopeFactory>(), options, logger, operators: operators, catalog: catalog);
+
+    private static DeliveryWorkerOptions WorkerOptions(int parallelism, int batchSize = 1, TimeSpan? idle = null,
+        TimeSpan? recovery = null, TimeSpan? error = null) => new()
+    {
+        Parallelism = parallelism,
+        BatchSize = batchSize,
+        LockDuration = TimeSpan.FromSeconds(10),
+        IdleDelay = idle ?? TimeSpan.FromMilliseconds(10),
+        RecoveryInterval = recovery ?? TimeSpan.FromMilliseconds(10),
+        ErrorDelay = error ?? TimeSpan.FromMilliseconds(10)
+    };
+
+    private static string SetKey(IReadOnlySet<OperatorKey>? set) => set is null
+        ? "null"
+        : string.Join(",", set.OrderBy(key => key.Channel, StringComparer.Ordinal)
+            .ThenBy(key => key.Name, StringComparer.Ordinal).Select(key => $"{key.Channel}/{key.Name}"));
+
     [Fact]
     public async Task Worker_CapturesProcessesAndRecoversWithAnAssignedId()
     {
@@ -33,18 +61,9 @@ public class DeliveryWorkerTests
             .AddSingleton(processor)
             .AddScoped<IDeliveryProcessingService>(services => services.GetRequiredService<RecordingProcessor>())
             .BuildServiceProvider();
-        var options = Options.Create(new DeliveryWorkerOptions
-        {
-            Parallelism = 1,
-            BatchSize = 1,
-            LockDuration = TimeSpan.FromSeconds(10),
-            IdleDelay = TimeSpan.FromMilliseconds(10),
-            RecoveryInterval = TimeSpan.FromMilliseconds(10),
-            ErrorDelay = TimeSpan.FromMilliseconds(10)
-        });
+        var options = WorkerOptions(parallelism: 1, batchSize: 1);
         using var logger = new LoggerConfiguration().CreateLogger();
-        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
-            options, logger);
+        using var worker = CreateWorker(provider, Options.Create(options), logger);
 
         await worker.StartAsync(CancellationToken.None);
         try
@@ -65,6 +84,7 @@ public class DeliveryWorkerTests
 
     [Theory]
     [InlineData(1, 10, true)]
+    [InlineData(2, 1, true)]
     [InlineData(2, 3, false)]
     [InlineData(3, 1, true)]
     public async Task Worker_ProcessesJsonConfiguredBatchesWithLimitedParallelism(int parallelism, int batchSize, bool telegramEnabled)
@@ -83,43 +103,52 @@ public class DeliveryWorkerTests
         };
         if (telegramEnabled)
         {
-            routes.Add(new OperatorRoute(TelegramKey.Channel, TelegramKey.Name, true));
-            routes.Add(new OperatorRoute(TelegramExtraKey.Channel, TelegramExtraKey.Name, true));
+            routes.Add(new OperatorRoute(TelegramKey.Channel, TelegramKey.Name, true, RequiresIsolation: true));
+            routes.Add(new OperatorRoute(TelegramExtraKey.Channel, TelegramExtraKey.Name, true, RequiresIsolation: true));
         }
-        var fullSet = routes.Where(route => route.Enabled)
+        var readyKeys = routes.Where(route => route.Enabled).Select(route => new OperatorKey(route.Channel, route.Name)).ToArray();
+        var sharedSet = routes.Where(route => route.Enabled && !route.RequiresIsolation)
             .Select(route => new OperatorKey(route.Channel, route.Name)).ToHashSet();
-        var telegramSet = fullSet.Where(key => key.Channel == ContactChannel.Telegram).ToHashSet();
-        var otherSet = fullSet.Where(key => key.Channel != ContactChannel.Telegram).ToHashSet();
+        var fullSet = readyKeys.ToHashSet();
+        var isolatedSets = routes.Where(route => route.Enabled && route.RequiresIsolation)
+            .Select(route => (IReadOnlySet<OperatorKey>)new HashSet<OperatorKey>
+                { new(route.Channel, route.Name) }).ToArray();
+        List<HashSet<OperatorKey>> expectedFirstCalls;
+        if (parallelism == 1)
+            expectedFirstCalls = [fullSet];
+        else if (isolatedSets.Length == 0)
+            expectedFirstCalls = [.. Enumerable.Repeat(sharedSet, parallelism)];
+        else
+        {
+            expectedFirstCalls = [];
+            var isolatedLanes = parallelism - 1;
+            for (var lane = 0; lane < isolatedLanes; lane++)
+            {
+                if (isolatedSets.Length >= isolatedLanes)
+                    expectedFirstCalls.Add((HashSet<OperatorKey>)isolatedSets[lane]);
+                else if (lane < isolatedSets.Length)
+                    expectedFirstCalls.Add((HashSet<OperatorKey>)isolatedSets[lane]);
+                else
+                    expectedFirstCalls.Add(sharedSet);
+            }
+            expectedFirstCalls.Add(sharedSet);
+        }
         using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
             .Configure<DeliveryWorkerOptions>(configuration.GetSection(DeliveryWorkerOptions.SectionName))
             .AddSingleton<IDeliveryProcessingService>(processor)
             .BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
-        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
-            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
-            operators: telegramEnabled ? new TestOperators(ChannelRegistry.Names.ToArray()) : new TestOperators(ContactChannel.Email),
-            catalog: new TestCatalog([.. routes]));
+        using var worker = CreateWorker(provider, provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
+            operators: TestOperators.ForPairs(readyKeys), catalog: new TestCatalog([.. routes]));
 
         await worker.StartAsync(CancellationToken.None);
         try
         {
             await processor.AllLanesStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(parallelism * batchSize, processor.Captured.Count);
-            if (telegramEnabled && parallelism > 1)
-            {
-                // Полоса 0 получает все Telegram-пары; остальные полосы — все прочие включённые пары.
-                Assert.Equal(parallelism, processor.Lanes.Count);
-                Assert.Single(processor.Lanes, allowed => allowed is not null && allowed.SetEquals(telegramSet));
-                Assert.Equal(parallelism - 1,
-                    processor.Lanes.Count(allowed => allowed is not null && allowed.SetEquals(otherSet)));
-            }
-            else
-                Assert.All(processor.Lanes, lane =>
-                {
-                    Assert.NotNull(lane);
-                    Assert.True(lane!.SetEquals(fullSet));
-                    Assert.DoesNotContain(new OperatorKey(ContactChannel.Email, "Disabled"), lane);
-                });
+            Assert.Equal(parallelism, processor.Lanes.Count);
+            Assert.Equal(expectedFirstCalls.Select(set => SetKey(set)).Order(),
+                processor.Lanes.Select(lane => SetKey(lane)).Order());
+            Assert.All(expectedFirstCalls, set => Assert.DoesNotContain(DisabledKey, set));
 
             processor.ContinueProcessing.TrySetResult();
             await processor.AllProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -136,26 +165,20 @@ public class DeliveryWorkerTests
     }
 
     [Fact]
-    public async Task Worker_ReadsTelegramAvailabilityWhenExecutionStarts()
+    public async Task Worker_ReadsPairReadinessWhenExecutionStarts()
     {
-        using var json = new MemoryStream(Encoding.UTF8.GetBytes("""
-            { "DeliveryWorker": { "Parallelism": 2, "BatchSize": 1 } }
-            """));
-        using var configuration = new ConfigurationManager();
-        configuration.AddJsonStream(json);
         var processor = new BatchProcessor(2, 1);
         using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
-            .Configure<DeliveryWorkerOptions>(configuration.GetSection(DeliveryWorkerOptions.SectionName))
             .AddSingleton<IDeliveryProcessingService>(processor)
             .BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
         var availability = new MutableOperators();
         var catalog = new TestCatalog(
             new OperatorRoute(ContactChannel.Email, EmailKey.Name, true),
-            new OperatorRoute(ContactChannel.Telegram, TelegramKey.Name, true));
-        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
-            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger, operators: availability,
-            catalog: catalog);
+            new OperatorRoute(ContactChannel.Telegram, TelegramKey.Name, true, RequiresIsolation: true));
+        using var worker = CreateWorker(provider, Options.Create(WorkerOptions(parallelism: 2)), logger,
+            operators: availability, catalog: catalog);
+        // Готовность читается в ExecuteAsync после подготовки отправителей, а не в конструкторе.
         availability.Enabled = true;
 
         await worker.StartAsync(CancellationToken.None);
@@ -174,26 +197,17 @@ public class DeliveryWorkerTests
     }
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, false)]
-    public async Task Worker_WithoutCatalogPassesNullAllowedSetWhenIsolationIsNotNeeded(int parallelism, bool telegramAvailable)
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(64)]
+    public async Task Worker_WithoutCatalogAndAvailabilityPassesNullAllowedSet(int parallelism)
     {
-        using var json = new MemoryStream(Encoding.UTF8.GetBytes($$"""
-            { "DeliveryWorker": { "Parallelism": {{parallelism}}, "BatchSize": 1 } }
-            """));
-        using var configuration = new ConfigurationManager();
-        configuration.AddJsonStream(json);
         var processor = new BatchProcessor(parallelism, 1);
         using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
-            .Configure<DeliveryWorkerOptions>(configuration.GetSection(DeliveryWorkerOptions.SectionName))
             .AddSingleton<IDeliveryProcessingService>(processor)
             .BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
-        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
-            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
-            operators: telegramAvailable
-                ? new TestOperators(ContactChannel.Email, ContactChannel.Telegram)
-                : new TestOperators(ContactChannel.Email));
+        using var worker = CreateWorker(provider, Options.Create(WorkerOptions(parallelism: parallelism)), logger);
 
         await worker.StartAsync(CancellationToken.None);
         try
@@ -210,29 +224,269 @@ public class DeliveryWorkerTests
         }
     }
 
-    [Fact]
-    public async Task Worker_WithoutCatalogFailsWhenTelegramIsolationIsRequired()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(64)]
+    public async Task Worker_WithoutCatalogRejectsProvidedAvailability(int parallelism)
     {
-        using var json = new MemoryStream(Encoding.UTF8.GetBytes("""
-            { "DeliveryWorker": { "Parallelism": 2, "BatchSize": 1 } }
-            """));
-        using var configuration = new ConfigurationManager();
-        configuration.AddJsonStream(json);
-        var processor = new BatchProcessor(2, 1);
+        var processor = new BatchProcessor(parallelism, 1);
         using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
-            .Configure<DeliveryWorkerOptions>(configuration.GetSection(DeliveryWorkerOptions.SectionName))
             .AddSingleton<IDeliveryProcessingService>(processor)
             .BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
-        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
-            provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
+        using var worker = CreateWorker(provider, Options.Create(WorkerOptions(parallelism: parallelism)), logger,
             operators: new TestOperators(ContactChannel.Email, ContactChannel.Telegram));
 
-        await worker.StartAsync(CancellationToken.None);
-        Assert.NotNull(worker.ExecuteTask);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.ExecuteTask!);
-        Assert.Contains("IOperatorCatalog", error.Message);
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            await worker.StartAsync(CancellationToken.None);
+            if (worker.ExecuteTask is { } execute)
+                await execute;
+        });
+        Assert.IsType<InvalidOperationException>(error);
+        Assert.Contains(nameof(IOperatorCatalog), error!.Message);
         Assert.Empty(processor.Lanes);
+    }
+
+    [Theory]
+    [InlineData(1, true, 2)]
+    [InlineData(2, true, 2)]
+    [InlineData(64, true, 2)]
+    [InlineData(1, false, 2)]
+    [InlineData(2, false, 2)]
+    [InlineData(64, false, 2)]
+    [InlineData(2, true, 0)]
+    [InlineData(64, true, 0)]
+    [InlineData(2, true, 1)]
+    [InlineData(64, true, 1)]
+    [InlineData(2, true, 3)]
+    public async Task Worker_AllocatesReadyGroupsByIsolationProperty(int parallelism, bool hasShared, int isolatedCount)
+    {
+        var isolatedDefinitions = new[] { IsolatedA, IsolatedB, IsolatedC };
+        var readyKeys = new List<OperatorKey>();
+        var routes = new List<OperatorRoute>
+        {
+            new(DisabledKey.Channel, DisabledKey.Name, false),
+            new(UnavailableKey.Channel, UnavailableKey.Name, true, RequiresIsolation: hasShared)
+        };
+        if (hasShared)
+        {
+            routes.Add(new OperatorRoute(SharedEmail.Channel, SharedEmail.Name, true));
+            routes.Add(new OperatorRoute(SharedProbe.Channel, SharedProbe.Name, true));
+            readyKeys.Add(SharedEmail);
+            readyKeys.Add(SharedProbe);
+        }
+        var isolated = isolatedDefinitions.Take(isolatedCount).ToArray();
+        foreach (var key in isolated)
+        {
+            routes.Add(new OperatorRoute(key.Channel, key.Name, true, RequiresIsolation: true));
+            readyKeys.Add(key);
+        }
+        var sharedSet = new HashSet<OperatorKey>();
+        if (hasShared)
+        {
+            sharedSet.Add(SharedEmail);
+            sharedSet.Add(SharedProbe);
+        }
+        var expected = new List<string>();
+        if (parallelism == 1)
+            expected.Add(SetKey(readyKeys.ToHashSet()));
+        else if (hasShared)
+        {
+            var isolatedLanes = parallelism - 1;
+            for (var lane = 0; lane < isolatedLanes; lane++)
+            {
+                if (isolated.Length >= isolatedLanes)
+                    expected.Add(SetKey(new HashSet<OperatorKey> { isolated[lane] }));
+                else if (lane < isolated.Length)
+                    expected.Add(SetKey(new HashSet<OperatorKey> { isolated[lane] }));
+                else
+                    expected.Add(SetKey(sharedSet));
+            }
+            expected.Add(SetKey(sharedSet));
+        }
+        else
+        {
+            for (var lane = 0; lane < parallelism; lane++)
+                expected.Add(lane < isolated.Length
+                    ? SetKey(new HashSet<OperatorKey> { isolated[lane] })
+                    : SetKey(new HashSet<OperatorKey>()));
+        }
+
+        var processor = new FirstRoundProcessor(parallelism);
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton<IDeliveryProcessingService>(processor)
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = CreateWorker(provider, Options.Create(WorkerOptions(parallelism: parallelism)), logger,
+            operators: TestOperators.ForPairs([.. readyKeys]), catalog: new TestCatalog([.. routes]));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await processor.FirstRound.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var firstRound = processor.Calls.Take(parallelism).Select(SetKey).Order().ToArray();
+            Assert.Equal(expected.Order().ToArray(), firstRound);
+            Assert.All(firstRound, key => Assert.DoesNotContain(SetKey(new HashSet<OperatorKey> { DisabledKey }), key));
+            Assert.All(firstRound, key => Assert.DoesNotContain(SetKey(new HashSet<OperatorKey> { UnavailableKey }), key));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Worker_RotatesGroupsAndSkipsEmptyGroupWithoutIdleDelay()
+    {
+        var processor = new RotationProcessor(IsolatedA);
+        var routes = new[]
+        {
+            new OperatorRoute(SharedEmail.Channel, SharedEmail.Name, true),
+            new OperatorRoute(IsolatedA.Channel, IsolatedA.Name, true, RequiresIsolation: true),
+            new OperatorRoute(IsolatedB.Channel, IsolatedB.Name, true, RequiresIsolation: true)
+        };
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton<IDeliveryProcessingService>(processor)
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = CreateWorker(provider,
+            Options.Create(WorkerOptions(parallelism: 2, batchSize: 1, idle: TimeSpan.FromSeconds(10))), logger,
+            operators: TestOperators.ForPairs(SharedEmail, IsolatedA, IsolatedB),
+            catalog: new TestCatalog(routes));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await processor.FourIsolatedCalls.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+        var isolatedSequence = processor.SnapshotCalls().Where(call => call == IsolatedA || call == IsolatedB).Take(4).ToArray();
+        Assert.Equal(new OperatorKey?[] { IsolatedA, IsolatedB, IsolatedA, IsolatedB }, isolatedSequence);
+        Assert.Equal(2, processor.ProcessedAtFourIsolatedCalls);
+    }
+
+    [Fact]
+    public async Task Worker_WaitsIdleDelayOnlyAfterFullEmptyPass()
+    {
+        var processor = new EmptyPassProcessor([IsolatedA, IsolatedB]);
+        var routes = new[]
+        {
+            new OperatorRoute(SharedEmail.Channel, SharedEmail.Name, true),
+            new OperatorRoute(IsolatedA.Channel, IsolatedA.Name, true, RequiresIsolation: true),
+            new OperatorRoute(IsolatedB.Channel, IsolatedB.Name, true, RequiresIsolation: true)
+        };
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton<IDeliveryProcessingService>(processor)
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = CreateWorker(provider,
+            Options.Create(WorkerOptions(parallelism: 2, batchSize: 1, idle: TimeSpan.FromSeconds(1))), logger,
+            operators: TestOperators.ForPairs(SharedEmail, IsolatedA, IsolatedB),
+            catalog: new TestCatalog(routes));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await processor.FirstPass.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(200);
+            Assert.Equal(2, processor.IsolatedCalls);
+            await processor.SecondPass.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.True(processor.IsolatedCalls >= 4);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Worker_UsesSeparateDiScopesPerAttemptAndForRecovery()
+    {
+        var recorder = new ScopeRecorder();
+        var services = new ServiceCollection()
+            .AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton(recorder)
+            .AddScoped<ScopeMarker>()
+            .AddScoped<IDeliveryProcessingService, ScopedProcessor>();
+        using var provider = services.BuildServiceProvider();
+        var routes = new[]
+        {
+            new OperatorRoute(SharedEmail.Channel, SharedEmail.Name, true),
+            new OperatorRoute(IsolatedA.Channel, IsolatedA.Name, true, RequiresIsolation: true),
+            new OperatorRoute(IsolatedB.Channel, IsolatedB.Name, true, RequiresIsolation: true)
+        };
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = CreateWorker(provider,
+            Options.Create(WorkerOptions(parallelism: 2, batchSize: 1, idle: TimeSpan.FromMilliseconds(15),
+                recovery: TimeSpan.FromMilliseconds(20), error: TimeSpan.FromMilliseconds(15))), logger,
+            operators: TestOperators.ForPairs(SharedEmail, IsolatedA, IsolatedB),
+            catalog: new TestCatalog(routes));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while ((recorder.Captures.Count < 6 || recorder.Processes.Count < 6 || recorder.Recoveries.Count < 2)
+                   && !deadline.IsCancellationRequested)
+            {
+                try { await Task.Delay(20, deadline.Token); }
+                catch (OperationCanceledException) { break; }
+            }
+            Assert.True(recorder.Captures.Count >= 6);
+            Assert.True(recorder.Processes.Count >= 6);
+            Assert.True(recorder.Recoveries.Count >= 2);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        var captureRecords = recorder.Captures.ToArray();
+        var processRecords = recorder.Processes.ToArray();
+        var recoveries = recorder.Recoveries.ToArray();
+        Assert.Equal(captureRecords.Length, captureRecords.Select(record => record.Scope).Distinct().Count());
+        Assert.Equal(recoveries.Length, recoveries.Distinct().Count());
+        var processingScopes = captureRecords.Select(record => record.Scope).ToHashSet();
+        Assert.All(recoveries, scope => Assert.DoesNotContain(scope, processingScopes));
+        foreach (var process in processRecords)
+            Assert.Equal(process.Scope, Assert.Single(captureRecords, record => record.DeliveryId == process.DeliveryId).Scope);
+        Assert.Subset(recorder.Disposed.ToHashSet(), processingScopes);
+        Assert.Subset(recorder.Disposed.ToHashSet(), recoveries.ToHashSet());
+    }
+
+    [Fact]
+    public Task Worker_ContinuesCapturedBatchAfterOperatorError() =>
+        AssertWorkerContinuesCapturedBatchAfterSendFailure(new RecordingProcessor(firstSendFails: true));
+
+    [Fact]
+    public Task Worker_ContinuesCapturedBatchAfterCoreOnlySendException() =>
+        AssertWorkerContinuesCapturedBatchAfterSendFailure(
+            new RecordingProcessor(firstSendFails: true, coreOnlyFailure: true));
+
+    private static async Task AssertWorkerContinuesCapturedBatchAfterSendFailure(RecordingProcessor processor)
+    {
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton<IDeliveryProcessingService>(processor)
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = CreateWorker(provider, Options.Create(WorkerOptions(parallelism: 1, batchSize: 2)), logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await processor.Processed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(2, processor.RequestedBatchSize);
+            Assert.Equal(DeliveryStatus.InProgress, processor.ProcessedStatus);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
     }
 
     [Theory]
@@ -245,7 +499,7 @@ public class DeliveryWorkerTests
 
         Assert.Throws<OptionsValidationException>(() => new DeliveryWorker(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            Options.Create(new DeliveryWorkerOptions { BatchSize = batchSize }), logger));
+            Options.Create(WorkerOptions(parallelism: 1, batchSize: batchSize)), logger));
     }
 
     private sealed class BatchProcessor(int parallelism, int batchSize) : IDeliveryProcessingService
@@ -309,35 +563,151 @@ public class DeliveryWorkerTests
         public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
     }
 
-    [Fact]
-    public Task Worker_ContinuesCapturedBatchAfterOperatorError() =>
-        AssertWorkerContinuesCapturedBatchAfterSendFailure(new RecordingProcessor(firstSendFails: true));
-
-    [Fact]
-    public Task Worker_ContinuesCapturedBatchAfterCoreOnlySendException() =>
-        AssertWorkerContinuesCapturedBatchAfterSendFailure(
-            new RecordingProcessor(firstSendFails: true, coreOnlyFailure: true));
-
-    private static async Task AssertWorkerContinuesCapturedBatchAfterSendFailure(RecordingProcessor processor)
+    private sealed class FirstRoundProcessor(int parallelism) : IDeliveryProcessingService
     {
-        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
-            .AddSingleton<IDeliveryProcessingService>(processor)
-            .BuildServiceProvider();
-        using var logger = new LoggerConfiguration().CreateLogger();
-        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
-            Options.Create(new DeliveryWorkerOptions { Parallelism = 1, BatchSize = 2 }), logger);
+        private int _entered;
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ConcurrentQueue<IReadOnlySet<OperatorKey>?> Calls { get; } = new();
+        public TaskCompletionSource FirstRound { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        await worker.StartAsync(CancellationToken.None);
-        try
+        public async Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null)
         {
-            await processor.Processed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(2, processor.RequestedBatchSize);
-            Assert.Equal(DeliveryStatus.InProgress, processor.ProcessedStatus);
+            Calls.Enqueue(allowed is null ? null : new HashSet<OperatorKey>(allowed));
+            if (Interlocked.Increment(ref _entered) == parallelism)
+            {
+                FirstRound.TrySetResult();
+                _gate.TrySetResult();
+            }
+            await _gate.Task.WaitAsync(ct);
+            return [];
         }
-        finally
+
+        public Task ProcessAsync(Delivery delivery, CancellationToken ct) => Task.CompletedTask;
+        public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => Task.FromResult(0);
+        public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
+    }
+
+    private sealed class RotationProcessor(OperatorKey producingKey) : IDeliveryProcessingService
+    {
+        private readonly object _gate = new();
+        private int _isolatedCalls;
+        private readonly List<OperatorKey?> _calls = [];
+        private readonly List<Guid> _processed = [];
+        public int ProcessedAtFourIsolatedCalls { get; private set; }
+        public OperatorKey?[] SnapshotCalls()
         {
-            await worker.StopAsync(CancellationToken.None);
+            lock (_gate) return _calls.ToArray();
         }
+        public TaskCompletionSource FourIsolatedCalls { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null)
+        {
+            var key = allowed is { Count: 1 } ? allowed.Single() : (OperatorKey?)null;
+            lock (_gate)
+            {
+                _calls.Add(key);
+                if (key == IsolatedA || key == IsolatedB)
+                {
+                    _isolatedCalls++;
+                    if (_isolatedCalls == 4)
+                    {
+                        ProcessedAtFourIsolatedCalls = _processed.Count;
+                        FourIsolatedCalls.TrySetResult();
+                    }
+                }
+            }
+            if (key != producingKey)
+                return Task.FromResult<IReadOnlyList<Delivery>>([]);
+            var now = DateTime.UtcNow;
+            var delivery = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", now);
+            delivery.SetCapturedForTest(workerId, now + lockDuration, now);
+            lock (_gate) _processed.Add(delivery.Id);
+            return Task.FromResult<IReadOnlyList<Delivery>>([delivery]);
+        }
+
+        public Task ProcessAsync(Delivery delivery, CancellationToken ct) => Task.CompletedTask;
+        public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => Task.FromResult(0);
+        public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
+    }
+
+    private sealed class EmptyPassProcessor(OperatorKey[] isolatedKeys) : IDeliveryProcessingService
+    {
+        private readonly object _gate = new();
+        private int _isolatedCalls;
+        private int _sharedCalls;
+        public int IsolatedCalls { get { lock (_gate) return _isolatedCalls; } }
+        public TaskCompletionSource FirstPass { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource SecondPass { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null)
+        {
+            lock (_gate)
+            {
+                if (allowed is { Count: 1 } && isolatedKeys.Contains(allowed.Single()))
+                {
+                    _isolatedCalls++;
+                    if (_isolatedCalls >= 2) FirstPass.TrySetResult();
+                    if (_isolatedCalls >= 4) SecondPass.TrySetResult();
+                }
+                else _sharedCalls++;
+            }
+            return Task.FromResult<IReadOnlyList<Delivery>>([]);
+        }
+
+        public Task ProcessAsync(Delivery delivery, CancellationToken ct) => Task.CompletedTask;
+        public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => Task.FromResult(0);
+        public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
+    }
+
+    private sealed class ScopeMarker
+    {
+        public Guid Id { get; } = Guid.NewGuid();
+    }
+
+    private sealed record CaptureRecord(Guid Scope, IReadOnlySet<OperatorKey>? Allowed, Guid DeliveryId);
+    private sealed record ProcessRecord(Guid Scope, Guid DeliveryId);
+
+    private sealed class ScopeRecorder
+    {
+        public ConcurrentQueue<CaptureRecord> Captures { get; } = new();
+        public ConcurrentQueue<ProcessRecord> Processes { get; } = new();
+        public ConcurrentQueue<Guid> Recoveries { get; } = new();
+        public ConcurrentBag<Guid> Disposed { get; } = [];
+    }
+
+    private sealed class ScopedProcessor(ScopeMarker marker, ScopeRecorder recorder) : IDeliveryProcessingService, IDisposable
+    {
+        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null)
+        {
+            var now = DateTime.UtcNow;
+            var delivery = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", now);
+            delivery.SetCapturedForTest(workerId, now + lockDuration, now);
+            recorder.Captures.Enqueue(new CaptureRecord(marker.Id, allowed, delivery.Id));
+            return Task.FromResult<IReadOnlyList<Delivery>>([delivery]);
+        }
+
+        public Task ProcessAsync(Delivery delivery, CancellationToken ct)
+        {
+            recorder.Processes.Enqueue(new ProcessRecord(marker.Id, delivery.Id));
+            return Task.CompletedTask;
+        }
+
+        public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct)
+        {
+            recorder.Recoveries.Enqueue(marker.Id);
+            return Task.FromResult(0);
+        }
+
+        public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
+        public void Dispose() => recorder.Disposed.Add(marker.Id);
     }
 
     private sealed class RecordingProcessor(bool firstSendFails = false, bool coreOnlyFailure = false) : IDeliveryProcessingService
@@ -399,6 +769,7 @@ public class DeliveryWorkerTests
     private sealed class MutableOperators : IChannelOperatorAvailability
     {
         public bool Enabled { get; set; }
-        public bool HasOperator(string channel) => Enabled && channel == ContactChannel.Telegram;
+        public bool HasOperator(string channel) => Enabled;
+        public bool IsReady(OperatorKey key) => Enabled;
     }
 }

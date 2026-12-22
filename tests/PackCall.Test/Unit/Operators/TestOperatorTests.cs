@@ -112,6 +112,9 @@ public class TestOperatorTests : OperatorTestBase
         Assert.True(availability.HasOperator(ContactChannel.Email));
         Assert.False(availability.HasOperator(ContactChannel.Telegram));
         Assert.False(availability.HasOperator("sms"));
+        Assert.True(availability.IsReady(new OperatorKey(ContactChannel.Email,
+            mode == "inprocess" ? "EmailMockAgnostic" : "EmailMockAgnosticHttp")));
+        Assert.False(availability.IsReady(new OperatorKey(ContactChannel.Telegram, "telegram-bot")));
     }
 
     [Theory]

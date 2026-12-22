@@ -6,8 +6,9 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators;
 
-// Неизменяемый результат описания маршрута: включённость и безопасный профиль измерений.
-public sealed record OperatorRouteDescription(bool Enabled, OperatorMeasurementProfile? MeasurementProfile)
+// Неизменяемый результат описания маршрута: включённость, безопасный профиль измерений и потребность в изоляции.
+public sealed record OperatorRouteDescription(bool Enabled, OperatorMeasurementProfile? MeasurementProfile,
+    bool RequiresIsolation = false)
 {
     public static OperatorRouteDescription Disabled { get; } = new(false, null);
 }

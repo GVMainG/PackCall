@@ -60,8 +60,15 @@ public class TelegramOperatorTests
             .BuildServiceProvider();
 
         Assert.Equal(12345L, settings.LiveChatId);
-        Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
-        Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Email));
+        var route = Assert.Single(provider.GetRequiredService<IOperatorCatalog>().Routes,
+            route => route.Channel == ContactChannel.Telegram);
+        Assert.True(route.Enabled);
+        Assert.True(route.RequiresIsolation);
+        var availability = provider.GetRequiredService<IChannelOperatorAvailability>();
+        Assert.False(availability.HasOperator(ContactChannel.Telegram));
+        Assert.False(availability.IsReady(new OperatorKey(ContactChannel.Telegram, "telegram-bot")));
+        Assert.True(availability.HasOperator(ContactChannel.Email));
+        Assert.True(availability.IsReady(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic")));
         Assert.Null(provider.GetKeyedService<IMessageSender>(ContactChannel.Telegram));
         Assert.Null(provider.GetKeyedService<IMessageSender>(new OperatorKey(ContactChannel.Telegram, "telegram-bot")));
     }
@@ -94,7 +101,9 @@ public class TelegramOperatorTests
             .AddChannelOperators(new(TestSenderMode.Inprocess, false))
             .AddTelegramOperator(settings)
             .BuildServiceProvider();
-        Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        var availability = provider.GetRequiredService<IChannelOperatorAvailability>();
+        Assert.True(availability.HasOperator(ContactChannel.Telegram));
+        Assert.True(availability.IsReady(new OperatorKey(ContactChannel.Telegram, "telegram-bot")));
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(new OperatorKey(ContactChannel.Telegram, "telegram-bot")));
         Assert.IsType<MockEmailSender>(provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Email));

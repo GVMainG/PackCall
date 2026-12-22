@@ -285,6 +285,9 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     /// <summary>Доступность канальных ключей для legacy NULL; null — ни один ключ не зарегистрирован (зеркало IChannelOperatorAvailability).</summary>
     public Func<string, bool>? HasChannelOperator { get; set; }
 
+    /// <summary>Готовность пары-владельца канального ключа для legacy NULL.</summary>
+    public Func<OperatorKey, bool>? IsOperatorReady { get; set; }
+
     public Func<Guid, CancellationToken, Task<int>>? OnFormSnapshotDeliveries { get; set; }
 
     public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
@@ -342,6 +345,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
                         ? Catalog.LegacyOwner(delivery.Channel) is { } owner
                           && route.Name == owner.Name
                           && HasChannelOperator?.Invoke(delivery.Channel) == true
+                          && IsOperatorReady?.Invoke(owner) == true
                         : route.Name == delivery.Operator))))
                 continue;
             if (Catalog is null && allowed is not null &&
@@ -430,9 +434,23 @@ internal sealed class FakeJournal : IDeliveryStatusJournal
     }
 }
 
-internal sealed class TestOperators(params string[] channels) : IChannelOperatorAvailability
+internal sealed class TestOperators : IChannelOperatorAvailability
 {
-    public bool HasOperator(string channel) => channels.Contains(channel);
+    private readonly HashSet<string>? _channels;
+    private readonly HashSet<OperatorKey>? _pairs;
+
+    public TestOperators(params string[] channels) => _channels = [.. channels];
+    private TestOperators(HashSet<OperatorKey> pairs) => _pairs = pairs;
+
+    public static TestOperators ForPairs(params OperatorKey[] keys) => new(new HashSet<OperatorKey>(keys));
+
+    public bool HasOperator(string channel) => _pairs is null
+        ? _channels!.Contains(channel)
+        : _pairs.Any(key => key.Channel == channel);
+
+    public bool IsReady(OperatorKey key) => _pairs is null
+        ? _channels!.Contains(key.Channel)
+        : _pairs.Contains(key);
 }
 
 // Каталог пар для unit-тестов: Items изменяется, имитируя смену настроек между операциями.

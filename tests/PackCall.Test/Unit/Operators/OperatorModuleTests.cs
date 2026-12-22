@@ -276,7 +276,7 @@ public class OperatorModuleTests
         [
             new("email", "EmailMockAgnostic", false),
             new("email", "EmailMockAgnosticHttp", false),
-            new("telegram", "telegram-bot", true)
+            new("telegram", "telegram-bot", true, true)
         ];
         Assert.Equal(expectedRoutes, provider.GetRequiredService<IOperatorCatalog>().Routes);
         Assert.Empty(provider.GetServices<IMessageSender>());
@@ -300,7 +300,7 @@ public class OperatorModuleTests
             [
                 new("email", "EmailMockAgnostic", true),
                 new("email", "EmailMockAgnosticHttp", false),
-                new("telegram", "telegram-bot", true)
+                new("telegram", "telegram-bot", true, true)
             ];
             Assert.Equal(expectedRoutes, api.GetRequiredService<IOperatorCatalog>().Routes);
             Assert.Empty(api.GetServices<IMessageSender>());
@@ -425,6 +425,7 @@ public class OperatorModuleTests
             r => r.Channel == ContactChannel.Telegram);
         Assert.Equal("telegram-bot", route.Name);
         Assert.True(route.Enabled);
+        Assert.True(route.RequiresIsolation);
 
         // Обёрточный путь: запись маршрута добавляет только обёртка; оба ключа резолвятся.
         var wrapper = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test")
@@ -437,6 +438,7 @@ public class OperatorModuleTests
             r => r.Channel == ContactChannel.Telegram);
         Assert.Equal("telegram-bot", wrapperRoute.Name);
         Assert.True(wrapperRoute.Enabled);
+        Assert.True(wrapperRoute.RequiresIsolation);
         Assert.IsType<TelegramSender>(wrapperProvider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
         Assert.IsType<TelegramSender>(wrapperProvider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
     }
