@@ -74,12 +74,12 @@ public class ContactPostgresTests : PostgresTestBase
         var contactId = delivery.ContactId;
 
         Assert.NotNull(await repository.ReplaceAddressesAsync(contactId, [("email", " New@Example.COM ")], ct));
-        Assert.Equal("new@example.com", (await repository.GetAsync(contactId, ct))!.Email);
+        Assert.Equal("new@example.com", (await repository.GetContactAsync(contactId, ct, ContactChannel.Email))!.Email);
         Assert.NotNull(await repository.ReplaceAddressesAsync(contactId, [("telegram", " -030 ")], ct));
 
         var channel = await db.ContactChannels.AsNoTracking().SingleAsync(c => c.ContactId == contactId, ct);
         Assert.Equal(("telegram", "-30"), (channel.Channel, channel.Address));
-        Assert.Null(await repository.GetAsync(contactId, ct));
+        Assert.Null(await repository.GetContactAsync(contactId, ct, ContactChannel.Email));
         Assert.Equal(contactId, await db.CampaignContacts.Where(c => c.CampaignId == campaignId)
             .Select(c => c.ContactId).SingleAsync(ct));
         Assert.Equal("email", await db.CampaignChannels.Where(c => c.CampaignId == campaignId)

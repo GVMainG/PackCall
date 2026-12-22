@@ -268,7 +268,7 @@ public sealed class CampaignService(
     public Task<Contact?> GetRecipientAsync(Guid recipientId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return recipientRepository.GetAsync(recipientId, ct);
+        return recipientRepository.GetContactAsync(recipientId, ct, ContactChannel.Email);
     }
 
     public async Task<Contact> CreateRecipientAsync(string email, CancellationToken ct)
@@ -299,7 +299,8 @@ public sealed class CampaignService(
         ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
         ct.ThrowIfCancellationRequested();
-        return recipientRepository.GetPageAsync(pageNumber, pageSize, ct);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((pageNumber - 1L) * pageSize, int.MaxValue, nameof(pageNumber));
+        return recipientRepository.GetContactsAsync(pageNumber, pageSize, ct, ContactChannel.Email);
     }
 
     public Task<PageResult<Campaign>> GetCampaignsAsync(int pageNumber, int pageSize, CancellationToken ct)

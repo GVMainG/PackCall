@@ -1,4 +1,5 @@
 using PackCall.Core.Channels;
+using PackCall.Core.Exceptions;
 
 namespace PackCall.Core.Entities;
 
@@ -18,6 +19,8 @@ public sealed class ContactChannel
     internal static ContactChannel Create(string channel, string? address)
     {
         var normalized = ChannelRegistry.Resolve(channel).NormalizeAddress(address);
+        if (!ChannelStorageText.IsValid(normalized, 255))
+            throw new ContactValidationException("Адрес канала должен содержать от 1 до 255 корректных символов Unicode, включая непробельный символ. U+0000 запрещён.");
         return new ContactChannel { Channel = channel, Address = normalized };
     }
 
