@@ -11,7 +11,7 @@ public sealed class ChannelRegistryTests
     [Fact]
     public void DiscoversCoreStrategiesAndResolvesExactNames()
     {
-        Assert.Equal(new[] { "email", "telegram" }, ChannelRegistry.Names);
+        Assert.Equal(new[] { "email", "probe-demo", "telegram" }, ChannelRegistry.Names);
         Assert.Equal("email", ChannelRegistry.Resolve("email").Name);
         Assert.Equal("telegram", ChannelRegistry.Resolve("telegram").Name);
         Assert.Throws<ContactValidationException>(() => ChannelRegistry.Resolve("Email"));
@@ -36,7 +36,7 @@ public sealed class ChannelRegistryTests
     public void RegisterRejectsExistingNameWithoutChangingRegistry()
     {
         Assert.Throws<InvalidOperationException>(() => ChannelRegistry.Register(new EmailChannel()));
-        Assert.Equal(new[] { "email", "telegram" }, ChannelRegistry.Names);
+        Assert.Equal(new[] { "email", "probe-demo", "telegram" }, ChannelRegistry.Names);
     }
 
     [Theory]

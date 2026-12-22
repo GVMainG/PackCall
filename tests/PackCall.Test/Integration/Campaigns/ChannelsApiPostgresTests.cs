@@ -29,7 +29,7 @@ public sealed class ChannelsApiPostgresTests : PostgresTestBase
             using var response = await client.GetAsync("/api/channels");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
-            Assert.Equal(new[] { "email", "telegram" }, await response.Content.ReadFromJsonAsync<string[]>());
+            Assert.Equal(new[] { "email", "probe-demo", "telegram" }, await response.Content.ReadFromJsonAsync<string[]>());
         }
     }
 
