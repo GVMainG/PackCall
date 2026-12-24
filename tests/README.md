@@ -10,7 +10,7 @@
 | C# по модулю | Api, Campaigns, Deliveries, Workers, Operators, Measurements | `dotnet test tests/PackCall.Test --filter "Module=Workers"` | Можно сочетать: `"Category=Unit&Module=Workers"` |
 | C# с изолированной БД | `tests/PackCall.Test` | `python scripts/performance/postgres_tests.py` | Docker Engine в режиме Linux containers. Скрипт применяет миграции к временной БД, запускает весь набор в контейнере .NET SDK 10 и проверяет TRX на пропуски |
 | Offline Python | `tests/tools/performance` | `python -m pytest tests/tools/performance -q` | Проверки инструментов анализа, чтения и сбора (`jsonschema`, `pytest` из `scripts/performance/requirements.txt`); отчёт JUnit проверяется на пропуски |
-| Offline Python | `tests/tools/operators` | `python -m unittest discover -s tests/tools/operators -p "test_*.py" -v` | 4 теста orchestration с mock-процессами |
+| Offline Python | `tests/tools/operators` | `python -m unittest discover -s tests/tools/operators -p "test_*.py" -v` | Матрица Compose-профилей двух файлов (test/prod, dcproj, env-шаблон) и harness-проверки с mock-процессами |
 | Offline Python | `tests/tools/ci` | `python -m unittest discover -s tests/tools/ci -p "test_*.py" -v` | Проверки UTF-8 и валидаторов отчётов TRX/JUnit |
 | Contract Python | `tests/acceptance/operators/operator_contract.py` | `python tests/acceptance/operators/operator_contract.py` | 5 тестов ASGI, без Docker |
 | Acceptance | `tests/acceptance/workers/lifecycle` | См. [README](acceptance/workers/lifecycle/README.md) | Docker Engine, Compose, SDK; последовательность подготовки БД обязательна |

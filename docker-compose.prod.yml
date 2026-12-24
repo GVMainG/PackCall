@@ -1,21 +1,102 @@
 name: packcall-prod
 
-# Рабочий проект по умолчанию без операторов: реквизиты Telegram не требуются.
-# Live-модуль включает отдельный docker-compose.prod-telegram.yml; токен получает только Worker.
+# Рабочий стенд PackCall: БД, миграции, API, Worker и веб-панель; эмуляторов нет.
+# Запуск: docker compose --env-file docker-compose.env -f docker-compose.prod.yml up -d --build
+# POSTGRES_PASSWORD обязателен: задайте в .env (шаблон docker-compose.env) или окружении процесса.
+# Окружение зашито (PACKCALL_ENVIRONMENT=prod); сеть обычная (не internal) — реальный Bot API доступен только здесь.
+
+# Общие настройки Api и Worker: окружение, строка подключения и переключатель live Telegram.
+x-packcall-prod-environment: &prod-environment
+  # Окружение хоста: только prod (страж PackCallEnvironment останавливает запуск при другом значении).
+  PACKCALL_ENVIRONMENT: prod
+  # Строка подключения; POSTGRES_DB/USER — по умолчанию packcall, POSTGRES_PASSWORD обязателен.
+  ConnectionStrings__Postgres: &prod-connection-string Host=packcall.db;Port=5432;Database=${POSTGRES_DB:-packcall};Username=${POSTGRES_USER:-packcall};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+  # Live Telegram: TELEGRAM_ENABLED — true/false (по умолчанию false, модуль выключен и реквизиты не нужны).
+  # При включении обязательны числовой TELEGRAM_TEST_CHAT_ID (ID разрешённого чата) у Api/Worker
+  # и TELEGRAM_BOT_TOKEN только у Worker; пустые секреты останавливают Worker до захвата (валидация приложения).
+  Operators__telegram__telegram-bot__Enabled: ${TELEGRAM_ENABLED:-false}
+  TELEGRAM_TEST_CHAT_ID: ${TELEGRAM_TEST_CHAT_ID:-}
+
 services:
   packcall.api:
+    # DOCKER_REGISTRY — необязательный префикс реестра образов; пустое значение = локальные имена.
+    image: ${DOCKER_REGISTRY:-}packcallapi
+    build:
+      context: .
+      dockerfile: src/PackCall.Api/Dockerfile
     environment:
-      PACKCALL_ENVIRONMENT: prod
+      <<: *prod-environment
+      # HTTP-порт API внутри контейнера (фиксированный).
       ASPNETCORE_HTTP_PORTS: 8080
-    ports: ["127.0.0.1::8080"]
-  packcall.worker:
-    environment:
-      PACKCALL_ENVIRONMENT: prod
-  packcall.migrator:
-    environment:
-      PACKCALL_ENVIRONMENT: prod
+    # Стабильный loopback-порт API: PACKCALL_API_PORT — число (по умолчанию 8080); 0 = случайный свободный порт.
+    ports: ["127.0.0.1:${PACKCALL_API_PORT:-8080}:8080"]
+    depends_on:
+      packcall.migrator:
+        condition: service_completed_successfully
+    stop_grace_period: 40s
 
-# Реальный Telegram доступен только в prod: сеть обычная (не internal), том отдельный за счёт имени проекта.
+  packcall.worker:
+    image: ${DOCKER_REGISTRY:-}packcallworker
+    build:
+      context: .
+      dockerfile: src/PackCall.Worker/Dockerfile
+    environment:
+      <<: *prod-environment
+      # Токен бота получает только Worker; Api токен не читает и getMe не вызывает (ADR 0009).
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    depends_on:
+      packcall.migrator:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 40s
+
+  packcall.migrator:
+    image: ${DOCKER_REGISTRY:-}packcallmigrator
+    build:
+      context: .
+      dockerfile: src/PackCall.Migrator/Dockerfile
+    # Migrator получает только окружение и строку подключения: настройки операторов ему не передаются.
+    environment:
+      PACKCALL_ENVIRONMENT: prod
+      ConnectionStrings__Postgres: *prod-connection-string
+    depends_on:
+      packcall.db:
+        condition: service_healthy
+    restart: "no"
+
+  packcall.db:
+    image: postgres:18.6-alpine3.24
+    environment:
+      # Имя БД и пользователь по умолчанию packcall; пароль обязателен (секрет только из env, не в Git).
+      POSTGRES_DB: ${POSTGRES_DB:-packcall}
+      POSTGRES_USER: ${POSTGRES_USER:-packcall}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    volumes:
+      - packcall-postgres-data:/var/lib/postgresql
+    restart: unless-stopped
+
+  packcall.ui:
+    # Веб-панель: статический Caddy с прокси /api/* в packcall.api:8080; предметных настроек нет.
+    image: caddy:2.10.2-alpine
+    # Стабильный loopback-порт панели: PACKCALL_UI_PORT — число (по умолчанию 8081); 0 = случайный свободный порт.
+    ports: ["127.0.0.1:${PACKCALL_UI_PORT:-8081}:80"]
+    volumes:
+      - ./src/PackCall.Ui:/srv:ro
+      - ./src/PackCall.Ui/Caddyfile:/etc/caddy/Caddyfile:ro
+    # В prod сети edge нет: панель подключается к обычной сети default вместе с Api.
+    networks: [default]
+    depends_on: [packcall.api]
+    restart: unless-stopped
+
 networks:
   default:
     internal: false
+
+volumes:
+  packcall-postgres-data:

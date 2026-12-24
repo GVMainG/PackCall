@@ -1143,6 +1143,28 @@
         }
       }
     },
+    "/api/operators": {
+      "get": {
+        "tags": [
+          "Operators"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OperatorResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/recipients": {
       "post": {
         "tags": [
@@ -1784,6 +1806,21 @@
       "DeliveryStatus": {
         "type": "integer"
       },
+      "OperatorResponse": {
+        "required": [
+          "channel",
+          "name"
+        ],
+        "type": "object",
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "PageResponseOfCampaignResponse": {
         "required": [
           "items",
@@ -2146,6 +2183,9 @@
     },
     {
       "name": "Deliveries"
+    },
+    {
+      "name": "Operators"
     },
     {
       "name": "Recipients"

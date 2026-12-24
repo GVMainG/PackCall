@@ -1,7 +1,5 @@
+# Минимальный приёмочный overlay: порт API уже опубликован в docker-compose.test.yml
+# (PACKCALL_API_PORT=0 даёт случайный свободный порт изолированного проекта).
 services:
-  packcall.api:
-    environment:
-      ASPNETCORE_HTTP_PORTS: 8080
-    ports: ["127.0.0.1::8080"]
   packcall.db:
     ports: ["127.0.0.1::5432"]

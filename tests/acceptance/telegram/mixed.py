@@ -35,9 +35,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("project", help="Name of the running local Compose project")
     project = parser.parse_args().project
-    compose_args = ["docker", "compose", "--env-file", "docker-compose.test-http.env", "-p", project,
-                    "-f", "docker-compose.yml", "-f", "docker-compose.test.yml", "-f", "docker-compose.test-http.yml",
-                    "-f", "docker-compose.test-telegram.yml"]
+    compose_args = ["docker", "compose", "-p", project, "-f", "docker-compose.test.yml"]
 
     def compose(*args):
         return subprocess.check_output([*compose_args, *args], text=True, encoding="utf-8", timeout=15)

@@ -15,14 +15,17 @@ control_net = project+'-control'
 receiver = project+'-receiver'
 egress_worker = project+'-egress-worker'
 ENVFILE = ['--env-file','tests/acceptance/operators/acceptance.env']
-compose = ['docker','compose',*ENVFILE,'-p',project,'-f','docker-compose.yml','-f','docker-compose.test.yml',
-           '-f','docker-compose.test-http.yml','-f','docker-compose.test-telegram.yml',
+compose = ['docker','compose',*ENVFILE,'-p',project,'-f','docker-compose.test.yml',
            '-f','tests/acceptance/operators/compose.acceptance.yml']
-env = dict(os.environ, PACKCALL_ENVIRONMENT='test')
-for key in ['TEST_SENDER_MODE','TEST_SIMULATE_ERRORS','TEST_OPERATOR_URL','TEST_OPERATOR_TIMEOUT_SECONDS',
-            'TELEGRAM_SEND_MODE','TELEGRAM_BOT_TOKEN','TELEGRAM_TEST_CHAT_ID','TELEGRAM_API_BASE_URL',
-            'TELEGRAM_MOCK_PROFILE','DOCKER_REGISTRY','POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD']:
+env = dict(os.environ)
+for key in ['PACKCALL_ENVIRONMENT','TEST_SENDER_MODE','TEST_SIMULATE_ERRORS','TEST_OPERATOR_URL','TEST_OPERATOR_TIMEOUT_SECONDS',
+            'TELEGRAM_SEND_MODE','TELEGRAM_ENABLED','TELEGRAM_BOT_TOKEN','TELEGRAM_TEST_CHAT_ID','TELEGRAM_API_BASE_URL',
+            'TELEGRAM_MOCK_PROFILE','DOCKER_REGISTRY','POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD',
+            'PACKCALL_API_PORT','PACKCALL_UI_PORT']:
     env.pop(key, None)
+# Параллельные изолированные стенды: случайные свободные loopback-порты у обоих проектов.
+env['PACKCALL_API_PORT'] = '0'
+env['PACKCALL_UI_PORT'] = '0'
 SYNTHETIC_TOKEN = '123:synthetic-egress'
 LOCAL = 'Operators__email__EmailMockAgnostic__'
 HTTP = 'Operators__email__EmailMockAgnosticHttp__'
@@ -67,6 +70,7 @@ try:
     assert config['networks']['default']['internal'] is True
     assert config['networks']['edge'].get('internal', False) is False
     assert set(config['services']['packcall.api']['networks']) == {'default', 'edge'}
+    assert set(config['services']['packcall.ui']['networks']) == {'edge'}
     for name in ['packcall.worker','packcall.migrator','packcall.db','packcall.test-email-operator','packcall.test-telegram']:
         assert set(config['services'][name]['networks']) == {'default'}, (name, config['services'][name].get('networks'))
     for host in ['packcall.api','packcall.worker']:
@@ -78,13 +82,13 @@ try:
         assert 'TELEGRAM_BOT_TOKEN' not in values
     assert not any(key.startswith(('Operators__','TEST_','TELEGRAM_')) for key in config['services']['packcall.migrator']['environment'])
     prod_project = project+'-prod'
-    prod_compose = ['docker','compose',*ENVFILE,'-p',prod_project,'-f','docker-compose.yml','-f','docker-compose.prod.yml',
-                    '-f','docker-compose.prod-telegram.yml']
-    prod_env = dict(env, PACKCALL_ENVIRONMENT='prod', TELEGRAM_TEST_CHAT_ID='12345', TELEGRAM_BOT_TOKEN=SYNTHETIC_TOKEN)
+    prod_compose = ['docker','compose',*ENVFILE,'-p',prod_project,'-f','docker-compose.prod.yml']
+    prod_env = dict(env, TELEGRAM_ENABLED='true', TELEGRAM_TEST_CHAT_ID='12345', TELEGRAM_BOT_TOKEN=SYNTHETIC_TOKEN)
     prod_config = json.loads(cmd(prod_compose+['config','--format','json'], run_env=prod_env).stdout)
     assert prod_config['networks']['default'].get('internal', False) is False
     assert set(prod_config['networks']) == {'default'}
     assert 'packcall.test-email-operator' not in prod_config['services'] and 'packcall.test-telegram' not in prod_config['services']
+    assert set(prod_config['services']['packcall.ui']['networks']) == {'default'}
     test_volume = config['volumes']['packcall-postgres-data']['name']
     prod_volume = prod_config['volumes']['packcall-postgres-data']['name']
     assert test_volume == project+'_packcall-postgres-data' and prod_volume == prod_project+'_packcall-postgres-data' and test_volume != prod_volume
@@ -117,6 +121,7 @@ try:
     assert cmd(['docker','network','inspect','-f','{{.Internal}}',project+'_default']).stdout.strip() == 'true'
     for container, suffixes in [
             ('packcall.api-1', ['default','edge']), ('packcall.worker-1', ['default']),
+            ('packcall.ui-1', ['edge']),
             ('packcall.test-email-operator-1', ['default']), ('packcall.test-telegram-1', ['default'])]:
         attached = set(json.loads(cmd(['docker','inspect','-f','{{json .NetworkSettings.Networks}}',
                                        project+'-'+container]).stdout).keys())

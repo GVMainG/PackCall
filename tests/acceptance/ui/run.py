@@ -40,14 +40,12 @@ ENV_FILE = RUN / "acceptance.env"
 ENV_FILE.write_text(
     "DOCKER_REGISTRY=" + PROJECT + "/\n"
     "POSTGRES_DB=packcall\nPOSTGRES_USER=packcall\nPOSTGRES_PASSWORD=packcall\n"
-    "PACKCALL_ENVIRONMENT=test\nTEST_SIMULATE_ERRORS=true\n"
-    "TEST_OPERATOR_URL=http://packcall.test-email-operator:8000\nTEST_OPERATOR_TIMEOUT_SECONDS=5\n",
+    "TEST_SIMULATE_ERRORS=true\n"
+    "PACKCALL_API_PORT=0\nPACKCALL_UI_PORT=0\n",
     encoding="utf-8")
 
 BASE = ["docker", "compose", "--env-file", str(ENV_FILE), "-p", PROJECT]
-FILES = ["-f", "docker-compose.yml", "-f", "docker-compose.test.yml",
-         "-f", "docker-compose.test-http.yml", "-f", "docker-compose.test-telegram.yml",
-         "-f", "docker-compose.ui.yml"]
+FILES = ["-f", "docker-compose.test.yml"]
 
 results = {"status": "running", "project": PROJECT, "run": str(RUN), "checks": {}}
 failures = []
@@ -215,7 +213,7 @@ async def create_draft(name, text, channels, contacts_substr, operator=None, sel
             await pick_contact(substr)
     if operator:
         await page.locator("#operators-details summary").click()
-        await page.fill("#operator-email", operator)
+        await page.select_option("#operator-email", operator)
     await page.click("#save-draft")
     await wait_text(".page-head h1", name)
     cid = UUID_RE.search(await current_hash()).group(0)
@@ -268,20 +266,41 @@ async def main():
     # --- Конфигурации включения/отключения (E10-REQ-26/27, план Verification) ---
     def config_checks():
         with_ui = json.loads(dc("config", "--format", "json").stdout)
-        assert "packcall.ui" in with_ui["services"]
+        assert set(with_ui["services"]) == {"packcall.api", "packcall.worker", "packcall.migrator", "packcall.db",
+                                            "packcall.test-email-operator", "packcall.test-telegram", "packcall.ui"}
         ui = with_ui["services"]["packcall.ui"]
         assert ui["networks"] == {"edge": None}
         assert ui["ports"][0]["host_ip"] == "127.0.0.1" and ui["ports"][0]["target"] == 80
+        assert ui["ports"][0]["published"] == "0", "проект прогона использует случайный свободный порт"
         assert with_ui["services"]["packcall.api"]["networks"] == {"default": None, "edge": None}
+        assert with_ui["services"]["packcall.api"]["ports"][0]["host_ip"] == "127.0.0.1"
+        assert with_ui["services"]["packcall.api"]["ports"][0]["target"] == 8080
+        assert with_ui["services"]["packcall.api"]["ports"][0]["published"] == "0"
         assert not ui.get("environment"), "панель не должна иметь предметных настроек"
-        without = json.loads(cmd(BASE + FILES[:-2] + ["config", "--format", "json"]).stdout)
-        assert "packcall.ui" not in without["services"]
-        prod_env = dict(ENV, PACKCALL_ENVIRONMENT="prod", PACKCALL_UI_NETWORK="default")
-        prod_files = ["-f", "docker-compose.yml", "-f", "docker-compose.prod.yml", "-f", "docker-compose.ui.yml"]
-        prod = json.loads(cmd(BASE + prod_files + ["config", "--format", "json"], env=prod_env).stdout)
+        assert with_ui["networks"]["default"]["internal"] is True
+        assert with_ui["networks"]["edge"].get("internal", False) is False
+        # Стабильные порты по умолчанию: отдельный env-файл без PACKCALL_API_PORT/PACKCALL_UI_PORT.
+        stable_file = RUN / "stable.env"
+        stable_file.write_text(
+            "DOCKER_REGISTRY=" + PROJECT + "/\n"
+            "POSTGRES_DB=packcall\nPOSTGRES_USER=packcall\nPOSTGRES_PASSWORD=packcall\n"
+            "TEST_SIMULATE_ERRORS=true\n", encoding="utf-8")
+        stable = json.loads(cmd(["docker", "compose", "--env-file", str(stable_file), "-p", PROJECT]
+                                + FILES + ["config", "--format", "json"]).stdout)
+        assert stable["services"]["packcall.api"]["ports"][0]["published"] == "8080"
+        assert stable["services"]["packcall.ui"]["ports"][0]["published"] == "8081"
+        # prod-вариант: 5 сервисов, панель на default, Telegram выключен, сеть не internal.
+        prod = json.loads(cmd(BASE + ["-f", "docker-compose.prod.yml", "config", "--format", "json"]).stdout)
+        assert set(prod["services"]) == {"packcall.api", "packcall.worker", "packcall.migrator", "packcall.db", "packcall.ui"}
         assert prod["services"]["packcall.ui"]["networks"] == {"default": None}
-        bad = cmd(BASE + prod_files + ["config"], env=dict(ENV, PACKCALL_ENVIRONMENT="prod"), check=False)
-        assert bad.returncode != 0 and "edge" in bad.stderr
+        assert prod["services"]["packcall.api"]["environment"]["Operators__telegram__telegram-bot__Enabled"] == "false"
+        assert prod["networks"]["default"].get("internal", False) is False
+        # prod без POSTGRES_PASSWORD: обязательная интерполяция отказывает.
+        no_password = RUN / "no-password.env"
+        no_password.write_text("DOCKER_REGISTRY=" + PROJECT + "/\n", encoding="utf-8")
+        bad = cmd(["docker", "compose", "--env-file", str(no_password), "-p", PROJECT,
+                   "-f", "docker-compose.prod.yml", "config"], check=False)
+        assert bad.returncode != 0 and "POSTGRES_PASSWORD" in bad.stderr
         assert with_ui["services"]["packcall.api"]["environment"]["PACKCALL_ENVIRONMENT"] == "test"
         assert "packcall.test-email-operator" in with_ui["services"] and "packcall.test-telegram" in with_ui["services"]
         results["stand_config"] = "test, эмуляторы email+telegram, simulate_errors=true"
@@ -392,6 +411,14 @@ async def main():
             await page.fill("#campaign-text", "Проверка панели 116")
             await page.check("#channel-email")
             await page.check("#channel-telegram")
+            # Листбоксы предлагают «Авто» и включённые операторы канала из GET /api/operators (M2, INV-1/INV-2).
+            await page.locator("#operators-details summary").click()
+            catalog = api_call("GET", "operators")[2]
+            for ch in ("email", "telegram"):
+                options = await page.locator("#operator-" + ch + " option").evaluate_all(
+                    "els => els.map(e => e.value)")
+                assert options == [""] + [p["name"] for p in catalog if p["channel"] == ch], (ch, options, catalog)
+            assert (await page.locator("#operator-email option").first.text_content()) == "Авто"
             await set_pager_size("#contact-picker", 1)
             await pick_contact("vera-ui@example.test")
             await pick_contact("mark-ui@example.test")
@@ -404,7 +431,7 @@ async def main():
             assert "EmailMockAgnostic" in hint
             assert await page.locator("#operators-details").get_attribute("open") is not None
             assert await page.input_value("#campaign-name") == "Смешанная рассылка"
-            await page.fill("#operator-email", "EmailMockAgnostic")
+            await page.select_option("#operator-email", "EmailMockAgnostic")
             await page.click("#save-draft")
             await wait_text(".page-head h1", "Смешанная рассылка")
             state["mixed"] = UUID_RE.search(await current_hash()).group(0)
@@ -763,6 +790,15 @@ async def main():
                     await no_hscroll()
                     await tab_reaches(["campaign-name", "campaign-text", "channel-email", "channel-telegram",
                                        "selection-manual", "save-draft"])
+                    # INV-4: листбокс оператора досягаем клавиатурой, выбор меняется стрелками.
+                    await page.check("#channel-email")
+                    await page.locator("#operators-details summary").click()
+                    await tab_reaches(["operator-email"])
+                    await page.locator("#operator-email").focus()
+                    await page.keyboard.press("ArrowDown")
+                    assert await page.input_value("#operator-email") == "EmailMockAgnostic"
+                    await page.select_option("#operator-email", "")
+                    await page.uncheck("#channel-email")
                     # Радиогруппа: второй режим достигается стрелками, а не Tab (нативное поведение).
                     await page.locator("#selection-manual").focus()
                     await page.keyboard.press("ArrowDown")
@@ -874,7 +910,7 @@ async def main():
             await page.check("#channel-email")
             await page.check("#channel-telegram")
             await page.locator("#operators-details summary").click()
-            await page.fill("#operator-email", "EmailMockAgnostic")
+            await page.select_option("#operator-email", "EmailMockAgnostic")
             await page.uncheck("#channel-email")
             await set_pager_size("#contact-picker", 20)
             await pick_contact("mark-ui@example.test")
@@ -1042,12 +1078,44 @@ async def main():
                 await page.unroute("**/api/campaigns/" + fc + "/deliveries*")
         await check("S22-stale-deliveries", s22)
 
+        # --- S23 обрыв каталога операторов: ошибка с повтором, ввод сохраняется (M5, E10-REQ-07) ---
+        async def s23():
+            await goto("#/campaigns/new")
+            await wait_selector("#campaign-name")
+            await page.check("#channel-email")
+            await page.locator("#operators-details summary").click()
+            await page.wait_for_function("document.querySelectorAll('#operator-email option').length >= 2")
+            # Обрыв чтения: блок ошибки с повтором; прежний список не подменяется пустым.
+            await page.route(re.compile(r"/api/operators$"), lambda route: route.abort())
+            await goto("#/campaigns")
+            await goto("#/campaigns/new")
+            await wait_selector("#campaign-name")
+            await page.fill("#campaign-name", "Обрыв каталога")
+            await page.fill("#campaign-text", "Текст обрыва каталога")
+            await page.check("#channel-email")
+            await page.locator("#operators-details summary").click()
+            await wait_selector("#operators-details .error-block")
+            assert "Каталог операторов недоступен" in await page.locator("#operators-details .error-block").text_content()
+            options = await page.locator("#operator-email option").evaluate_all("els => els.map(e => e.value)")
+            assert "EmailMockAgnostic" in options, "каталог подменён пустым списком"
+            assert await page.input_value("#campaign-name") == "Обрыв каталога"
+            assert await page.input_value("#campaign-text") == "Текст обрыва каталога"
+            await page.unroute(re.compile(r"/api/operators$"))
+            await page.locator("#operators-details .error-block button", has_text="Повторить чтение").click()
+            await page.wait_for_function("document.querySelectorAll('#operator-email option').length >= 2")
+            assert await page.locator("#operators-details .error-block").count() == 0
+            assert await page.input_value("#campaign-name") == "Обрыв каталога"
+            assert await page.input_value("#campaign-text") == "Текст обрыва каталога"
+        await check("S23-operator-catalog", s23)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()
         await browser.close()
 
         # --- S12 остановка панели закрывает только порт UI (E10-REQ-27) ---
+        # Проект прогона использует порты 0: после повторного up проверяется новый эфемерный
+        # порт и живость API; постоянство стабильных 8080/8081 проверяют S00 и демо-стенд.
         async def s12():
             dc("stop", "packcall.ui")
             def ui_down():
@@ -1079,6 +1147,7 @@ async def main():
                 pairs.add((r["method"], UUID_RE.sub("{id}", u.path)))
             missing = [p for p in EXPECTED_PAIRS if p not in pairs]
             recipients = [r["url"] for r in requests_log if "/api/recipients" in r["url"]]
+            assert ("GET", "/api/operators") in pairs, "панель не читала каталог операторов"
             results["okr1"] = {"expected": len(EXPECTED_PAIRS), "matched": len(EXPECTED_PAIRS) - len(missing),
                                "missing": [list(p) for p in missing],
                                "pairs": sorted(list(p) for p in pairs),

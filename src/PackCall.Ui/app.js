@@ -71,6 +71,7 @@
         delivery: { data: null, loading: false, error: null, notFound: false },
         contacts: emptyList(),
         channels: { list: [], loading: false, loaded: false, error: null },
+        operatorCatalog: { list: [], loading: false, loaded: false, error: null },
         contactForm: {
           ready: false, loading: false, error: null, notFound: false, busy: false,
           displayName: '', addresses: {}, original: [], errors: {}, generalError: null
@@ -81,7 +82,7 @@
           selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
         },
         picker: emptyList(),
-        seq: { campaigns: 0, card: 0, deliveries: 0, delivery: 0, contacts: 0, contact: 0, channels: 0, picker: 0, draft: 0 }
+        seq: { campaigns: 0, card: 0, deliveries: 0, delivery: 0, contacts: 0, contact: 0, channels: 0, operators: 0, picker: 0, draft: 0 }
       };
     },
     computed: {
@@ -107,7 +108,11 @@
       }
     },
     watch: {
-      route(next) { this.onRoute(next); }
+      route(next) { this.onRoute(next); },
+      // Листбокс оператора: пустое значение «Авто» должно быть выбрано сразу после отметки канала.
+      'draft.channels'(keys) {
+        for (const key of keys) if (this.draft.operators[key] === undefined) this.draft.operators[key] = '';
+      }
     },
     mounted() {
       window.addEventListener('hashchange', () => { this.route = parseRoute(); });
@@ -172,6 +177,7 @@
             this.resetDraft();
             this.draft.ready = true;
             this.loadChannels();
+            this.loadOperators();
             this.loadPicker();
             break;
           case 'campaign-edit':
@@ -283,6 +289,21 @@
         this.channels.loading = false;
         if (r.ok && Array.isArray(r.data)) { this.channels.list = r.data.map(String); this.channels.loaded = true; }
         else this.channels.error = Api.readErrorText(r);
+      },
+      async loadOperators() {
+        const seq = ++this.seq.operators;
+        this.operatorCatalog.loading = true; this.operatorCatalog.error = null;
+        const r = await Api.get('/api/operators');
+        if (seq !== this.seq.operators) return;
+        this.operatorCatalog.loading = false;
+        // При ошибке прежний список сохраняется: каталог не подменяется пустым (M5).
+        if (r.ok && Array.isArray(r.data)) {
+          this.operatorCatalog.list = r.data.map(p => ({ channel: String(p.channel), name: String(p.name) }));
+          this.operatorCatalog.loaded = true;
+        } else this.operatorCatalog.error = Api.readErrorText(r);
+      },
+      operatorOptions(key) {
+        return this.operatorCatalog.list.filter(p => p.channel === key).map(p => p.name);
       },
       resetContactForm() {
         this.contactForm = {
@@ -817,11 +838,19 @@
               <p v-if="draftFieldError('channels')" class="field-error" role="alert">{{ draftFieldError('channels') }}</p>
               <details v-if="draft.channels.length > 0" id="operators-details" :open="draft.operatorsOpen" @toggle="draft.operatorsOpen = $event.target.open">
                 <summary>Выбор оператора</summary>
-                <p class="note">Оставьте поле пустым, если для канала настроен единственный оператор.</p>
+                <p class="note">Авто — единственный настроенный оператор.</p>
                 <p v-if="draftFieldError('operators')" class="field-error" role="alert">{{ draftFieldError('operators') }}</p>
+                <p v-if="operatorCatalog.loading && !operatorCatalog.loaded" role="status">Загрузка каталога…</p>
+                <div v-if="operatorCatalog.error" class="error-block" role="alert">
+                  <p>Каталог операторов недоступен: {{ operatorCatalog.error }}</p>
+                  <button type="button" class="outline compact" @click="loadOperators()">Повторить чтение</button>
+                </div>
                 <template v-for="key in draft.channels" :key="key">
                   <label :for="'operator-' + key">Оператор · {{ channelLabel(key) }}</label>
-                  <input :id="'operator-' + key" v-model="draft.operators[key]" type="text" autocomplete="off">
+                  <select :id="'operator-' + key" v-model="draft.operators[key]">
+                    <option value="">Авто</option>
+                    <option v-for="name in operatorOptions(key)" :key="name" :value="name">{{ name }}</option>
+                  </select>
                 </template>
               </details>
               <h2>Контакты</h2>

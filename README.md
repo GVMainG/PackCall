@@ -136,25 +136,23 @@ Worker, использующие одну PostgreSQL, делят квоту Tele
 
 Выполните из корня репозитория в Bash с `curl` 7.76 или новее и Python 3.11+.
 Для проверки создаётся отдельный Compose-проект
-с чистым томом PostgreSQL. Настройки берутся из `docker-compose.env` (режим
-`test` с локальным Email `EmailMockAgnostic`, имитация отказов выключена).
+с чистым томом PostgreSQL. Тестовый стенд поднимается одним самодостаточным файлом
+`docker-compose.test.yml` (окружение `test`, оба Email-оператора и Telegram fake,
+веб-панель; имитация отказов выключена). Env-файл не нужен.
 
 ```bash
 unset api
 project=$(python -c 'import uuid; print("packcall-smoke-" + uuid.uuid4().hex[:12])') || project=
 
 smoke_compose() (
-  unset PACKCALL_ENVIRONMENT TEST_SIMULATE_ERRORS
   unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
-  DOCKER_REGISTRY=packcall-quickstart/ docker compose --env-file docker-compose.env \
-    -p "${project:?Имя тестового Compose-проекта не создано}" -f docker-compose.yml -f docker-compose.test.yml -f - "$@" <<'YAML'
+  DOCKER_REGISTRY=packcall-quickstart/ PACKCALL_API_PORT=0 PACKCALL_UI_PORT=0 \
+    docker compose --env-file docker-compose.env \
+      -p "${project:?Имя тестового Compose-проекта не создано}" -f docker-compose.test.yml -f - "$@" <<'YAML'
 services:
   packcall.api:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
-      ASPNETCORE_HTTP_PORTS: 8080
-    ports:
-      - "127.0.0.1::8080"
 YAML
 )
 
@@ -184,29 +182,30 @@ created=$(curl --fail-with-body -sS -i -H 'Content-Type: application/json' \
 удалите стенд вместе с его временным томом командой `smoke_compose down --volumes`.
 
 Явные `-f` и `--env-file` позволяют выполнить сценарий при существующем рабочем
-`.env`. API доступен с хоста на автоматически выделенном порту `127.0.0.1`, БД
-доступна сервисам проекта на `packcall.db:5432`. Обычный локальный запуск с
-`docker-compose.override.yml` публикует API на `8080` и БД на `5432`.
-Для проверок внешнего тестового email-оператора есть отдельные
-`docker-compose.test-http.yml` и `docker-compose.test-http.env`: HTTP-overlay включает второй
-Email-модуль `EmailMockAgnosticHttp` и эмулятор, поэтому полный стенд содержит оба Email и
-требует явно выбирать оператора в кампании (`operators`: `EmailMockAgnostic` или
-`EmailMockAgnosticHttp`). Telegram-эмулятор и модуль включает `docker-compose.test-telegram.yml`.
+`.env`. API доступен с хоста на автоматически выделенном порту `127.0.0.1`
+(`PACKCALL_API_PORT=0`), БД доступна сервисам проекта на `packcall.db:5432`.
+Обычный запуск `docker compose -f docker-compose.test.yml up -d --build` без
+переопределений публикует API на стабильном `127.0.0.1:8080` и панель на
+`127.0.0.1:8081`; порты не меняются при перезапуске. Стенд содержит оба Email-модуля,
+поэтому кампания с email явно выбирает оператора (`operators`: `EmailMockAgnostic`
+или `EmailMockAgnosticHttp`); в панели выбор выполняется листбоксом.
+`docker-compose.override.yml` — служебный файл отладки Visual Studio
+(Development-окружение Api и порт БД), не файл развёртывания.
 
-Отключаемая веб-панель управления рассылками добавляется файлом `docker-compose.ui.yml`
-(последним `-f` к списку файлов проекта) и по умолчанию выключена: статический интерфейс
-на отдельном loopback-порту работает только через действующий HTTP API (прокси `/api/*`).
-Полные команды включения, отключения и prod-варианта — в [`ui/README.md`](ui/README.md).
+Веб-панель управления рассылками входит сервисом `packcall.ui` в оба compose-файла:
+статический интерфейс на отдельном loopback-порту работает только через действующий
+HTTP API (прокси `/api/*`). Команды остановки/повторного включения и prod-варианта —
+в [`src/PackCall.Ui/README.md`](src/PackCall.Ui/README.md).
 
-Для локальных секретов скопируйте `docker-compose.env` в `.env` в корне проекта
+Для локальных секретов скопируйте `docker-compose.env` (комментированный шаблон) в `.env` в корне проекта
 и заполните нужные переменные. Git и сборка Docker исключают `.env`. Compose
 читает его по умолчанию и передаёт сервисам переменные, перечисленные в их
 конфигурации. При запуске через `dotnet` переменные задаются в окружении процесса.
 Для одной живой тестовой отправки через Telegram настройте
 [`TELEGRAM_BOT_TOKEN` и `TELEGRAM_TEST_CHAT_ID`](tests/acceptance/telegram/README.md#живая-проверка).
-Рабочий профиль `docker-compose.prod.yml` по умолчанию запускается без операторов и не требует
-Telegram-реквизитов; живая отправка выполняется с отдельным overlay `docker-compose.prod-telegram.yml`
-в изолированном prod-проекте.
+Рабочий профиль `docker-compose.prod.yml` по умолчанию запускается с выключенным Telegram
+и не требует его реквизитов (обязателен только `POSTGRES_PASSWORD`); живая отправка
+включается переключателем `TELEGRAM_ENABLED=true` в `.env` изолированного prod-проекта.
 Более полный перечень проверок —
 [`tests/README.md`](tests/README.md); зависимости Python (`jsonschema`, `pytest`) —
 [`scripts/performance/requirements.txt`](scripts/performance/requirements.txt).
@@ -219,26 +218,29 @@ Telegram-реквизитов; живая отправка выполняетс�
 `Operators:telegram-bot:Enabled`. Тестовые Email-модули в prod запрещены; токен Telegram и
 внешний адрес Bot API запрещены в test включённым Telegram-модулем.
 
-Два изолированных Compose-проекта используют общий базовый файл и отдельные имена/тома:
+Два изолированных самодостаточных Compose-файла ([ADR 0010](docs/adr/0010-two-compose-files.md))
+используют отдельные имена проектов и тома:
 
-- тестовый: `-f docker-compose.yml -f docker-compose.test.yml` плюс эмуляторы
-  (`docker-compose.test-http.yml`, `docker-compose.test-telegram.yml`). Базовый тестовый файл
-  задаёт `PACKCALL_ENVIRONMENT=test`, сети и canonical-настройки локального Email
-  `Operators:email:EmailMockAgnostic` обоим хостам; HTTP- и Telegram-overlay включают свои
-  canonical-модули, эмуляторы и healthy-зависимости Worker без `TEST_SENDER_MODE`. Worker и
-  эмуляторы подключены только к internal default, Api дополнительно к edge и публикуется на
-  loopback. Visual Studio ([docker-compose.dcproj](docker-compose.dcproj)) использует
-  `docker-compose.test-http.env`, имя проекта `packcall-test-vs` и подключает дополнительные
-  файлы в порядке `test → test-http → test-telegram`; сгенерированные `.g.yml` и override дают
-  законные отличия debug-образов, томов, entrypoint и фиксированного порта, а operator-настройки,
-  сети, healthy-зависимости и наличие loopback-публикации API совпадают с CLI;
-- рабочий: `-f docker-compose.yml -f docker-compose.prod.yml` явными `-f`
-  (`docker-compose.override.yml` не подмешивается). Проект `packcall-prod` использует только
-  `PACKCALL_ENVIRONMENT=prod`, обычную (не internal) сеть default, loopback-порт Api и отдельный
-  том; операторы по умолчанию выключены, токен и chat ID не требуются. Явный overlay
-  `docker-compose.prod-telegram.yml` включает live Telegram: canonical `Enabled=true` и
-  `TELEGRAM_TEST_CHAT_ID` получают Api/Worker, `TELEGRAM_BOT_TOKEN` через обязательную
-  интерполяцию — только Worker. Без токена или chat ID включённый Worker завершается до захвата;
+- тестовый: `-f docker-compose.test.yml` — полный стенд из 7 сервисов (db, migrator, api,
+  worker, оба эмулятора, панель). Файл задаёт `PACKCALL_ENVIRONMENT=test`, canonical-настройки
+  обоих Email `Operators:email:EmailMockAgnostic`/`EmailMockAgnosticHttp` и Telegram
+  `Operators:telegram:telegram-bot` обоим хостам, healthy-зависимости Worker от эмуляторов
+  без `TEST_SENDER_MODE`. Worker и эмуляторы подключены только к internal default, Api и
+  панель дополнительно к edge и публикуются на стабильных loopback-портах
+  `127.0.0.1:8080` (API) и `127.0.0.1:8081` (панель); `PACKCALL_API_PORT`/`PACKCALL_UI_PORT`
+  принимают число или `0` (случайный свободный порт). Visual Studio
+  ([docker-compose.dcproj](docker-compose.dcproj)) использует базу `docker-compose.test.yml`,
+  env-шаблон `docker-compose.env` и имя проекта `packcall-test-vs`; сгенерированные `.g.yml`
+  и служебный override дают законные отличия debug-образов, томов и entrypoint, а
+  operator-настройки, сети, healthy-зависимости и loopback-публикации совпадают с CLI;
+- рабочий: `-f docker-compose.prod.yml` явными `-f` (`docker-compose.override.yml` не
+  подмешивается) — 5 сервисов (db, migrator, api, worker, панель). Проект `packcall-prod`
+  использует `PACKCALL_ENVIRONMENT=prod`, обычную (не internal) сеть default, те же
+  стабильные loopback-порты и отдельный том; `POSTGRES_PASSWORD` обязателен. Telegram
+  по умолчанию выключен (`TELEGRAM_ENABLED=false`), токен и chat ID не требуются.
+  Переключатель `TELEGRAM_ENABLED=true` включает live Telegram: canonical `Enabled=true` и
+  `TELEGRAM_TEST_CHAT_ID` получают Api/Worker, `TELEGRAM_BOT_TOKEN` — только Worker.
+  Без токена или chat ID включённый Worker завершается до захвата (валидация приложения);
   Worker проверяет токен через `getMe` при подготовке отправителей после проверки схемы и маркера
   БД, до первого захвата доставок и recovery.
 
@@ -273,17 +275,9 @@ project=packcall-beta3
 port=18083
 
 beta3_compose() (
-  unset PACKCALL_ENVIRONMENT TEST_SIMULATE_ERRORS
   unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
-  DOCKER_REGISTRY="$project/" docker compose --env-file docker-compose.env \
-    -p "$project" -f docker-compose.yml -f docker-compose.test.yml -f - "$@" <<YAML
-services:
-  packcall.api:
-    environment:
-      ASPNETCORE_HTTP_PORTS: 8080
-    ports:
-      - "127.0.0.1:$port:8080"
-YAML
+  DOCKER_REGISTRY="$project/" PACKCALL_API_PORT="$port" PACKCALL_UI_PORT=0 \
+    docker compose --env-file docker-compose.env -p "$project" -f docker-compose.test.yml "$@"
 )
 
 beta3_compose up -d --build &&
@@ -312,9 +306,9 @@ beta3_compose up -d --build &&
 - [`docs/architecture/`](docs/architecture/) — компоненты, модель данных, потоки, решения as-is.
 - [`docs/guarantees.md`](docs/guarantees.md) — матрица «гарантия → проверка → команда».
 - [`docs/EVIDENCE.md`](docs/EVIDENCE.md) — правила доказательств и evidence по тегам.
-- [`docs/adr/`](docs/adr/) — архитектурные решения (ADR 0001–0009).
+- [`docs/adr/`](docs/adr/) — архитектурные решения (ADR 0001–0010).
 - [`docs/api/openapi.v1.json`](docs/api/openapi.v1.json) — контракт API (baseline).
-- [`ui/README.md`](ui/README.md) — веб-панель: включение, отключение, проверки.
+- [`src/PackCall.Ui/README.md`](src/PackCall.Ui/README.md) — веб-панель: адреса, остановка, проверки.
 
 ### Локальное планирование BMAD
 

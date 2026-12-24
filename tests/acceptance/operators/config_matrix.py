@@ -4,6 +4,7 @@ import os
 import pathlib
 import subprocess as sp
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path.cwd()
@@ -19,9 +20,10 @@ records = []
 def clean_env(**extra):
     env = dict(os.environ)
     for key in ['PACKCALL_ENVIRONMENT', 'TEST_SENDER_MODE', 'TEST_SIMULATE_ERRORS', 'TEST_OPERATOR_URL',
-                'TEST_OPERATOR_TIMEOUT_SECONDS', 'TELEGRAM_SEND_MODE', 'TELEGRAM_BOT_TOKEN',
+                'TEST_OPERATOR_TIMEOUT_SECONDS', 'TELEGRAM_SEND_MODE', 'TELEGRAM_ENABLED', 'TELEGRAM_BOT_TOKEN',
                 'TELEGRAM_TEST_CHAT_ID', 'TELEGRAM_API_BASE_URL', 'TELEGRAM_MOCK_PROFILE',
-                'DOCKER_REGISTRY', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD']:
+                'DOCKER_REGISTRY', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD',
+                'PACKCALL_API_PORT', 'PACKCALL_UI_PORT']:
         env.pop(key, None)
     env.update(extra)
     return env
@@ -41,8 +43,8 @@ def run(args, env, timeout=60, check=False):
     return r
 
 
-def compose(files, env, project=None, extra=()):
-    args = ['docker', 'compose', '--env-file', ENV_FILE]
+def compose(files, env, project=None, extra=(), env_file=ENV_FILE):
+    args = ['docker', 'compose', '--env-file', env_file]
     if project:
         args += ['-p', project]
     for name in files:
@@ -64,13 +66,8 @@ def preflight(files, env, project='packcall-b11-config'):
     return run(args, env)
 
 
-BASE = ['docker-compose.yml']
-TEST = ['docker-compose.yml', 'docker-compose.test.yml']
-TEST_HTTP = ['docker-compose.yml', 'docker-compose.test.yml', 'docker-compose.test-http.yml']
-TEST_FULL = ['docker-compose.yml', 'docker-compose.test.yml', 'docker-compose.test-http.yml',
-             'docker-compose.test-telegram.yml']
-PROD = ['docker-compose.yml', 'docker-compose.prod.yml']
-PROD_TELEGRAM = ['docker-compose.yml', 'docker-compose.prod.yml', 'docker-compose.prod-telegram.yml']
+TEST = ['docker-compose.test.yml']
+PROD = ['docker-compose.prod.yml']
 
 
 def operator_env(service):
@@ -111,34 +108,48 @@ def assert_no_legacy_or_secrets(services):
     assert 'TELEGRAM_BOT_TOKEN' not in services['packcall.migrator'].get('environment', {})
 
 
-test_env = clean_env(PACKCALL_ENVIRONMENT='test')
-prod_env = clean_env(PACKCALL_ENVIRONMENT='prod')
+def loopback_ports(service, target):
+    return [port for port in service.get('ports') or []
+            if port.get('host_ip') == '127.0.0.1' and port.get('target') == target]
 
-# Canonical CLI profile: local Email only, no mode or legacy TEST_* passed to hosts.
-local = resolved(TEST, test_env, 'packcall-b11-config-local')
-assert local['services']['packcall.api']['environment'][LOCAL + 'Enabled'] == 'true'
-assert local['services']['packcall.worker']['environment'][LOCAL + 'Enabled'] == 'true'
-assert local['services']['packcall.api']['environment'][LOCAL + 'SimulateErrors'] == 'false'
-assert local['services']['packcall.worker']['environment'][LOCAL + 'SimulateErrors'] == 'false'
-assert_no_legacy_or_secrets(local['services'])
+
+test_env = clean_env()
+prod_env = clean_env(POSTGRES_PASSWORD='packcall')
+
+# Полный тестовый профиль: 7 сервисов, оба Email и Telegram включены, панель на edge, стабильные порты.
+full = resolved(TEST, test_env, 'packcall-b11-config-full')
+full_services = full['services']
+assert set(full_services) == {'packcall.api', 'packcall.worker', 'packcall.migrator', 'packcall.db',
+                              'packcall.test-email-operator', 'packcall.test-telegram', 'packcall.ui'}
 for host in ('packcall.api', 'packcall.worker'):
-    env = local['services'][host]['environment']
+    env = full_services[host]['environment']
     assert env['PACKCALL_ENVIRONMENT'] == 'test'
-    assert not any(key.startswith(HTTP) or key.startswith(TELEGRAM) or key.startswith('TELEGRAM_')
-                   for key in env), sorted(env)
-assert 'packcall.test-email-operator' not in local['services']
-assert 'packcall.test-telegram' not in local['services']
-assert set((local['services']['packcall.api'].get('networks') or {}).keys()) == {'default', 'edge'}
-for service in ('packcall.worker', 'packcall.migrator', 'packcall.db'):
-    assert set((local['services'][service].get('networks') or {}).keys()) == {'default'}
-assert local['networks']['default']['internal'] is True
-assert local['networks']['edge'].get('internal', False) is False
-migrator_env = local['services']['packcall.migrator']['environment']
+    assert env[LOCAL + 'Enabled'] == env[HTTP + 'Enabled'] == env[TELEGRAM + 'Enabled'] == 'true'
+    assert env[LOCAL + 'SimulateErrors'] == env[HTTP + 'SimulateErrors'] == 'false'
+    assert env[HTTP + 'Url'] == 'http://packcall.test-email-operator:8000'
+    assert env[HTTP + 'TimeoutSeconds'] == '5'
+    assert env['TELEGRAM_API_BASE_URL'] == 'http://packcall.test-telegram:8000'
+    assert 'TELEGRAM_BOT_TOKEN' not in env and 'TELEGRAM_TEST_CHAT_ID' not in env
+assert_no_legacy_or_secrets(full_services)
+migrator_env = full_services['packcall.migrator']['environment']
 assert migrator_env['PACKCALL_ENVIRONMENT'] == 'test'
 assert not any(key.startswith(('Operators__', 'TELEGRAM_')) or key.startswith('TEST_') for key in migrator_env)
+for emulator in ('packcall.test-email-operator', 'packcall.test-telegram'):
+    assert full_services['packcall.worker']['depends_on'][emulator]['condition'] == 'service_healthy'
+assert set((full_services['packcall.api'].get('networks') or {}).keys()) == {'default', 'edge'}
+assert set((full_services['packcall.ui'].get('networks') or {}).keys()) == {'edge'}
+for service in ('packcall.worker', 'packcall.migrator', 'packcall.db',
+                'packcall.test-email-operator', 'packcall.test-telegram'):
+    assert set((full_services[service].get('networks') or {}).keys()) == {'default'}
+assert full['networks']['default']['internal'] is True
+assert full['networks']['edge'].get('internal', False) is False
+assert set(full['networks']) == {'default', 'edge'}
+assert loopback_ports(full_services['packcall.api'], 8080)[0]['published'] == '8080'
+assert loopback_ports(full_services['packcall.ui'], 80)[0]['published'] == '8081'
+assert not full_services['packcall.ui'].get('environment'), 'панель не должна иметь предметных настроек'
 assert preflight(TEST, dict(test_env, TEST_SENDER_MODE='unused')).returncode == 0
 
-# TEST_SIMULATE_ERRORS reaches both canonical Email settings only; empty/default means false.
+# TEST_SIMULATE_ERRORS достигает только canonical Email-настроек; пустое/отсутствующее значение = false.
 for value in [None, '', 'false', 'true']:
     env = dict(test_env)
     if value is None:
@@ -146,65 +157,30 @@ for value in [None, '', 'false', 'true']:
     else:
         env['TEST_SIMULATE_ERRORS'] = value
     expected = value if value in ('true', 'false') else 'false'
-    for files in (TEST, TEST_HTTP):
-        config = resolved(files, env)['services']
-        for host in ('packcall.api', 'packcall.worker'):
-            actual = config[host]['environment']
-            assert actual[LOCAL + 'SimulateErrors'] == expected, (files, host, value, actual)
-            if files is TEST_HTTP:
-                assert actual[HTTP + 'SimulateErrors'] == expected
-            assert 'TEST_SIMULATE_ERRORS' not in actual
-        assert 'TEST_SIMULATE_ERRORS' not in config['packcall.migrator']['environment']
+    config = resolved(TEST, env)['services']
+    for host in ('packcall.api', 'packcall.worker'):
+        actual = config[host]['environment']
+        assert actual[LOCAL + 'SimulateErrors'] == expected, (host, value, actual)
+        assert actual[HTTP + 'SimulateErrors'] == expected
+        assert 'TEST_SIMULATE_ERRORS' not in actual
+    assert 'TEST_SIMULATE_ERRORS' not in config['packcall.migrator']['environment']
 
-# HTTP overlay: both Email operators enabled with equal open settings and healthy dependency.
-both = resolved(TEST_HTTP, test_env, 'packcall-b11-config-http')
-both_services = both['services']
-for host in ('packcall.api', 'packcall.worker'):
-    env = both_services[host]['environment']
-    assert env['PACKCALL_ENVIRONMENT'] == 'test'
-    assert env[LOCAL + 'Enabled'] == env[HTTP + 'Enabled'] == 'true'
-    assert env[LOCAL + 'SimulateErrors'] == env[HTTP + 'SimulateErrors'] == 'false'
-    assert env[HTTP + 'Url'] == 'http://packcall.test-email-operator:8000'
-    assert env[HTTP + 'TimeoutSeconds'] == '5'
-    assert not any(key.startswith(TELEGRAM) or key.startswith('TELEGRAM_') for key in env)
-assert_no_legacy_or_secrets(both_services)
-assert both_services['packcall.worker']['depends_on']['packcall.test-email-operator']['condition'] == 'service_healthy'
-assert 'packcall.test-email-operator' in both_services
-assert 'packcall.test-telegram' not in both_services
-for service in ('packcall.worker', 'packcall.migrator', 'packcall.test-email-operator'):
-    assert set((both_services[service].get('networks') or {}).keys()) == {'default'}
-assert preflight(TEST_HTTP, test_env).returncode == 0
+# Порты 0: случайные свободные loopback-порты для параллельных приёмочных стендов.
+zero = resolved(TEST, dict(test_env, PACKCALL_API_PORT='0', PACKCALL_UI_PORT='0'))
+assert loopback_ports(zero['services']['packcall.api'], 8080)[0]['published'] == '0'
+assert loopback_ports(zero['services']['packcall.ui'], 80)[0]['published'] == '0'
 
-# Full CLI test profile: Telegram canonical + emulator, no token, loopback API, only Api on edge.
-full = resolved(TEST_FULL, test_env, 'packcall-b11-config-full')
-full_services = full['services']
-for host in ('packcall.api', 'packcall.worker'):
-    env = full_services[host]['environment']
-    assert env[TELEGRAM + 'Enabled'] == 'true'
-    assert env['TELEGRAM_API_BASE_URL'] == 'http://packcall.test-telegram:8000'
-    assert 'TELEGRAM_BOT_TOKEN' not in env
-    assert 'TELEGRAM_TEST_CHAT_ID' not in env
-assert_no_legacy_or_secrets(full_services)
-assert full_services['packcall.worker']['depends_on']['packcall.test-email-operator']['condition'] == 'service_healthy'
-assert full_services['packcall.worker']['depends_on']['packcall.test-telegram']['condition'] == 'service_healthy'
-assert 'packcall.test-telegram' in full_services
-assert any(port.get('host_ip') == '127.0.0.1' and port.get('target') == 8080
-           for port in full_services['packcall.api']['ports'])
-assert set((full_services['packcall.test-telegram'].get('networks') or {}).keys()) == {'default'}
-assert preflight(TEST_FULL, test_env).returncode == 0
-
-# Preflight negatives through real Compose interpolation.
-for files, env in (
-        (TEST, dict(test_env, TEST_SIMULATE_ERRORS='garbage')),
-        (TEST_HTTP, dict(test_env, TEST_SIMULATE_ERRORS='garbage')),
-        (TEST_HTTP, dict(test_env, TEST_OPERATOR_URL='http://operator:8000/?query=marker')),
-        (TEST_HTTP, dict(test_env, TEST_OPERATOR_TIMEOUT_SECONDS='31')),
-        (TEST_HTTP, dict(test_env, TEST_OPERATOR_TIMEOUT_SECONDS='NaN')),
+# Отрицательные проверки preflight через реальную интерполяцию Compose.
+for env in (
+        dict(test_env, TEST_SIMULATE_ERRORS='garbage'),
+        dict(test_env, TEST_OPERATOR_URL='http://operator:8000/?query=marker'),
+        dict(test_env, TEST_OPERATOR_TIMEOUT_SECONDS='31'),
+        dict(test_env, TEST_OPERATOR_TIMEOUT_SECONDS='NaN'),
 ):
-    r = preflight(files, env)
-    assert r.returncode == 1, (files, env, r.stdout, r.stderr)
+    r = preflight(TEST, env)
+    assert r.returncode == 1, (env, r.stdout, r.stderr)
     assert 'secret' not in r.stderr and 'secret' not in r.stdout
-invalid_url = resolved(TEST_HTTP, dict(test_env, TEST_OPERATOR_URL='http://operator:8000/?query=marker'))
+invalid_url = resolved(TEST, dict(test_env, TEST_OPERATOR_URL='http://operator:8000/?query=marker'))
 for host in ('packcall.api', 'packcall.worker'):
     assert invalid_url['services'][host]['environment'][HTTP + 'Url'] == 'http://operator:8000/?query=marker'
 
@@ -249,31 +225,41 @@ for host in ['api', 'worker', 'migrator']:
                         'ASPNETCORE_ENVIRONMENT': standard})
         assert r.returncode == 1 and 'InvalidOperationException' in r.stderr, (host, standard)
 
-# Project names and prod config matrix.
+# Имена проектов и prod-матрица: выключенный Telegram по умолчанию, пустые секреты допустимы.
 unnamed_test = resolved(TEST, test_env, None)
 unnamed_prod = resolved(PROD, prod_env, None)
 assert unnamed_test['name'] == 'packcall-test'
 assert unnamed_prod['name'] == 'packcall-prod'
 prod = resolved(PROD, prod_env, 'packcall-b11-config-prod')
-assert prod['services']['packcall.api']['environment'] == {
-    'PACKCALL_ENVIRONMENT': 'prod', 'ASPNETCORE_HTTP_PORTS': '8080',
-    'ConnectionStrings__Postgres': prod['services']['packcall.api']['environment']['ConnectionStrings__Postgres']}
-assert set(prod['services']['packcall.worker']['environment']) == {'PACKCALL_ENVIRONMENT', 'ConnectionStrings__Postgres'}
-assert set(prod['services']['packcall.migrator']['environment']) == {'PACKCALL_ENVIRONMENT', 'ConnectionStrings__Postgres'}
-assert not any(key.startswith(('Operators__', 'TELEGRAM_')) for host in
+prod_services = prod['services']
+assert set(prod_services) == {'packcall.api', 'packcall.worker', 'packcall.migrator', 'packcall.db', 'packcall.ui'}
+api_env = prod_services['packcall.api']['environment']
+assert api_env['PACKCALL_ENVIRONMENT'] == 'prod'
+assert api_env['ASPNETCORE_HTTP_PORTS'] == '8080'
+assert api_env[TELEGRAM + 'Enabled'] == 'false'
+assert api_env['TELEGRAM_TEST_CHAT_ID'] == ''
+assert 'TELEGRAM_BOT_TOKEN' not in api_env
+worker_env = prod_services['packcall.worker']['environment']
+assert set(worker_env) == {'PACKCALL_ENVIRONMENT', 'ConnectionStrings__Postgres',
+                           TELEGRAM + 'Enabled', 'TELEGRAM_TEST_CHAT_ID', 'TELEGRAM_BOT_TOKEN'}
+assert worker_env[TELEGRAM + 'Enabled'] == 'false' and worker_env['TELEGRAM_BOT_TOKEN'] == ''
+assert set(prod_services['packcall.migrator']['environment']) == {'PACKCALL_ENVIRONMENT', 'ConnectionStrings__Postgres'}
+assert not any(key.startswith(('Operators__email__', 'TEST_')) for host in
                ('packcall.api', 'packcall.worker', 'packcall.migrator')
-               for key in prod['services'][host]['environment'])
-assert 'packcall.test-email-operator' not in prod['services'] and 'packcall.test-telegram' not in prod['services']
+               for key in prod_services[host]['environment'])
+assert 'packcall.test-email-operator' not in prod_services and 'packcall.test-telegram' not in prod_services
 assert prod['networks']['default'].get('internal', False) is False
 assert set(prod['networks']) == {'default'}
-for name, service in prod['services'].items():
+for name, service in prod_services.items():
     assert set((service.get('networks') or {}).keys()) == {'default'}, name
-assert any(port.get('host_ip') == '127.0.0.1' and port.get('target') == 8080
-           for port in prod['services']['packcall.api']['ports'])
+assert loopback_ports(prod_services['packcall.api'], 8080)[0]['published'] == '8080'
+assert loopback_ports(prod_services['packcall.ui'], 80)[0]['published'] == '8081'
 assert preflight(PROD, prod_env).returncode == 0
 
-enabled_env = dict(prod_env, TELEGRAM_TEST_CHAT_ID='12345', TELEGRAM_BOT_TOKEN='123:synthetic-matrix')
-enabled = resolved(PROD_TELEGRAM, enabled_env, 'packcall-b11-config-prod-enabled')
+# Включённый live Telegram через env-переключатель: токен только Worker, chat ID у Api и Worker одинаковый.
+enabled_env = dict(prod_env, TELEGRAM_ENABLED='true', TELEGRAM_TEST_CHAT_ID='12345',
+                   TELEGRAM_BOT_TOKEN='123:synthetic-matrix')
+enabled = resolved(PROD, enabled_env, 'packcall-b11-config-prod-enabled')
 enabled_services = enabled['services']
 for host in ('packcall.api', 'packcall.worker'):
     env = enabled_services[host]['environment']
@@ -288,43 +274,45 @@ assert not any(key.startswith('Operators__email__') for host in enabled_services
                for key in (host.get('environment') or {}))
 assert 'packcall.test-email-operator' not in enabled_services and 'packcall.test-telegram' not in enabled_services
 assert set(enabled['networks']) == {'default'} and enabled['networks']['default'].get('internal', False) is False
-assert preflight(PROD_TELEGRAM, enabled_env).returncode == 0
-for missing_env, expected_key in (
-        (prod_env, 'TELEGRAM_TEST_CHAT_ID'),
-        (dict(prod_env, TELEGRAM_TEST_CHAT_ID='12345'), 'TELEGRAM_BOT_TOKEN'),
-        (dict(prod_env, TELEGRAM_BOT_TOKEN='123:synthetic-matrix'), 'TELEGRAM_TEST_CHAT_ID'),
-):
-    r = compose(PROD_TELEGRAM, missing_env, 'packcall-b11-config-prod-missing', ['config'])
-    assert r.returncode != 0 and expected_key in r.stderr, (expected_key, r.stderr)
+assert preflight(PROD, enabled_env).returncode == 0
 
-# Visual Studio: read env file, project name and real additional file order from dcproj.
+# Prod без POSTGRES_PASSWORD: обязательная интерполяция отказывает (env-файл без пароля).
+with tempfile.TemporaryDirectory() as directory:
+    no_password = pathlib.Path(directory) / 'no-password.env'
+    no_password.write_text('DOCKER_REGISTRY=\n', encoding='utf-8')
+    r = compose(PROD, clean_env(), 'packcall-b11-config-prod-missing', ['config'], env_file=str(no_password))
+    assert r.returncode != 0 and 'POSTGRES_PASSWORD' in r.stderr, r.stderr
+
+# Visual Studio: база test-файл, env-шаблон, без дополнительных файлов; паритет с CLI test+override.
 dcproj = ET.parse(ROOT / 'docker-compose.dcproj')
 properties = {node.tag: (node.text or '').strip() for node in dcproj.findall('./PropertyGroup/*')}
+assert properties['DockerComposeBaseFilePath'] == 'docker-compose.test.yml'
+assert 'AdditionalComposeFilePaths' not in properties
 vs_env_file = properties['DockerComposeEnvFilePath']
 vs_project = properties['DockerComposeProjectName']
-additional = properties['AdditionalComposeFilePaths'].split(';')
-assert vs_env_file == 'docker-compose.test-http.env'
+assert vs_env_file == 'docker-compose.env'
 assert vs_project == 'packcall-test-vs'
-assert additional == ['docker-compose.test.yml', 'docker-compose.test-http.yml', 'docker-compose.test-telegram.yml']
 assert (ROOT / vs_env_file).is_file()
 vs_base_env = clean_env()
-# The CLI path uses the same env file as Visual Studio for an exact open-setting comparison.
+# CLI использует тот же env-файл, что и Visual Studio, плюс служебный override.
 r = run(['docker', 'compose', '--env-file', vs_env_file, '-p', 'packcall-b11-vs-cli',
-         '-f', 'docker-compose.yml', *[item for name in additional for item in ('-f', name)],
+         '-f', 'docker-compose.test.yml', '-f', 'docker-compose.override.yml',
          'config', '--format', 'json'], vs_base_env)
 assert r.returncode == 0, r.stderr
 vs_cli = json.loads(r.stdout)
 for mode in ('debug', 'release'):
     overlay = f'obj/Docker/docker-compose.vs.{mode}.g.yml'
     assert (ROOT / overlay).is_file(), overlay
-    vs_files = ['docker-compose.yml', *additional, 'docker-compose.override.yml', overlay]
+    vs_files = ['docker-compose.test.yml', 'docker-compose.override.yml', overlay]
     r = run(['docker', 'compose', '--env-file', vs_env_file, '-p', vs_project,
              *[item for name in vs_files for item in ('-f', name)], 'config', '--format', 'json'], vs_base_env)
     assert r.returncode == 0, (mode, r.stderr)
     vs_config = json.loads(r.stdout)
     assert normalized(vs_config) == normalized(vs_cli), (mode, normalized(vs_config), normalized(vs_cli))
-    assert any(port.get('host_ip') == '127.0.0.1' and port.get('target') == 8080
-               for port in vs_config['services']['packcall.api']['ports']), mode
+    # Двойной публикации порта 8080 нет: стабильный порт уже в test-файле, override его не добавляет.
+    api_ports = vs_config['services']['packcall.api'].get('ports') or []
+    assert len([port for port in api_ports if port.get('target') == 8080]) == 1, (mode, api_ports)
+    assert any(port.get('host_ip') == '127.0.0.1' and port.get('target') == 8080 for port in api_ports), mode
     p = run([sys.executable, 'tests/acceptance/operators/preflight.py', '--env-file', vs_env_file,
              '-p', vs_project, *[item for name in vs_files for item in ('-f', name)]], vs_base_env)
     assert p.returncode == 0, (mode, p.stderr)

@@ -1,5 +1,5 @@
 """Prod project acceptance: disabled base without Telegram credentials, isolated project/volume,
-marker binding rules, token only at Worker and enabled overlay checked via config only."""
+marker binding rules, token only at Worker and enabled env switch checked via config only."""
 import json
 import os
 import pathlib
@@ -12,16 +12,20 @@ OUT = pathlib.Path('_bmad-output/implementation-artifacts/story-11-1-test-email-
 records = []
 project = 'packcall-b11-prod-' + uuid.uuid4().hex[:6]
 ENVFILE = ['--env-file', 'tests/acceptance/operators/acceptance.env']
-BASE_FILES = ['-f', 'docker-compose.yml', '-f', 'docker-compose.prod.yml']
+BASE_FILES = ['-f', 'docker-compose.prod.yml']
 base = ['docker', 'compose', *ENVFILE, '-p', project, *BASE_FILES]
-overlay = ['docker', 'compose', *ENVFILE, '-p', project, *BASE_FILES, '-f', 'docker-compose.prod-telegram.yml']
 TELEGRAM = 'Operators__telegram__telegram-bot__'
 SYNTHETIC_TOKEN = '123:synthetic-acceptance'
-env = dict(os.environ, PACKCALL_ENVIRONMENT='prod')
-for key in ['TELEGRAM_TEST_CHAT_ID', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_SEND_MODE', 'TELEGRAM_API_BASE_URL',
+env = dict(os.environ)
+for key in ['PACKCALL_ENVIRONMENT', 'TELEGRAM_ENABLED', 'TELEGRAM_TEST_CHAT_ID', 'TELEGRAM_BOT_TOKEN',
+            'TELEGRAM_SEND_MODE', 'TELEGRAM_API_BASE_URL',
             'TEST_SENDER_MODE', 'TEST_SIMULATE_ERRORS', 'TEST_OPERATOR_URL', 'TEST_OPERATOR_TIMEOUT_SECONDS',
-            'DOCKER_REGISTRY', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD']:
+            'DOCKER_REGISTRY', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD',
+            'PACKCALL_API_PORT', 'PACKCALL_UI_PORT']:
     env.pop(key, None)
+# Изолированный проект: случайные свободные loopback-порты вместо стабильных 8080/8081.
+env['PACKCALL_API_PORT'] = '0'
+env['PACKCALL_UI_PORT'] = '0'
 
 
 def redact(text):
@@ -84,29 +88,40 @@ def worker_rejected_before_capture(name, extra_env):
 try:
     merged = json.loads(cmd(base + ['config', '--format', 'json']).stdout)
     config = merged['services']
-    # Merged disabled configuration: prod everywhere, no TEST_*/Telegram/operator settings, no emulators.
-    for host in ['packcall.api', 'packcall.worker', 'packcall.migrator']:
+    # Выключенный prod: Telegram Enabled=false, пустые секреты допустимы, эмуляторов нет, 5 сервисов.
+    assert set(config) == {'packcall.api', 'packcall.worker', 'packcall.migrator', 'packcall.db', 'packcall.ui'}
+    for host in ['packcall.api', 'packcall.worker']:
         values = config[host]['environment']
         assert values['PACKCALL_ENVIRONMENT'] == 'prod'
-        assert not any(key.startswith(('TEST_', 'TELEGRAM_', 'Operators__')) for key in values), (host, sorted(values))
+        assert values[TELEGRAM + 'Enabled'] == 'false'
+        assert values['TELEGRAM_TEST_CHAT_ID'] == ''
+        assert not any(key.startswith('TEST_') for key in values), (host, sorted(values))
         assert 'TELEGRAM_SEND_MODE' not in values
+        assert not any(key.startswith('Operators__email__') for key in values)
+    assert config['packcall.worker']['environment']['TELEGRAM_BOT_TOKEN'] == ''
+    assert 'TELEGRAM_BOT_TOKEN' not in config['packcall.api']['environment']
+    migrator_values = config['packcall.migrator']['environment']
+    assert migrator_values['PACKCALL_ENVIRONMENT'] == 'prod'
+    assert not any(key.startswith(('TEST_', 'TELEGRAM_', 'Operators__')) for key in migrator_values)
     assert merged['name'] == project
     assert merged['networks']['default'].get('internal', False) is False
     assert set(merged['networks']) == {'default'}
     assert merged['volumes']['packcall-postgres-data']['name'] == project + '_packcall-postgres-data'
-    for name in ['packcall.api', 'packcall.worker', 'packcall.migrator']:
-        assert set(config[name]['networks']) == {'default'}
+    for name in config:
+        assert set(config[name]['networks']) == {'default'}, name
     assert 'packcall.test-email-operator' not in config and 'packcall.test-telegram' not in config
     assert any(port.get('host_ip') == '127.0.0.1' and port.get('target') == 8080
                for port in config['packcall.api']['ports'])
+    assert any(port.get('host_ip') == '127.0.0.1' and port.get('target') == 80
+               for port in config['packcall.ui']['ports'])
     r = cmd([sys.executable, 'tests/acceptance/operators/preflight.py', '--env-file', 'tests/acceptance/operators/acceptance.env',
              '-p', project, *BASE_FILES], check=False)
     assert r.returncode == 0, redact(r.stderr)
     records[-1]['exit'] = r.returncode
 
-    # Enabled Telegram overlay: config only, with synthetic credentials. Never start this profile.
-    fake_env = dict(env, TELEGRAM_TEST_CHAT_ID='12345', TELEGRAM_BOT_TOKEN=SYNTHETIC_TOKEN)
-    enabled = json.loads(cmd(overlay + ['config', '--format', 'json'], run_env=fake_env).stdout)['services']
+    # Включённый live Telegram через env-переключатель: config only, синтетические реквизиты. Never start this profile.
+    fake_env = dict(env, TELEGRAM_ENABLED='true', TELEGRAM_TEST_CHAT_ID='12345', TELEGRAM_BOT_TOKEN=SYNTHETIC_TOKEN)
+    enabled = json.loads(cmd(base + ['config', '--format', 'json'], run_env=fake_env).stdout)['services']
     for host in ['packcall.api', 'packcall.worker']:
         values = enabled[host]['environment']
         assert values['PACKCALL_ENVIRONMENT'] == 'prod'
@@ -120,14 +135,18 @@ try:
                    for key in (service.get('environment') or {}))
     assert 'packcall.test-email-operator' not in enabled and 'packcall.test-telegram' not in enabled
     r = cmd([sys.executable, 'tests/acceptance/operators/preflight.py', '--env-file', 'tests/acceptance/operators/acceptance.env',
-             '-p', project, *BASE_FILES, '-f', 'docker-compose.prod-telegram.yml'], run_env=fake_env, check=False)
+             '-p', project, *BASE_FILES], run_env=fake_env, check=False)
     assert r.returncode == 0, redact(r.stderr)
     records[-1]['exit'] = r.returncode
-    for missing_env, key in ((env, 'TELEGRAM_TEST_CHAT_ID'), (dict(env, TELEGRAM_TEST_CHAT_ID='12345'), 'TELEGRAM_BOT_TOKEN')):
-        r = cmd(overlay + ['config'], run_env=missing_env, check=False)
-        assert r.returncode != 0 and key in r.stderr, (key, redact(r.stderr))
 
-    # Start base+prod without Telegram credentials: Migrator binds prod, Api/Worker become ready.
+    # Prod без POSTGRES_PASSWORD: обязательная интерполяция отказывает (env-файл без пароля).
+    OUT.mkdir(parents=True, exist_ok=True)
+    no_password = OUT / 'no-password.env'
+    no_password.write_text('DOCKER_REGISTRY=\n', encoding='utf-8')
+    r = cmd(['docker', 'compose', '--env-file', str(no_password), '-p', project, *BASE_FILES, 'config'], check=False)
+    assert r.returncode != 0 and 'POSTGRES_PASSWORD' in r.stderr, redact(r.stderr)
+
+    # Start prod without Telegram credentials: Migrator binds prod, Api/Worker become ready.
     cmd(base + ['up', '-d', '--no-build'])
     wait(lambda: cmd(['docker', 'inspect', '-f', '{{.State.ExitCode}}', project + '-packcall.migrator-1']).stdout.strip() == '0')
     assert sql('select environment from packcall_environment') == 'prod'
@@ -165,13 +184,12 @@ try:
     assert r.returncode == 1 and 'prod' in r.stderr and 'test' in r.stderr, r.stderr
     assert sql('select environment from packcall_environment', 'testdb83') == 'prod'
     # Compose-level guard: a test project against the prod-bound database fails at Migrator; hosts never start.
-    test_base = ['docker', 'compose', *ENVFILE, '-p', project, '-f', 'docker-compose.yml', '-f', 'docker-compose.test.yml']
-    test_env = dict(env, PACKCALL_ENVIRONMENT='test')
-    r = sp.run(test_base + ['up', '-d', '--no-build', '--force-recreate'], env=test_env, capture_output=True, text=True, timeout=180)
+    test_base = ['docker', 'compose', *ENVFILE, '-p', project, '-f', 'docker-compose.test.yml']
+    r = sp.run(test_base + ['up', '-d', '--no-build', '--force-recreate'], env=env, capture_output=True, text=True, timeout=180)
     records.append(dict(args=test_base + ['up'], exit=r.returncode, stdout=redact(r.stdout), stderr=redact(r.stderr)))
     assert r.returncode != 0
     wait(lambda: cmd(['docker', 'inspect', '-f', '{{.State.ExitCode}}', project + '-packcall.migrator-1']).stdout.strip() == '1')
-    logs = cmd(test_base + ['logs', '--no-color'], run_env=test_env).stdout
+    logs = cmd(test_base + ['logs', '--no-color']).stdout
     assert 'bound to PACKCALL_ENVIRONMENT=prod' in logs and 'requires test' in logs
     for host in ['api', 'worker']:
         state = json.loads(cmd(['docker', 'inspect', project + '-packcall.' + host + '-1']).stdout)[0]['State']

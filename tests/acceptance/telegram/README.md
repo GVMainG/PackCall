@@ -1,13 +1,13 @@
 # Локальная приёмка Telegram
 
-Overlay `docker-compose.test-telegram.yml` включает canonical `Operators__telegram__telegram-bot__Enabled=true` для API и Worker в окружении `test` и направляет `sendMessage` на эмулятор в сети Compose. У эмулятора нет порта на хосте. Адаптер использует фиксированный сегмент `botpackcall-fake`, отклоняет реальный адрес Bot API, токен и перенаправления. Основной запуск без overlay оставляет Telegram отключённым. Переключатель `TELEGRAM_SEND_MODE` упразднён ([ADR 0009](../../../docs/adr/0009-environment-isolation.md)). Тестовый base уже включает локальный Email, а HTTP-overlay — второй Email, поэтому `mixed.py` передаёт явный `operators` и использует `EmailMockAgnosticHttp`; `TEST_SENDER_MODE` Compose не нужен.
+Тестовый стенд `docker-compose.test.yml` включает canonical `Operators__telegram__telegram-bot__Enabled=true` для API и Worker в окружении `test` и направляет `sendMessage` на эмулятор в сети Compose. У эмулятора нет порта на хосте. Адаптер использует фиксированный сегмент `botpackcall-fake`, отклоняет реальный адрес Bot API, токен и перенаправления. Переключатель `TELEGRAM_SEND_MODE` упразднён ([ADR 0009](../../../docs/adr/0009-environment-isolation.md)). Тестовый файл включает оба Email-модуля, поэтому `mixed.py` передаёт явный `operators` и использует `EmailMockAgnosticHttp`; `TEST_SENDER_MODE` Compose не нужен.
 
 Из корня репозитория в PowerShell. Выберите собственное имя Compose-проекта для отдельной БД.
 
 ```powershell
 $env:DOCKER_REGISTRY = 'packcall-telegram-local/'
 $env:TELEGRAM_MOCK_PROFILE = 'free'
-$telegramCompose = @('compose', '--env-file', 'docker-compose.test-http.env', '-p', 'packcall-telegram-local', '-f', 'docker-compose.yml', '-f', 'docker-compose.test.yml', '-f', 'docker-compose.test-http.yml', '-f', 'docker-compose.test-telegram.yml')
+$telegramCompose = @('compose', '-p', 'packcall-telegram-local', '-f', 'docker-compose.test.yml')
 docker @telegramCompose up --build -d --wait
 docker @telegramCompose exec -T packcall.test-telegram python -B /tests/acceptance/telegram/probe.py
 docker @telegramCompose exec -T packcall.test-telegram python -B -m unittest discover -s /tests/acceptance/telegram -v
@@ -49,11 +49,12 @@ dotnet test tests/PackCall.Test --filter 'FullyQualifiedName~TelegramOperator'
 ## Живая проверка
 
 Откройте личный чат своего бота и нажмите `/start`. В игнорируемом Git файле
-`.env` задайте `TELEGRAM_BOT_TOKEN` и числовой `TELEGRAM_TEST_CHAT_ID` этого
-чата. Живая проверка выполняется в окружении `prod`: отдельное имя Compose-проекта
+`.env` задайте `POSTGRES_PASSWORD`, `TELEGRAM_ENABLED=true`, `TELEGRAM_BOT_TOKEN`
+и числовой `TELEGRAM_TEST_CHAT_ID` этого чата (шаблон — `docker-compose.env`).
+Живая проверка выполняется в окружении `prod`: отдельное имя Compose-проекта
 и отдельный том для пустой БД, явные `-f` (dev-only `docker-compose.override.yml`
-не подмешивается). Базовый prod-профиль выключен и не требует Telegram-реквизитов;
-live-модуль включает отдельный overlay `docker-compose.prod-telegram.yml`. Compose-профили
+не подмешивается). Prod-файл по умолчанию выключает Telegram и не требует реквизитов;
+live-модуль включает env-переключатель `TELEGRAM_ENABLED=true`. Compose-профили
 не используют `TEST_*`. Настройки chat ID получают Api и Worker, токен — только Worker.
 Migrator свежей
 БД автоматически закрепляет маркер `prod`; существующая БД без маркера требует
@@ -64,13 +65,16 @@ test-БД как prod.
 
 ```powershell
 $liveProject = 'packcall-telegram-live-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+$env:PACKCALL_API_PORT = '0'
+$env:PACKCALL_UI_PORT = '0'
 $liveCompose = @('compose', '--env-file', 'docker-compose.env', '--env-file', '.env',
-    '-p', $liveProject, '-f', 'docker-compose.yml', '-f', 'docker-compose.prod.yml', '-f', 'docker-compose.prod-telegram.yml')
+    '-p', $liveProject, '-f', 'docker-compose.prod.yml')
 docker @liveCompose up --build -d --wait
 $api = 'http://' + (docker @liveCompose port packcall.api 8080)
 ```
 
-API доступен на случайном порту loopback-интерфейса. Compose передаёт токен
+API доступен на случайном порту loopback-интерфейса (`PACKCALL_API_PORT=0`; без него
+используется стабильный 8080). Compose передаёт токен
 только Worker. Worker проверяет токен через `getMe` при подготовке отправителей
 после проверки схемы и маркера БД (`SchemaGate`), до первого захвата доставок и recovery;
 регистрация модуля в DI сетевых вызовов не выполняет. Отказ `getMe` завершает запуск
