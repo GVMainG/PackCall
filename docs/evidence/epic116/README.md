@@ -4,11 +4,11 @@
 `ui/` и применимых локальных проверок README на коммите реализации.
 Правила доказательств — [`docs/EVIDENCE.md`](../../EVIDENCE.md).
 
-- **Commit SHA прогона:** `38dd6ed24a04e3aca6ff3e71d1260296787db6ff` (полный, `git rev-parse HEAD`).
+- **Commit SHA прогона:** `d7b23f7991baf193b8f3713beab9e939e82a66dc` (полный, `git rev-parse HEAD`).
 - **Рабочее дерево на прогоне:** чистое (`git status --porcelain` пуст).
 - **Дата прогона:** 2026-12-24.
-- **Идентификатор UI-прогона:** `tests/acceptance/ui/run-20261224-195503` (вне Git).
-- **Идентификатор PostgreSQL-прогона:** `artifacts/performance/8a003fbd-8b9b-4f9f-a297-3add60b4837d` (вне Git).
+- **Идентификатор UI-прогона:** `tests/acceptance/ui/run-20261224-200629` (вне Git).
+- **Идентификатор PostgreSQL-прогона:** `artifacts/performance/7e6b3a18-3ba7-4e6e-bc1f-23254fe5f0ba` (вне Git).
 - Подробный журнал: [`execution-record.md`](execution-record.md).
 
 ## Версии окружения
@@ -30,10 +30,15 @@ SHA256 вендорных файлов:
 
 ## Итог
 
-- Сквозная приёмка UI: **15 из 15 проверок зелёные**, статус `passed`.
+- Сквозная приёмка UI: **23 из 23 проверок зелёные**, статус `passed` (15 базовых сценариев
+  плюс 8 проверок Matrix Test Audit: нулевые доставки, ошибки контакта, пара operators,
+  пустая страница, строка списка, стабы исторических состояний).
 - **OKR-1: 15/15** пар метода и пути из API.md сопоставлены запросам панели;
   запросов к `/api/recipients` — 0, внешних запросов браузера — 0, прямых обращений
   к БД и реальных отправок нет (стенд `test`, эмуляторы Email и Telegram).
+- Исторические состояния, не создаваемые действующим API (`Forming`/null пропусков,
+  пустые `channels`, пустой адрес доставки, незнакомый канал), покрыты стабом HTTP
+  (`page.route` + `route.fulfill`, wire-формат PascalCase и поля OpenAPI) — S19–S21.
 - Локальные проверки README на том же коммите: сборка Release — 0 ошибок;
   UTF-8 — 209 файлов; CI unittest — 21 тест; PostgreSQL-набор — **809 тестов, 0 пропусков**;
   offline pytest — 79 тестов (158 с подтестами), 0 пропусков; четыре Docker-образа собраны.
@@ -42,7 +47,7 @@ SHA256 вендорных файлов:
 ## Воспроизведение
 
 ```powershell
-# из корня репозитория на коммите 38dd6ed24a04e3aca6ff3e71d1260296787db6ff
+# из корня репозитория на коммите d7b23f7991baf193b8f3713beab9e939e82a66dc
 py -3.14 -m venv $HOME/.venvs/packcall-ui
 & "$HOME/.venvs/packcall-ui/Scripts/python.exe" -m pip install -r tests/acceptance/ui/requirements.txt
 & "$HOME/.venvs/packcall-ui/Scripts/python.exe" tests/acceptance/ui/run.py

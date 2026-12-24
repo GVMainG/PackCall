@@ -1,12 +1,12 @@
 # Журнал проверок эпика 116
 
-Commit SHA: `38dd6ed24a04e3aca6ff3e71d1260296787db6ff`. Дерево чистое. Дата: 2026-12-24.
+Commit SHA: `d7b23f7991baf193b8f3713beab9e939e82a66dc`. Дерево чистое. Дата: 2026-12-24.
 Версии окружения — в [README](README.md#версии-окружения).
 
 ## Сквозная приёмка UI
 
 Команда: `python tests/acceptance/ui/run.py` (venv с `playwright==1.66.1`, системный Chrome headless).
-Прогон: `tests/acceptance/ui/run-20261224-195503` (вне Git): `results.json`, `commands.jsonl`,
+Прогон: `tests/acceptance/ui/run-20261224-200629` (вне Git): `results.json`, `commands.jsonl`,
 `acceptance.env`. Стенд: уникальный проект `packcall-ui-*`, base+test+test-http+test-telegram+ui,
 чистый том, `TEST_SIMULATE_ERRORS=true`; teardown `down --volumes` выполнен раннером.
 
@@ -20,11 +20,19 @@ Commit SHA: `38dd6ed24a04e3aca6ff3e71d1260296787db6ff`. Дерево чисто�
 | S04-snapshot | passed | замена адреса с перечислением убираемых, снимок доставки сохранён |
 | S06-start-delivery | passed | подтверждение с итогами, «Отмена» без запроса, фактический ответ, счётчики и полоса, детали отправки и техполя |
 | S05b-edit-conflict | passed | 409 PATCH: перечитывание карточки, несохранённый текст для копирования |
-| S07-sent-failed | passed | Sent и Failed на email с simulate_errors; Failed получен с 1-й попытки (`failed_attempts=1`, лимит 5) |
+| S07-sent-failed | passed | Sent и Failed на email с simulate_errors; Failed получен со 2-й попытки (`failed_attempts=2`, лимит 5) |
 | S08-pause-resume | passed | длинная кампания (чат 900001): пауза с пояснением, продолжение с оставшимися, отказ удаления 409 |
 | S09-delete-clamp | passed | удаление 204 → список; удаление последней записи страницы → существующая страница |
 | S10-failures | passed | 404, обрыв чтения без подмены данных, «результат неизвестен» без автоповтора, двойное нажатие, запоздалый ответ |
 | S11-keyboard-themes | passed | Tab/Enter и стрелки радиогруппы, 375/1280 px, обе темы, без горизонтальной прокрутки, ввод сохраняется, фокус после диалога |
+| S14-zero-deliveries | passed | контакт только с email + канал telegram: «Отправок нет», полоса не вычисляется, предупреждение о немедленном завершении, ответ сервера сразу Completed |
+| S15-contact-errors | passed | 409 занятый адрес и 400 невалидный email: форма остаётся с введёнными значениями, сообщение видно |
+| S16-operator-pair-removed | passed | введённое имя оператора email исключено из POST после снятия канала email |
+| S17-empty-page | passed | страница за пределами totalPages: 200 с пустым items; несуществующая кампания: 404; пустая страница в UI отличима от «не найдена» |
+| S18-list-row | passed | строка списка: название, текст статуса, дата создания; ровно один GET /api/campaigns на страницу, без запроса на каждую строку |
+| S19-stub-forming | passed | стаб GET кампании: Forming, skippedDeliveryCount=null → «Ещё неизвестно», channels=[] → «Нет данных» |
+| S20-stub-empty-address | passed | стаб deliveries/delivery: recipientEmail="" → «Адрес не сохранён», переход по ID доступен |
+| S21-stub-unknown-channel | passed | стаб контакта с каналом sms: форма показывает значение, PATCH содержит пару sms без потерь |
 | S12-stop-ui | passed | `stop packcall.ui` закрывает только порт UI, API доступен; повторный старт поднимает панель |
 | S13-okr1 | passed | OKR-1 15/15, recipients 0, внешних запросов 0 |
 
@@ -48,7 +56,7 @@ Commit SHA: `38dd6ed24a04e3aca6ff3e71d1260296787db6ff`. Дерево чисто�
 | `dotnet build PackCall.slnx -c Release` | успешно, 0 ошибок, 0 предупреждений |
 | `python scripts/ci/check_utf8_sources.py` | OK: 209 файлов strict UTF-8, без U+FFFD |
 | `python -m unittest discover -s tests/tools/ci -p "test_*.py" -v` | 21 тест, OK |
-| `python scripts/performance/postgres_tests.py` | 809 тестов, 0 пропусков; TRX `artifacts/performance/8a003fbd-8b9b-4f9f-a297-3add60b4837d/full.trx`, `check_trx --forbid-skipped` OK |
+| `python scripts/performance/postgres_tests.py` | 809 тестов, 0 пропусков; TRX `artifacts/performance/7e6b3a18-3ba7-4e6e-bc1f-23254fe5f0ba/full.trx`, `check_trx --forbid-skipped` OK |
 | `python -m pytest tests/tools/performance -q --junitxml=artifacts/python-offline.xml` | 79 passed + 79 subtests |
 | `python scripts/ci/check_junit.py --forbid-skipped artifacts/python-offline.xml` | OK: 158 выполнено, 0 пропущено |
 | `docker build` Api / Worker / Migrator / Email-эмулятор | все четыре образа собраны, код 0 |
@@ -56,17 +64,21 @@ Commit SHA: `38dd6ed24a04e3aca6ff3e71d1260296787db6ff`. Дерево чисто�
 
 ## Пропуски и ограничения
 
-- Исторические состояния, не создаваемые действующим API, проверены по коду, а не живым
-  сценарием: `Forming` с `skippedDeliveryCount=null` («Ещё неизвестно»), пустые `channels`
-  старой кампании («Нет данных»), доставка с пустым адресом («Адрес не сохранён»),
-  незнакомый канал в ответе контакта (сохраняется формой). API создаёт кампанию синхронно
-  в `Draft` и знает только `email`/`telegram`, поэтому живые фикстуры невозможны.
+- Исторические состояния, не создаваемые действующим API, покрыты стабом HTTP
+  (S19–S21): `Forming` с `skippedDeliveryCount=null`, пустые `channels`, доставка
+  с пустым адресом, незнакомый канал `sms`. Стаб — тестовый двойник сервера
+  (`page.route` + `route.fulfill`) с документированным wire-форматом (PascalCase-статусы,
+  поля `docs/api/openapi.v1.json`), а не фабрикация данных панелью. Живые фикстуры
+  этих состояний невозможны: API создаёт кампанию синхронно в `Draft` и знает
+  только `email`/`telegram`.
+- Код `ui/` в доработке приёмки не менялся: новые проверки не вскрыли дефектов панели.
 - Регрессия Visual Studio проверена конфигурацией: `docker-compose.dcproj` и
   `launchSettings.json` не изменены, запуск без UI-файла сохраняет прежние сервисы;
   фактический запуск из VS не выполнялся.
 - Приёмка prod ограничена проверкой конфигурации (по плану); реальных отправок нет.
 - Failed-доставки вероятностны (1% при `simulate_errors`); в этом прогоне Failed получен
-  с первой попытки, лимит дополнительных кампаний — 5, число попыток фиксируется в `results.json`.
+  со второй попытки (`failed_attempts=2`), лимит дополнительных кампаний — 5,
+  число попыток фиксируется в `results.json`.
 - .NET SDK машины — 11.0.100 при target `net10.0` (README требует SDK 10; сборка и тесты
   выполняются SDK 11 без замечаний). Python — 3.14.5 (требование 3.11+ выполнено).
 - venv приёмки размещён вне репозитория: песочница рабочей копии ограничивает дочерние
