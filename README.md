@@ -145,7 +145,7 @@ unset api
 project=$(python -c 'import uuid; print("packcall-smoke-" + uuid.uuid4().hex[:12])') || project=
 
 smoke_compose() (
-  unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
+  unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD TEST_SIMULATE_ERRORS
   DOCKER_REGISTRY=packcall-quickstart/ PACKCALL_API_PORT=0 PACKCALL_UI_PORT=0 \
     docker compose --env-file docker-compose.env \
       -p "${project:?Имя тестового Compose-проекта не создано}" -f docker-compose.test.yml -f - "$@" <<'YAML'
@@ -275,7 +275,7 @@ project=packcall-beta3
 port=18083
 
 beta3_compose() (
-  unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
+  unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD TEST_SIMULATE_ERRORS
   DOCKER_REGISTRY="$project/" PACKCALL_API_PORT="$port" PACKCALL_UI_PORT=0 \
     docker compose --env-file docker-compose.env -p "$project" -f docker-compose.test.yml "$@"
 )

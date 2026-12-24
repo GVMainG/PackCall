@@ -3,10 +3,14 @@
 Тестовый стенд `docker-compose.test.yml` включает canonical `Operators__telegram__telegram-bot__Enabled=true` для API и Worker в окружении `test` и направляет `sendMessage` на эмулятор в сети Compose. У эмулятора нет порта на хосте. Адаптер использует фиксированный сегмент `botpackcall-fake`, отклоняет реальный адрес Bot API, токен и перенаправления. Переключатель `TELEGRAM_SEND_MODE` упразднён ([ADR 0009](../../../docs/adr/0009-environment-isolation.md)). Тестовый файл включает оба Email-модуля, поэтому `mixed.py` передаёт явный `operators` и использует `EmailMockAgnosticHttp`; `TEST_SENDER_MODE` Compose не нужен.
 
 Из корня репозитория в PowerShell. Выберите собственное имя Compose-проекта для отдельной БД.
+Тестовый файл публикует стабильные порты 8080 (API) и 8081 (панель): освободите их
+или задайте `PACKCALL_API_PORT=0`/`PACKCALL_UI_PORT=0`, как в сниппете ниже.
 
 ```powershell
 $env:DOCKER_REGISTRY = 'packcall-telegram-local/'
 $env:TELEGRAM_MOCK_PROFILE = 'free'
+$env:PACKCALL_API_PORT = '0'
+$env:PACKCALL_UI_PORT = '0'
 $telegramCompose = @('compose', '-p', 'packcall-telegram-local', '-f', 'docker-compose.test.yml')
 docker @telegramCompose up --build -d --wait
 docker @telegramCompose exec -T packcall.test-telegram python -B /tests/acceptance/telegram/probe.py
