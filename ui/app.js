@@ -1,0 +1,869 @@
+/* Панель PackCall: Vue 3 без сборщика. Предметные операции — только через HTTP API (api.js).
+   Код сгруппирован по понятиям: Кампании, Отправки, Контакты, Черновик, Управление. */
+(function () {
+  'use strict';
+  const Api = window.PackCallApi;
+
+  const CAMPAIGN_STATUS = {
+    Forming: 'Формируется', Draft: 'Черновик', InProgress: 'Идёт отправка',
+    Paused: 'На паузе', Completed: 'Завершена', Failed: 'Ошибка'
+  };
+  const DELIVERY_STATUS = {
+    Waiting: 'В очереди', InProgress: 'В работе', Sent: 'Принято оператором', Failed: 'Ошибка'
+  };
+  const CAMPAIGN_TAG = { Forming: 'running', Draft: '', InProgress: 'running', Paused: 'pause', Completed: 'done', Failed: 'bad' };
+  const DELIVERY_TAG = { Waiting: '', InProgress: 'running', Sent: 'done', Failed: 'bad' };
+  const CHANNEL_LABEL = { email: 'Email', telegram: 'Telegram · ID чата' };
+  const PAGE_SIZES = [1, 5, 10, 20, 50, 100];
+
+  const Pager = {
+    props: ['page', 'pageSize', 'totalPages', 'totalCount', 'sizes'],
+    emits: ['change'],
+    template: `
+      <div class="pager" v-if="totalCount > 0">
+        <span class="pager-info">Всего: {{ totalCount }}</span>
+        <label class="pager-size">На странице
+          <select :value="pageSize" @change="$emit('change', { page: 1, size: Number($event.target.value) })">
+            <option v-for="s in sizes" :key="s" :value="s">{{ s }}</option>
+          </select>
+        </label>
+        <div class="pager-buttons" v-if="totalPages > 1">
+          <button type="button" class="outline" :disabled="page <= 1"
+                  @click="$emit('change', { page: page - 1, size: pageSize })">Назад</button>
+          <span>Страница {{ page }} из {{ totalPages }}</span>
+          <button type="button" class="outline" :disabled="page >= totalPages"
+                  @click="$emit('change', { page: page + 1, size: pageSize })">Вперёд</button>
+        </div>
+      </div>`
+  };
+
+  function parseRoute() {
+    const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+    if (parts[0] === 'contacts') {
+      if (parts[1] === 'new') return { view: 'contact-new', id: null };
+      if (parts[1]) return { view: 'contact', id: parts[1] };
+      return { view: 'contacts', id: null };
+    }
+    if (parts[0] === 'deliveries' && parts[1]) return { view: 'delivery', id: parts[1] };
+    if (parts[0] === 'campaigns') {
+      if (parts[1] === 'new') return { view: 'campaign-new', id: null };
+      if (parts[1] && parts[2] === 'edit') return { view: 'campaign-edit', id: parts[1] };
+      if (parts[1]) return { view: 'campaign', id: parts[1] };
+    }
+    return { view: 'campaigns', id: null };
+  }
+
+  function emptyList() {
+    return { items: [], pageNumber: 1, pageSize: 20, totalCount: 0, totalPages: 0, loading: false, loaded: false, error: null };
+  }
+
+  const app = Vue.createApp({
+    components: { pager: Pager },
+    data() {
+      return {
+        route: parseRoute(),
+        pageSizes: PAGE_SIZES,
+        notice: { text: null, kind: 'info', refresh: false },
+        dialog: { title: '', lines: [], confirmLabel: '', danger: false, busy: false, action: null },
+        campaigns: emptyList(),
+        card: { data: null, loading: false, loaded: false, error: null, notFound: false },
+        deliveries: Object.assign(emptyList(), { open: false }),
+        delivery: { data: null, loading: false, error: null, notFound: false },
+        contacts: emptyList(),
+        channels: { list: [], loading: false, loaded: false, error: null },
+        contactForm: {
+          ready: false, loading: false, error: null, notFound: false, busy: false,
+          displayName: '', addresses: {}, original: [], errors: {}, generalError: null
+        },
+        draft: {
+          ready: false, loading: false, error: null, notFound: false, busy: false,
+          name: '', messageText: '', original: null, channels: [], operators: {}, operatorsOpen: false,
+          selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
+        },
+        picker: emptyList(),
+        seq: { campaigns: 0, card: 0, deliveries: 0, delivery: 0, contacts: 0, contact: 0, channels: 0, picker: 0, draft: 0 }
+      };
+    },
+    computed: {
+      section() { return ['contacts', 'contact', 'contact-new'].includes(this.route.view) ? 'contacts' : 'campaigns'; },
+      cardStatus() { return this.card.data ? this.card.data.campaign.status : null; },
+      formation() { return this.card.data ? this.card.data.formation : null; },
+      stats() { return this.card.data ? this.card.data.deliveries : null; },
+      canDelete() { return ['Forming', 'Draft', 'Completed', 'Failed'].includes(this.cardStatus); },
+      barSent() { return this.stats && this.stats.total > 0 ? 100 * this.stats.sent / this.stats.total : 0; },
+      barFailed() { return this.stats && this.stats.total > 0 ? 100 * this.stats.failed / this.stats.total : 0; },
+      pickedCount() { return Object.keys(this.draft.picked).length; },
+      contactChannelKeys() {
+        const keys = this.channels.list.slice();
+        for (const key of Object.keys(this.contactForm.addresses)) if (!keys.includes(key)) keys.push(key);
+        return keys;
+      },
+      contactChannelsErrors() {
+        const parts = [];
+        for (const key of Object.keys(this.contactForm.errors)) {
+          if (key.startsWith('channels')) parts.push(this.contactForm.errors[key].join(' '));
+        }
+        return parts.join(' ');
+      }
+    },
+    watch: {
+      route(next) { this.onRoute(next); }
+    },
+    mounted() {
+      window.addEventListener('hashchange', () => { this.route = parseRoute(); });
+      this.onRoute(this.route);
+    },
+    methods: {
+      /* --- Общее --- */
+      fmtDate(value) {
+        if (value === null || value === undefined || value === '') return '—';
+        const date = new Date(value);
+        return isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+      },
+      campaignStatusText(s) { return CAMPAIGN_STATUS[s] || String(s == null ? '—' : s); },
+      campaignTagClass(s) { return CAMPAIGN_TAG[s] || ''; },
+      deliveryStatusText(s) { return DELIVERY_STATUS[s] || String(s == null ? '—' : s); },
+      deliveryTagClass(s) { return DELIVERY_TAG[s] || ''; },
+      channelLabel(key) { return CHANNEL_LABEL[key] || key; },
+      contactLabel(contact) {
+        const addresses = (contact.channels || []).map(c => c.address).filter(Boolean).join(' · ');
+        return contact.displayName ? contact.displayName + (addresses ? ' · ' + addresses : '') : (addresses || 'Без имени');
+      },
+      setNotice(kind, text, refresh) { this.notice = { kind: kind, text: text, refresh: !!refresh }; },
+      unknownWriteNotice() {
+        this.setNotice('unknown', 'Результат неизвестен: ответ сервера не получен. Автоматического повтора нет. Перечитайте состояние и при необходимости повторите действие вручную.', true);
+      },
+      refreshAfterUnknown() {
+        this.notice = { text: null, kind: 'info', refresh: false };
+        this.onRoute(this.route, true);
+      },
+      onRoute(route, keepNotice) {
+        if (this.$refs.dialog && this.$refs.dialog.open) this.$refs.dialog.close();
+        this.dialog.busy = false;
+        if (!keepNotice && ['campaign-new', 'campaign-edit', 'contact-new'].includes(route.view)) {
+          this.notice = { text: null, kind: 'info', refresh: false };
+        }
+        this.$nextTick(() => { if (this.$refs.main) this.$refs.main.focus({ preventScroll: true }); });
+        switch (route.view) {
+          case 'campaigns': this.loadCampaigns(); break;
+          case 'campaign':
+            this.card.data = null; this.card.loaded = false; this.card.error = null; this.card.notFound = false;
+            this.deliveries = Object.assign(emptyList(), { open: false, pageSize: this.deliveries.pageSize });
+            if (this.draft.conflictId !== route.id) this.draft.conflictText = null;
+            this.loadCard(route.id);
+            break;
+          case 'delivery':
+            this.delivery = { data: null, loading: false, error: null, notFound: false };
+            this.loadDelivery(route.id);
+            break;
+          case 'contacts': this.loadContacts(); break;
+          case 'contact':
+            this.resetContactForm();
+            this.loadChannels();
+            this.loadContact(route.id);
+            break;
+          case 'contact-new':
+            this.resetContactForm();
+            this.contactForm.ready = true;
+            this.loadChannels();
+            break;
+          case 'campaign-new':
+            this.resetDraft();
+            this.draft.ready = true;
+            this.loadChannels();
+            this.loadPicker();
+            break;
+          case 'campaign-edit':
+            this.resetDraft();
+            this.loadDraftForEdit(route.id);
+            break;
+        }
+      },
+
+      /* --- Кампании: список и карточка --- */
+      async loadCampaigns() {
+        const seq = ++this.seq.campaigns;
+        this.campaigns.loading = true; this.campaigns.error = null;
+        const r = await Api.get('/api/campaigns?pageNumber=' + this.campaigns.pageNumber + '&pageSize=' + this.campaigns.pageSize);
+        if (seq !== this.seq.campaigns) return;
+        this.campaigns.loading = false;
+        if (r.ok) {
+          this.applyPage(this.campaigns, r.data);
+          // После удаления последней записи страницы возвращаемся на существующую страницу.
+          if (this.campaigns.items.length === 0 && this.campaigns.pageNumber > 1) {
+            this.campaigns.pageNumber = Math.max(1, this.campaigns.totalPages);
+            return this.loadCampaigns();
+          }
+        } else {
+          this.campaigns.error = Api.readErrorText(r);
+        }
+      },
+      applyPage(state, data) {
+        state.items = data.items || [];
+        state.pageNumber = data.pageNumber;
+        state.pageSize = data.pageSize;
+        state.totalCount = data.totalCount;
+        state.totalPages = data.totalPages;
+        state.loaded = true;
+      },
+      changeCampaignsPage(change) {
+        this.campaigns.pageNumber = change.page; this.campaigns.pageSize = change.size;
+        this.loadCampaigns();
+      },
+      async loadCard(id) {
+        const seq = ++this.seq.card;
+        this.card.loading = true; this.card.error = null;
+        const r = await Api.get('/api/campaigns/' + id);
+        if (seq !== this.seq.card) return;
+        this.card.loading = false;
+        if (r.ok) {
+          this.card.data = r.data; this.card.loaded = true; this.card.notFound = false;
+        } else if (r.kind === 'http' && r.status === 404) {
+          this.card.notFound = true; this.card.data = null;
+        } else {
+          this.card.error = Api.readErrorText(r);
+        }
+      },
+      refreshCard() {
+        this.loadCard(this.route.id);
+        if (this.deliveries.open) this.loadDeliveries();
+      },
+
+      /* --- Отправки --- */
+      onDeliveriesToggle(event) {
+        this.deliveries.open = event.target.open;
+        if (event.target.open && !this.deliveries.loaded && !this.deliveries.loading) this.loadDeliveries();
+      },
+      async loadDeliveries() {
+        const seq = ++this.seq.deliveries;
+        const id = this.route.id;
+        this.deliveries.loading = true; this.deliveries.error = null;
+        const r = await Api.get('/api/campaigns/' + id + '/deliveries?pageNumber=' + this.deliveries.pageNumber + '&pageSize=' + this.deliveries.pageSize);
+        if (seq !== this.seq.deliveries) return;
+        this.deliveries.loading = false;
+        if (r.ok) this.applyPage(this.deliveries, r.data);
+        else if (r.kind === 'http' && r.status === 404) { location.hash = '#/campaigns'; }
+        else this.deliveries.error = Api.readErrorText(r);
+      },
+      changeDeliveriesPage(change) {
+        this.deliveries.pageNumber = change.page; this.deliveries.pageSize = change.size;
+        this.loadDeliveries();
+      },
+      async loadDelivery(id) {
+        const seq = ++this.seq.delivery;
+        this.delivery.loading = true; this.delivery.error = null;
+        const r = await Api.get('/api/deliveries/' + id);
+        if (seq !== this.seq.delivery) return;
+        this.delivery.loading = false;
+        if (r.ok) this.delivery.data = r.data;
+        else if (r.kind === 'http' && r.status === 404) this.delivery.notFound = true;
+        else this.delivery.error = Api.readErrorText(r);
+      },
+
+      /* --- Контакты --- */
+      async loadContacts() {
+        const seq = ++this.seq.contacts;
+        this.contacts.loading = true; this.contacts.error = null;
+        const r = await Api.get('/api/contacts?pageNumber=' + this.contacts.pageNumber + '&pageSize=' + this.contacts.pageSize);
+        if (seq !== this.seq.contacts) return;
+        this.contacts.loading = false;
+        if (r.ok) this.applyPage(this.contacts, r.data);
+        else this.contacts.error = Api.readErrorText(r);
+      },
+      changeContactsPage(change) {
+        this.contacts.pageNumber = change.page; this.contacts.pageSize = change.size;
+        this.loadContacts();
+      },
+      async loadChannels() {
+        const seq = ++this.seq.channels;
+        this.channels.loading = true; this.channels.error = null;
+        const r = await Api.get('/api/channels');
+        if (seq !== this.seq.channels) return;
+        this.channels.loading = false;
+        if (r.ok && Array.isArray(r.data)) { this.channels.list = r.data.map(String); this.channels.loaded = true; }
+        else this.channels.error = Api.readErrorText(r);
+      },
+      resetContactForm() {
+        this.contactForm = {
+          ready: false, loading: false, error: null, notFound: false, busy: false,
+          displayName: '', addresses: {}, original: [], errors: {}, generalError: null
+        };
+      },
+      async loadContact(id) {
+        const seq = ++this.seq.contact;
+        this.contactForm.loading = true; this.contactForm.error = null;
+        const r = await Api.get('/api/contacts/' + id);
+        if (seq !== this.seq.contact) return;
+        this.contactForm.loading = false;
+        if (r.ok) {
+          const addresses = {};
+          for (const pair of r.data.channels || []) addresses[pair.channel] = pair.address;
+          this.contactForm.displayName = r.data.displayName || '';
+          this.contactForm.addresses = addresses;
+          this.contactForm.original = (r.data.channels || []).map(c => ({ channel: c.channel, address: c.address }));
+          this.contactForm.ready = true;
+        } else if (r.kind === 'http' && r.status === 404) {
+          this.contactForm.notFound = true;
+        } else {
+          this.contactForm.error = Api.readErrorText(r);
+        }
+      },
+      contactFieldError(key) {
+        const errors = this.contactForm.errors[key.toLowerCase()];
+        return errors ? errors.join(' ') : null;
+      },
+      async saveContact() {
+        if (this.contactForm.busy) return;
+        this.contactForm.errors = {}; this.contactForm.generalError = null;
+        const channels = [];
+        for (const key of this.contactChannelKeys) {
+          const value = String(this.contactForm.addresses[key] || '').trim();
+          if (value) channels.push({ channel: key, address: value });
+        }
+        if (channels.length === 0) {
+          this.contactForm.generalError = 'Укажите хотя бы один адрес.';
+          return;
+        }
+        if (this.route.view === 'contact') {
+          const removed = this.contactForm.original.filter(o =>
+            !channels.some(n => n.channel === o.channel && n.address === o.address));
+          if (removed.length > 0) {
+            this.openDialog('Заменить адреса контакта?',
+              ['Убираемые адреса: ' + removed.map(o => o.channel + ' · ' + o.address).join('; '),
+               'Созданные отправки сохранят прежние значения адресов.'],
+              'Заменить', false, () => this.writeContact('PATCH', '/api/contacts/' + this.route.id, { channels: channels }));
+            return;
+          }
+          return this.writeContact('PATCH', '/api/contacts/' + this.route.id, { channels: channels });
+        }
+        const body = { channels: channels };
+        const name = this.contactForm.displayName.trim();
+        if (name) body.displayName = name;
+        return this.writeContact('POST', '/api/contacts', body);
+      },
+      async writeContact(method, path, body) {
+        this.contactForm.busy = true;
+        const r = await Api.request(method, path, body);
+        this.contactForm.busy = false;
+        this.closeDialog();
+        if (r.ok) {
+          const id = r.data && r.data.id ? r.data.id : this.route.id;
+          this.setNotice('info', method === 'POST' ? 'Контакт создан. Показан ответ сервера.' : 'Адреса заменены. Показан ответ сервера.');
+          if (location.hash === '#/contacts/' + id) {
+            // Тот же экран: показываем нормализованный ответ сервера без перезагрузки.
+            const addresses = {};
+            for (const pair of r.data.channels || []) addresses[pair.channel] = pair.address;
+            this.contactForm.displayName = r.data.displayName || '';
+            this.contactForm.addresses = addresses;
+            this.contactForm.original = (r.data.channels || []).map(c => ({ channel: c.channel, address: c.address }));
+            this.contactForm.errors = {}; this.contactForm.generalError = null;
+          } else {
+            location.hash = '#/contacts/' + id;
+          }
+          return;
+        }
+        if (r.kind === 'network') { this.unknownWriteNotice(); return; }
+        const errors = Api.fieldErrors(r);
+        this.contactForm.errors = errors;
+        const known = Object.keys(errors).filter(k => k === 'displayname' || k.startsWith('channels'));
+        const rest = Object.keys(errors).filter(k => !known.includes(k)).map(k => errors[k].join(' '));
+        let text = rest.length ? rest.join(' ') : (known.length ? '' : Api.problemText(r));
+        if (r.status === 409) text = (text ? text + ' ' : '') + 'Адрес уже занят или контакт изменён. Исправьте значения и сохраните снова.';
+        if (r.status === 503) text = (text ? text + ' ' : '') + 'Запись откатилась (503). Проверьте состояние контакта и повторите сохранение.';
+        this.contactForm.generalError = text || null;
+      },
+
+      /* --- Черновик кампании --- */
+      resetDraft() {
+        this.draft = {
+          ready: false, loading: false, error: null, notFound: false, busy: false,
+          name: '', messageText: '', original: null, channels: [], operators: {}, operatorsOpen: false,
+          selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
+        };
+        this.picker = Object.assign(emptyList(), { pageSize: this.picker.pageSize });
+      },
+      async loadPicker() {
+        const seq = ++this.seq.picker;
+        this.picker.loading = true; this.picker.error = null;
+        const r = await Api.get('/api/contacts?pageNumber=' + this.picker.pageNumber + '&pageSize=' + this.picker.pageSize);
+        if (seq !== this.seq.picker) return;
+        this.picker.loading = false;
+        if (r.ok) this.applyPage(this.picker, r.data);
+        else this.picker.error = Api.readErrorText(r);
+      },
+      changePickerPage(change) {
+        this.picker.pageNumber = change.page; this.picker.pageSize = change.size;
+        this.loadPicker();
+      },
+      togglePick(id, checked) {
+        if (checked) this.draft.picked[id] = true;
+        else delete this.draft.picked[id];
+      },
+      async loadDraftForEdit(id) {
+        const seq = ++this.seq.draft;
+        this.draft.loading = true; this.draft.error = null;
+        const r = await Api.get('/api/campaigns/' + id);
+        if (seq !== this.seq.draft) return;
+        this.draft.loading = false;
+        if (r.ok) {
+          if (r.data.campaign.status !== 'Draft') {
+            this.setNotice('error', 'Кампания больше не черновик: редактирование недоступно. Открыта карточка.');
+            location.hash = '#/campaigns/' + id;
+            return;
+          }
+          this.draft.name = r.data.campaign.name;
+          this.draft.messageText = r.data.campaign.messageText;
+          this.draft.original = { name: r.data.campaign.name, messageText: r.data.campaign.messageText };
+          this.draft.ready = true;
+        } else if (r.kind === 'http' && r.status === 404) {
+          this.draft.notFound = true;
+        } else {
+          this.draft.error = Api.readErrorText(r);
+        }
+      },
+      draftFieldError(key) {
+        const errors = this.draft.errors[String(key).toLowerCase()];
+        return errors ? errors.join(' ') : null;
+      },
+      async saveDraft() {
+        if (this.draft.busy) return;
+        this.draft.errors = {}; this.draft.generalError = null;
+        if (this.route.view === 'campaign-edit') {
+          const body = {};
+          if (this.draft.name !== this.draft.original.name) body.name = this.draft.name;
+          if (this.draft.messageText !== this.draft.original.messageText) body.messageText = this.draft.messageText;
+          if (Object.keys(body).length === 0) { this.setNotice('info', 'Изменений нет: запрос не отправлялся.'); return; }
+          return this.writeDraft('PATCH', '/api/campaigns/' + this.route.id, body);
+        }
+        if (!this.draft.name.trim() || !this.draft.messageText.trim()) {
+          this.draft.generalError = 'Заполните название и текст сообщения.'; return;
+        }
+        if (this.draft.channels.length === 0) { this.draft.generalError = 'Выберите хотя бы один канал.'; return; }
+        if (this.draft.selection === 'manual' && this.pickedCount === 0) {
+          this.draft.generalError = 'Отметьте хотя бы один контакт или выберите режим «Все контакты».'; return;
+        }
+        const body = {
+          name: this.draft.name.trim(),
+          messageText: this.draft.messageText,
+          selection: this.draft.selection === 'all' ? 'all' : 'contactIds',
+          channels: this.draft.channels.slice()
+        };
+        if (this.draft.selection === 'manual') body.contactIds = Object.keys(this.draft.picked);
+        const operators = this.draft.channels
+          .filter(key => String(this.draft.operators[key] || '').trim())
+          .map(key => ({ channel: key, name: String(this.draft.operators[key]).trim() }));
+        if (operators.length > 0) body.operators = operators;
+        return this.writeDraft('POST', '/api/campaigns', body);
+      },
+      async writeDraft(method, path, body) {
+        this.draft.busy = true;
+        const r = await Api.request(method, path, body);
+        this.draft.busy = false;
+        if (r.ok) {
+          const id = method === 'POST' ? (r.data && r.data.id) : this.route.id;
+          this.setNotice('info', method === 'POST' ? 'Черновик сохранён без запуска. Проверьте итоги формирования.' : 'Черновик изменён.');
+          location.hash = '#/campaigns/' + id;
+          return;
+        }
+        if (r.kind === 'network') { this.unknownWriteNotice(); return; }
+        if (method === 'PATCH' && r.status === 409) {
+          this.draft.conflictText = 'Название: ' + this.draft.name + '\nТекст: ' + this.draft.messageText;
+          this.draft.conflictId = this.route.id;
+          this.setNotice('error', 'Конфликт: состояние кампании изменилось (409). Карточка перечитана, несохранённый текст доступен для копирования.');
+          location.hash = '#/campaigns/' + this.route.id;
+          return;
+        }
+        this.draft.errors = Api.fieldErrors(r);
+        if (this.draft.errors.operators) this.draft.operatorsOpen = true;
+        const mapped = ['name', 'messagetext', 'selection', 'channels', 'contactids', 'operators'];
+        const rest = Object.keys(this.draft.errors).filter(k => !mapped.includes(k)).map(k => this.draft.errors[k].join(' '));
+        this.draft.generalError = rest.length ? rest.join(' ') : (Object.keys(this.draft.errors).length ? null : Api.problemText(r));
+        if (r.status === 503) this.draft.generalError = (this.draft.generalError ? this.draft.generalError + ' ' : '') + 'Запись откатилась (503). Проверьте состояние и повторите сохранение.';
+      },
+
+      /* --- Управление: подтверждения и команды --- */
+      openDialog(title, lines, confirmLabel, danger, action) {
+        this.dialog = { title: title, lines: lines, confirmLabel: confirmLabel, danger: danger, busy: false, action: action };
+        this.$refs.dialog.showModal();
+      },
+      closeDialog() {
+        if (this.$refs.dialog && this.$refs.dialog.open) this.$refs.dialog.close();
+        this.dialog.busy = false;
+      },
+      confirmDialog() {
+        if (this.dialog.busy || !this.dialog.action) return;
+        this.dialog.busy = true;
+        this.dialog.action();
+      },
+      commandLines(withRemaining) {
+        const c = this.card.data.campaign, f = this.formation, s = this.stats;
+        const lines = [
+          'Кампания: ' + c.name,
+          'Каналы: ' + (f.channels.length ? f.channels.join(', ') : 'нет данных'),
+          'Контактов: ' + f.selectedContactCount,
+          'Отправок всего: ' + s.total
+        ];
+        if (withRemaining) lines.push('Осталось отправок (в очереди и в работе): ' + (s.waiting + s.inProgress));
+        if (s.total === 0) lines.push('Отправок нет: кампания может завершиться сразу после запуска.');
+        return lines;
+      },
+      askStart() { this.openDialog('Запустить кампанию?', this.commandLines(false), 'Запустить', false, () => this.runCommand('start')); },
+      askResume() { this.openDialog('Продолжить отправку?', this.commandLines(true), 'Продолжить', false, () => this.runCommand('resume')); },
+      askPause() {
+        this.openDialog('Приостановить отправку?',
+          ['Кампания: ' + this.card.data.campaign.name, 'Начатые отправки могут завершиться после паузы.'],
+          'Приостановить', false, () => this.runCommand('pause'));
+      },
+      askDelete() {
+        const lines = ['Кампания: ' + this.card.data.campaign.name, 'Отправки кампании будут удалены вместе с ней.'];
+        if (this.cardStatus === 'Forming') lines.push('Формирование ещё не завершено.');
+        this.openDialog('Удалить кампанию?', lines, 'Удалить', true, () => this.runDelete());
+      },
+      commandErrorText(r) {
+        let text = Api.problemText(r);
+        const operators = Api.fieldErrors(r).operators;
+        if (operators) text += ' ' + operators.join(' ');
+        return text;
+      },
+      async runCommand(kind) {
+        const id = this.route.id;
+        const r = await Api.post('/api/campaigns/' + id + '/' + kind);
+        this.dialog.busy = false;
+        this.closeDialog();
+        if (r.ok) {
+          this.setNotice('info', 'Сервер подтвердил состояние: ' + this.campaignStatusText(r.data && r.data.status) + '.');
+        } else if (r.kind === 'network') {
+          this.unknownWriteNotice();
+        } else {
+          this.setNotice('error', this.commandErrorText(r));
+        }
+        this.loadCard(id);
+        if (this.deliveries.open) this.loadDeliveries();
+      },
+      async runDelete() {
+        const id = this.route.id;
+        const r = await Api.del('/api/campaigns/' + id);
+        this.dialog.busy = false;
+        this.closeDialog();
+        if (r.ok) {
+          this.setNotice('info', 'Кампания удалена (204).');
+          location.hash = '#/campaigns';
+        } else if (r.kind === 'network') {
+          this.unknownWriteNotice();
+        } else {
+          this.setNotice('error', this.commandErrorText(r));
+          this.loadCard(id);
+        }
+      }
+    },
+    template: `
+      <div>
+      <header class="top">
+        <div class="container top-inner">
+          <a class="brand" href="#/campaigns">PackCall</a>
+          <nav aria-label="Разделы панели">
+            <a id="nav-campaigns" href="#/campaigns" :aria-current="section === 'campaigns' ? 'page' : null">Кампании</a>
+            <a id="nav-contacts" href="#/contacts" :aria-current="section === 'contacts' ? 'page' : null">Контакты</a>
+          </nav>
+        </div>
+      </header>
+      <main class="container" ref="main" tabindex="-1">
+        <div v-if="notice.text" :class="['notice', notice.kind]" :role="notice.kind === 'error' ? 'alert' : 'status'" id="notice">
+          <p>{{ notice.text }}</p>
+          <button v-if="notice.refresh" type="button" class="outline compact" @click="refreshAfterUnknown">Перечитать состояние</button>
+        </div>
+
+        <section v-if="route.view === 'campaigns'">
+          <div class="page-head">
+            <h1>Кампании</h1>
+            <a class="btn" id="new-campaign" href="#/campaigns/new">Новая кампания</a>
+          </div>
+          <p v-if="campaigns.loading && !campaigns.loaded" role="status">Загрузка…</p>
+          <div v-if="campaigns.error" class="error-block" role="alert">
+            <p>{{ campaigns.error }}</p>
+            <button type="button" class="outline compact" @click="loadCampaigns()">Повторить чтение</button>
+          </div>
+          <template v-if="campaigns.loaded">
+            <p v-if="campaigns.items.length === 0 && !campaigns.error" id="campaigns-empty">Кампаний пока нет.</p>
+            <ul v-else class="rows" id="campaigns-list">
+              <li v-for="c in campaigns.items" :key="c.id">
+                <a class="row-link" :href="'#/campaigns/' + c.id">
+                  <span class="row-name">{{ c.name }}<small>{{ c.messageText }}</small></span>
+                  <span :class="['tag', campaignTagClass(c.status)]">{{ campaignStatusText(c.status) }}</span>
+                  <span class="row-date">{{ fmtDate(c.createdAt) }}</span>
+                </a>
+              </li>
+            </ul>
+            <pager :page="campaigns.pageNumber" :page-size="campaigns.pageSize" :total-pages="campaigns.totalPages"
+                   :total-count="campaigns.totalCount" :sizes="pageSizes" @change="changeCampaignsPage"></pager>
+          </template>
+        </section>
+
+        <section v-if="route.view === 'campaign'">
+          <a class="back" href="#/campaigns">← Кампании</a>
+          <p v-if="card.loading && !card.loaded" role="status">Загрузка…</p>
+          <div v-if="card.notFound" class="error-block" role="alert">
+            <p>Кампания не найдена.</p>
+            <a class="btn outline compact" href="#/campaigns">К списку кампаний</a>
+          </div>
+          <div v-if="card.error" class="error-block" role="alert">
+            <p>{{ card.error }}</p>
+            <button type="button" class="outline compact" @click="loadCard(route.id)">Повторить чтение</button>
+          </div>
+          <template v-if="card.data">
+            <div class="page-head">
+              <h1>{{ card.data.campaign.name }}</h1>
+              <span :class="['tag', campaignTagClass(cardStatus)]">{{ campaignStatusText(cardStatus) }}</span>
+            </div>
+            <div class="actions">
+              <button type="button" class="outline" id="refresh-card" :disabled="card.loading" @click="refreshCard">Обновить</button>
+              <a v-if="cardStatus === 'Draft'" class="btn outline" :href="'#/campaigns/' + route.id + '/edit'">Изменить</a>
+              <button v-if="cardStatus === 'Draft'" type="button" id="start-campaign" @click="askStart">Запустить</button>
+              <button v-if="cardStatus === 'InProgress'" type="button" id="pause-campaign" @click="askPause">Приостановить</button>
+              <button v-if="cardStatus === 'Paused'" type="button" id="resume-campaign" @click="askResume">Продолжить</button>
+            </div>
+            <div v-if="draft.conflictText !== null" class="error-block">
+              <p>Несохранённый текст доступен для копирования:</p>
+              <textarea id="unsaved-text" readonly rows="4">{{ draft.conflictText }}</textarea>
+            </div>
+            <div class="detail-grid">
+              <section class="box">
+                <h2>Сообщение</h2>
+                <p class="msg">{{ card.data.campaign.messageText }}</p>
+                <p v-if="cardStatus === 'Draft'" class="note">Черновик сохранён. Перед запуском проверьте адреса отправки.</p>
+                <p v-if="cardStatus === 'Paused'" class="note">Начатые отправки могут завершиться во время паузы.</p>
+              </section>
+              <section class="box">
+                <h2>Аудитория</h2>
+                <dl class="facts">
+                  <div><dt>Контакты</dt><dd>{{ formation.selectedContactCount }}</dd></div>
+                  <div><dt>Каналы</dt><dd>{{ formation.channels.length ? formation.channels.join(', ') : 'Нет данных' }}</dd></div>
+                  <div><dt>Создано отправок</dt><dd>{{ formation.createdDeliveryCount }}</dd></div>
+                  <div><dt>Пропущено пар</dt><dd>{{ formation.skippedDeliveryCount === null ? 'Ещё неизвестно' : formation.skippedDeliveryCount }}</dd></div>
+                </dl>
+              </section>
+            </div>
+            <section class="box">
+              <h2>Отправки</h2>
+              <p v-if="stats.total === 0" id="no-deliveries">Отправок нет.</p>
+              <template v-else>
+                <div class="bar" role="img" :aria-label="'Обработано ' + (stats.sent + stats.failed) + ' из ' + stats.total">
+                  <span class="bar-sent" :style="{ width: barSent + '%' }"></span>
+                  <span class="bar-failed" :style="{ width: barFailed + '%' }"></span>
+                </div>
+                <div class="stats">
+                  <div><span class="note">Всего</span><strong>{{ stats.total }}</strong></div>
+                  <div><span class="note">В очереди</span><strong>{{ stats.waiting }}</strong></div>
+                  <div><span class="note">В работе</span><strong>{{ stats.inProgress }}</strong></div>
+                  <div><span class="note">Принято оператором</span><strong>{{ stats.sent }}</strong></div>
+                  <div><span class="note">Ошибка</span><strong>{{ stats.failed }}</strong></div>
+                </div>
+              </template>
+              <details id="deliveries-details" @toggle="onDeliveriesToggle">
+                <summary>Адреса и статусы</summary>
+                <p v-if="deliveries.loading && !deliveries.loaded" role="status">Загрузка…</p>
+                <div v-if="deliveries.error" class="error-block" role="alert">
+                  <p>{{ deliveries.error }}</p>
+                  <button type="button" class="outline compact" @click="loadDeliveries()">Повторить чтение</button>
+                </div>
+                <template v-if="deliveries.loaded">
+                  <p v-if="deliveries.items.length === 0 && !deliveries.error">На этой странице отправок нет.</p>
+                  <ul v-else class="rows">
+                    <li v-for="d in deliveries.items" :key="d.id">
+                      <a class="row-link delivery-row" :href="'#/deliveries/' + d.id">
+                        <span class="row-name address">{{ d.recipientEmail || 'Адрес не сохранён' }}<small>ID: {{ d.id }}</small></span>
+                        <span :class="['tag', deliveryTagClass(d.status)]">{{ deliveryStatusText(d.status) }}</span>
+                      </a>
+                    </li>
+                  </ul>
+                  <pager :page="deliveries.pageNumber" :page-size="deliveries.pageSize" :total-pages="deliveries.totalPages"
+                         :total-count="deliveries.totalCount" :sizes="pageSizes" @change="changeDeliveriesPage"></pager>
+                </template>
+              </details>
+            </section>
+            <div class="danger-zone" v-if="canDelete">
+              <button type="button" class="danger" id="delete-campaign" @click="askDelete">Удалить кампанию</button>
+            </div>
+          </template>
+        </section>
+
+        <section v-if="route.view === 'delivery'" class="limit">
+          <a class="back" :href="delivery.data ? '#/campaigns/' + delivery.data.campaignId : '#/campaigns'">← К кампании</a>
+          <h1>Отправка</h1>
+          <p v-if="delivery.loading" role="status">Загрузка…</p>
+          <div v-if="delivery.notFound" class="error-block" role="alert">
+            <p>Отправка не найдена.</p>
+            <a class="btn outline compact" href="#/campaigns">К списку кампаний</a>
+          </div>
+          <div v-if="delivery.error" class="error-block" role="alert">
+            <p>{{ delivery.error }}</p>
+            <button type="button" class="outline compact" @click="loadDelivery(route.id)">Повторить чтение</button>
+          </div>
+          <div v-if="delivery.data" class="box">
+            <dl class="facts">
+              <div><dt>Адрес</dt><dd class="address">{{ delivery.data.recipientEmail || 'Адрес не сохранён' }}</dd></div>
+              <div><dt>Статус</dt><dd><span :class="['tag', deliveryTagClass(delivery.data.status)]">{{ deliveryStatusText(delivery.data.status) }}</span></dd></div>
+              <div><dt>Идентификатор</dt><dd>{{ delivery.data.id }}</dd></div>
+              <div><dt>Кампания</dt><dd><a :href="'#/campaigns/' + delivery.data.campaignId">{{ delivery.data.campaignId }}</a></dd></div>
+              <div><dt>Контакт</dt><dd><a :href="'#/contacts/' + delivery.data.recipientId">{{ delivery.data.recipientId }}</a></dd></div>
+              <div><dt>Создана</dt><dd>{{ fmtDate(delivery.data.createdAt) }}</dd></div>
+              <div><dt>Обновлена</dt><dd>{{ fmtDate(delivery.data.updatedAt) }}</dd></div>
+              <div><dt>Завершена</dt><dd>{{ fmtDate(delivery.data.completedAt) }}</dd></div>
+            </dl>
+            <details>
+              <summary>Технические поля</summary>
+              <dl class="facts">
+                <div><dt>Worker</dt><dd>{{ delivery.data.workerId === null ? '—' : delivery.data.workerId }}</dd></div>
+                <div><dt>Захват до</dt><dd>{{ fmtDate(delivery.data.lockExpiresAt) }}</dd></div>
+              </dl>
+            </details>
+            <p class="note">Адрес сохранён при формировании кампании. Приём оператором не доказывает получение сообщения адресатом.</p>
+          </div>
+        </section>
+
+        <section v-if="route.view === 'contacts'">
+          <div class="page-head">
+            <h1>Контакты</h1>
+            <a class="btn" id="new-contact" href="#/contacts/new">Новый контакт</a>
+          </div>
+          <p v-if="contacts.loading && !contacts.loaded" role="status">Загрузка…</p>
+          <div v-if="contacts.error" class="error-block" role="alert">
+            <p>{{ contacts.error }}</p>
+            <button type="button" class="outline compact" @click="loadContacts()">Повторить чтение</button>
+          </div>
+          <template v-if="contacts.loaded">
+            <p v-if="contacts.items.length === 0 && !contacts.error">Контактов пока нет.</p>
+            <ul v-else class="rows" id="contacts-list">
+              <li v-for="c in contacts.items" :key="c.id">
+                <a class="row-link" :href="'#/contacts/' + c.id">
+                  <span class="row-name">{{ c.displayName || (c.channels && c.channels.length ? c.channels[0].address : 'Без имени') }}</span>
+                  <span class="row-date address">{{ (c.channels || []).map(x => x.address).join(' · ') }}</span>
+                </a>
+              </li>
+            </ul>
+            <pager :page="contacts.pageNumber" :page-size="contacts.pageSize" :total-pages="contacts.totalPages"
+                   :total-count="contacts.totalCount" :sizes="pageSizes" @change="changeContactsPage"></pager>
+          </template>
+        </section>
+
+        <section v-if="route.view === 'contact' || route.view === 'contact-new'" class="limit">
+          <a class="back" href="#/contacts">← Контакты</a>
+          <h1>{{ route.view === 'contact' ? 'Контакт' : 'Новый контакт' }}</h1>
+          <p v-if="contactForm.loading" role="status">Загрузка…</p>
+          <div v-if="contactForm.notFound" class="error-block" role="alert">
+            <p>Контакт не найден.</p>
+            <a class="btn outline compact" href="#/contacts">К списку контактов</a>
+          </div>
+          <div v-if="contactForm.error" class="error-block" role="alert">
+            <p>{{ contactForm.error }}</p>
+            <button type="button" class="outline compact" @click="loadContact(route.id)">Повторить чтение</button>
+          </div>
+          <div v-if="channels.error" class="error-block" role="alert">
+            <p>Каталог каналов недоступен: {{ channels.error }}</p>
+            <button type="button" class="outline compact" @click="loadChannels()">Повторить чтение</button>
+          </div>
+          <form v-if="contactForm.ready" class="box" @submit.prevent="saveContact" novalidate>
+            <label for="contact-name">Имя</label>
+            <input id="contact-name" v-model="contactForm.displayName" :readonly="route.view === 'contact'" maxlength="255" autocomplete="off">
+            <p v-if="contactFieldError('displayName')" class="field-error" role="alert">{{ contactFieldError('displayName') }}</p>
+            <template v-for="key in contactChannelKeys" :key="key">
+              <label :for="'contact-channel-' + key">{{ channelLabel(key) }}</label>
+              <input :id="'contact-channel-' + key" v-model="contactForm.addresses[key]" type="text" autocomplete="off">
+            </template>
+            <p v-if="contactChannelsErrors" class="field-error" role="alert">{{ contactChannelsErrors }}</p>
+            <p v-if="route.view === 'contact'" class="note">Сохраняется весь набор адресов. Удалите значение, чтобы убрать адрес из контакта. Существующие отправки сохранят прежние адреса.</p>
+            <p v-if="contactForm.generalError" class="error" role="alert">{{ contactForm.generalError }}</p>
+            <div class="form-actions">
+              <a class="btn outline" href="#/contacts">Отмена</a>
+              <button type="submit" id="save-contact" :disabled="contactForm.busy">{{ contactForm.busy ? 'Сохранение…' : 'Сохранить' }}</button>
+            </div>
+          </form>
+        </section>
+
+        <section v-if="route.view === 'campaign-new' || route.view === 'campaign-edit'" class="limit">
+          <a class="back" :href="route.view === 'campaign-edit' ? '#/campaigns/' + route.id : '#/campaigns'">← {{ route.view === 'campaign-edit' ? 'К черновику' : 'Кампании' }}</a>
+          <h1>{{ route.view === 'campaign-edit' ? 'Изменить черновик' : 'Новая кампания' }}</h1>
+          <p v-if="draft.loading" role="status">Загрузка…</p>
+          <div v-if="draft.notFound" class="error-block" role="alert">
+            <p>Кампания не найдена.</p>
+            <a class="btn outline compact" href="#/campaigns">К списку кампаний</a>
+          </div>
+          <div v-if="draft.error" class="error-block" role="alert">
+            <p>{{ draft.error }}</p>
+            <button type="button" class="outline compact" @click="loadDraftForEdit(route.id)">Повторить чтение</button>
+          </div>
+          <form v-if="draft.ready" class="box" @submit.prevent="saveDraft" novalidate>
+            <label for="campaign-name">Название</label>
+            <input id="campaign-name" v-model="draft.name" maxlength="255" autocomplete="off">
+            <p v-if="draftFieldError('name')" class="field-error" role="alert">{{ draftFieldError('name') }}</p>
+            <label for="campaign-text">Текст сообщения</label>
+            <textarea id="campaign-text" v-model="draft.messageText" rows="5"></textarea>
+            <p v-if="draftFieldError('messageText')" class="field-error" role="alert">{{ draftFieldError('messageText') }}</p>
+            <template v-if="route.view === 'campaign-new'">
+              <h2>Каналы</h2>
+              <p v-if="channels.loading && !channels.loaded" role="status">Загрузка каталога…</p>
+              <div v-if="channels.error" class="error-block" role="alert">
+                <p>Каталог каналов недоступен: {{ channels.error }}</p>
+                <button type="button" class="outline compact" @click="loadChannels()">Повторить чтение</button>
+              </div>
+              <div class="picks">
+                <label v-for="key in channels.list" :key="key" class="pick">
+                  <input type="checkbox" :id="'channel-' + key" :value="key" v-model="draft.channels"> {{ channelLabel(key) }}
+                </label>
+              </div>
+              <p v-if="draftFieldError('channels')" class="field-error" role="alert">{{ draftFieldError('channels') }}</p>
+              <details v-if="draft.channels.length > 0" id="operators-details" :open="draft.operatorsOpen" @toggle="draft.operatorsOpen = $event.target.open">
+                <summary>Выбор оператора</summary>
+                <p class="note">Оставьте поле пустым, если для канала настроен единственный оператор.</p>
+                <p v-if="draftFieldError('operators')" class="field-error" role="alert">{{ draftFieldError('operators') }}</p>
+                <template v-for="key in draft.channels" :key="key">
+                  <label :for="'operator-' + key">Оператор · {{ channelLabel(key) }}</label>
+                  <input :id="'operator-' + key" v-model="draft.operators[key]" type="text" autocomplete="off">
+                </template>
+              </details>
+              <h2>Контакты</h2>
+              <div class="picks">
+                <label class="pick"><input type="radio" name="selection" id="selection-manual" value="manual" v-model="draft.selection"> Выбрать вручную</label>
+                <label class="pick"><input type="radio" name="selection" id="selection-all" value="all" v-model="draft.selection"> Все контакты</label>
+              </div>
+              <p v-if="draftFieldError('selection') || draftFieldError('contactIds')" class="field-error" role="alert">{{ draftFieldError('selection') }} {{ draftFieldError('contactIds') }}</p>
+              <div v-if="draft.selection === 'manual'" id="contact-picker">
+                <p class="note" id="picked-count">Выбрано контактов: {{ pickedCount }}</p>
+                <p v-if="picker.loading && !picker.loaded" role="status">Загрузка…</p>
+                <p v-if="picker.loaded && picker.totalCount === 0 && !picker.error">Контактов пока нет. Добавьте их в разделе <a href="#/contacts">Контакты</a>.</p>
+                <div v-if="picker.error" class="error-block" role="alert">
+                  <p>{{ picker.error }}</p>
+                  <button type="button" class="outline compact" @click="loadPicker()">Повторить чтение</button>
+                </div>
+                <div class="picks" v-if="picker.loaded">
+                  <label v-for="c in picker.items" :key="c.id" class="pick">
+                    <input type="checkbox" :checked="!!draft.picked[c.id]" @change="togglePick(c.id, $event.target.checked)">
+                    <span>{{ contactLabel(c) }}</span>
+                  </label>
+                </div>
+                <pager :page="picker.pageNumber" :page-size="picker.pageSize" :total-pages="picker.totalPages"
+                       :total-count="picker.totalCount" :sizes="pageSizes" @change="changePickerPage"></pager>
+              </div>
+              <p v-else class="note">Будут включены все контакты базы на момент создания.</p>
+            </template>
+            <p v-else class="note">Контакты, каналы и адреса зафиксированы при создании.</p>
+            <p v-if="draft.generalError" class="error" role="alert">{{ draft.generalError }}</p>
+            <div class="form-actions">
+              <a class="btn outline" :href="route.view === 'campaign-edit' ? '#/campaigns/' + route.id : '#/campaigns'">Отмена</a>
+              <button type="submit" id="save-draft" :disabled="draft.busy">{{ draft.busy ? 'Сохранение…' : (route.view === 'campaign-edit' ? 'Сохранить' : 'Создать черновик') }}</button>
+            </div>
+          </form>
+        </section>
+      </main>
+      <dialog ref="dialog" aria-labelledby="dialog-title">
+        <h2 id="dialog-title">{{ dialog.title }}</h2>
+        <p v-for="(line, i) in dialog.lines" :key="i" class="dialog-line">{{ line }}</p>
+        <div class="dialog-actions">
+          <button type="button" class="outline" :disabled="dialog.busy" @click="closeDialog">Отмена</button>
+          <button type="button" :class="dialog.danger ? 'danger' : ''" id="dialog-confirm" :disabled="dialog.busy" @click="confirmDialog">{{ dialog.busy ? 'Выполняется…' : dialog.confirmLabel }}</button>
+        </div>
+      </dialog>
+      </div>`
+  });
+  app.mount('#app');
+})();

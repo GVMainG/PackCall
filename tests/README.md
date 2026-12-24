@@ -17,6 +17,7 @@
 | Acceptance | `tests/acceptance/workers/coordination` | См. [README](acceptance/workers/coordination/README.md) | Docker Engine, Compose, SDK; независимые worker-процессы, recovery и lease fence |
 | Acceptance | `tests/acceptance/workers/sm6` | См. [README](acceptance/workers/sm6/README.md) | Чистый checkout; recovery, отказ оператора, остановка Worker и устаревшая запись |
 | Acceptance | `tests/acceptance/operators` | Полный порядок: [operators/README.md](acceptance/operators/README.md) | Python 3.11+, фиксированный venv для privacy, Docker Engine, Compose, SDK; отдельные run/config_matrix/precedence/privacy/prod_compose/retention/late_http/shutdown и W22 dependencies |
+| Acceptance | `tests/acceptance/ui` | `python tests/acceptance/ui/run.py` | Python 3.11+ venv (`playwright` из `acceptance/ui/requirements.txt`), Docker Engine, Compose, системный Chrome/Edge; изолированный test-стенд с эмуляторами, отчёт OKR-1 15/15, подробнее: [acceptance/ui/README.md](acceptance/ui/README.md) |
 | Acceptance измерений | `tests/acceptance/measurements` | `python tests/acceptance/measurements/postgres_repeat.py` | Реальный изолированный PostgreSQL в Docker; fixture удаляет только свой контейнер |
 | Smoke измерений | `tests/acceptance/measurements` | `python tests/acceptance/measurements/crash_smoke.py` | SDK и Docker; SIGKILL и сохранённый префикс телеметрии |
 | Smoke измерений | `tests/acceptance/measurements` | `python tests/acceptance/measurements/resource_smoke.py` | Docker; реальные collector-снимки |

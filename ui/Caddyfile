@@ -1,0 +1,9 @@
+:80 {
+	root * /srv
+	handle /api/* {
+		reverse_proxy packcall.api:8080
+	}
+	handle {
+		file_server
+	}
+}

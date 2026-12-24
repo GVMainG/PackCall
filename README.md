@@ -193,6 +193,11 @@ Email-модуль `EmailMockAgnosticHttp` и эмулятор, поэтому �
 требует явно выбирать оператора в кампании (`operators`: `EmailMockAgnostic` или
 `EmailMockAgnosticHttp`). Telegram-эмулятор и модуль включает `docker-compose.test-telegram.yml`.
 
+Отключаемая веб-панель управления рассылками добавляется файлом `docker-compose.ui.yml`
+(последним `-f` к списку файлов проекта) и по умолчанию выключена: статический интерфейс
+на отдельном loopback-порту работает только через действующий HTTP API (прокси `/api/*`).
+Полные команды включения, отключения и prod-варианта — в [`ui/README.md`](ui/README.md).
+
 Для локальных секретов скопируйте `docker-compose.env` в `.env` в корне проекта
 и заполните нужные переменные. Git и сборка Docker исключают `.env`. Compose
 читает его по умолчанию и передаёт сервисам переменные, перечисленные в их
@@ -309,6 +314,7 @@ beta3_compose up -d --build &&
 - [`docs/EVIDENCE.md`](docs/EVIDENCE.md) — правила доказательств и evidence по тегам.
 - [`docs/adr/`](docs/adr/) — архитектурные решения (ADR 0001–0009).
 - [`docs/api/openapi.v1.json`](docs/api/openapi.v1.json) — контракт API (baseline).
+- [`ui/README.md`](ui/README.md) — веб-панель: включение, отключение, проверки.
 
 ### Локальное планирование BMAD
 
