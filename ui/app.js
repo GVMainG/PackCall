@@ -149,6 +149,7 @@
           case 'campaign':
             this.card.data = null; this.card.loaded = false; this.card.error = null; this.card.notFound = false;
             this.deliveries = Object.assign(emptyList(), { open: false, pageSize: this.deliveries.pageSize });
+            this.seq.deliveries++;
             if (this.draft.conflictId !== route.id) this.draft.conflictText = null;
             this.loadCard(route.id);
             break;
@@ -539,6 +540,8 @@
         }
         this.loadCard(id);
         if (this.deliveries.open) this.loadDeliveries();
+        // Кнопка-инициатор могла исчезнуть по v-if после смены статуса: фокус — на обновлённый экран.
+        this.$nextTick(() => { if (this.$refs.main) this.$refs.main.focus({ preventScroll: true }); });
       },
       async runDelete() {
         const id = this.route.id;

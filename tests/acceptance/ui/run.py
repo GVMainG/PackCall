@@ -287,34 +287,36 @@ async def main():
         results["stand_config"] = "test, эмуляторы email+telegram, simulate_errors=true"
     await check("S00-config", config_checks)
 
-    dc("up", "-d", "--build", timeout=1200)
-    api_addr = wait_sync(lambda: dc("port", "packcall.api", "8080").stdout.strip() or None)
-    API = "http://" + api_addr
-    wait_sync(lambda: api_call("GET", "contacts?pageSize=1")[0] == 200, seconds=180)
-    ui_addr = wait_sync(lambda: dc("port", "packcall.ui", "80").stdout.strip() or None)
-    UI = "http://" + ui_addr
-    wait_sync(lambda: http_get(UI + "/")[0] == 200)
-    results["api"] = API
-    results["ui"] = UI
-    save_results()
-
-    pw = await async_playwright().start()
-    browser = None
-    for channel in ("chrome", "msedge"):
-        try:
-            browser = await pw.chromium.launch(channel=channel, headless=True)
-            results["browser_channel"] = channel
-            break
-        except Exception:
-            continue
-    assert browser, "системный Chrome/Edge не найден"
-    results["browser_version"] = browser.version
-    context = await browser.new_context(viewport={"width": 1280, "height": 900}, color_scheme="light")
-    page = await context.new_page()
-    page.on("request", lambda req: requests_log.append(
-        {"method": req.method, "url": req.url, "post_data": req.post_data}))
-
+    pw = browser = context = None
     try:
+        # Подъём стенда и запуск браузера внутри try: любой отказ после создания
+        # проекта обязан удалить стенд с томом в finally.
+        dc("up", "-d", "--build", timeout=1200)
+        api_addr = wait_sync(lambda: dc("port", "packcall.api", "8080").stdout.strip() or None)
+        API = "http://" + api_addr
+        wait_sync(lambda: api_call("GET", "contacts?pageSize=1")[0] == 200, seconds=180)
+        ui_addr = wait_sync(lambda: dc("port", "packcall.ui", "80").stdout.strip() or None)
+        UI = "http://" + ui_addr
+        wait_sync(lambda: http_get(UI + "/")[0] == 200)
+        results["api"] = API
+        results["ui"] = UI
+        save_results()
+
+        pw = await async_playwright().start()
+        for channel in ("chrome", "msedge"):
+            try:
+                browser = await pw.chromium.launch(channel=channel, headless=True)
+                results["browser_channel"] = channel
+                break
+            except Exception:
+                continue
+        assert browser, "системный Chrome/Edge не найден"
+        results["browser_version"] = browser.version
+        context = await browser.new_context(viewport={"width": 1280, "height": 900}, color_scheme="light")
+        page = await context.new_page()
+        page.on("request", lambda req: requests_log.append(
+            {"method": req.method, "url": req.url, "post_data": req.post_data}))
+
         # --- S01 трассирующий путь и точность прокси (E10-REQ-02, E10-REQ-29) ---
         async def s01():
             await goto("#/campaigns")
@@ -613,6 +615,8 @@ async def main():
             assert status == 200
             await page.click("#dialog-confirm")
             await wait_selector(".notice.error")
+            # Причина 409 из ответа сервера (Title ProblemDetails), а не текст исключения.
+            await wait_text("#notice", "Операция недоступна в текущем состоянии")
             await wait_campaign_status({"Идёт отправка"})
         await check("S08-pause-resume", s08)
 
@@ -720,11 +724,20 @@ async def main():
                 seen = set()
                 for _ in range(90):
                     await page.keyboard.press("Tab")
-                    active = await page.evaluate("document.activeElement ? document.activeElement.id : ''")
+                    active = await page.evaluate("""(() => {
+                        const el = document.activeElement;
+                        if (!el) return '';
+                        if (el.id) return el.id;
+                        return el.tagName + '|' + (el.getAttribute('href') || (el.textContent || '').trim().slice(0, 40));
+                    })()""")
                     seen.add(active)
-                    if all(i in seen for i in ids):
+                    def matched(req):
+                        if req.endswith("*"):
+                            return any(s.startswith(req[:-1]) for s in seen)
+                        return req in seen
+                    if all(matched(i) for i in ids):
                         return
-                raise AssertionError("клавиатура не достигает: " + str(set(ids) - seen))
+                raise AssertionError("клавиатура не достигает: " + str([i for i in ids if not matched(i)]))
 
             for width in (375, 1280):
                 for scheme in ("light", "dark"):
@@ -777,6 +790,37 @@ async def main():
             await page.locator("#new-campaign").focus()
             await page.keyboard.press("Enter")
             await wait_selector("#campaign-name")
+            # INV-4: пагинация, удаление, ссылки отправок, pause/resume и кнопки диалога.
+            await goto("#/campaigns")
+            await wait_selector("#campaigns-list")
+            await set_pager_size("main", 1)
+            await page.locator(".pager-buttons button", has_text="Вперёд").click()
+            await asyncio.sleep(0.4)
+            await tab_reaches(["new-campaign", "BUTTON|Назад", "BUTTON|Вперёд"])
+            await goto("#/campaigns/" + state["d2"])
+            await wait_selector("#refresh-card")
+            await tab_reaches(["refresh-card", "delete-campaign"])
+            if await page.locator("#deliveries-details").get_attribute("open") is None:
+                await page.locator("#deliveries-details summary").click()
+            await wait_selector("#deliveries-details .rows")
+            await tab_reaches(["A|#/deliveries/*"])
+            await goto("#/campaigns/" + state["long"])
+            await wait_text(".page-head .tag", "Идёт отправка")
+            await tab_reaches(["refresh-card", "pause-campaign"])
+            await page.locator("#pause-campaign").focus()
+            await page.keyboard.press("Enter")
+            await wait_selector("dialog[open]")
+            await tab_reaches(["dialog-confirm", "BUTTON|Отмена"])
+            await page.keyboard.press("Escape")
+            # Фокус после подтверждённой команды — на обновлённый экран, не на body.
+            await goto("#/campaigns/" + state["d4"])
+            await wait_text(".page-head .tag", "Черновик")
+            await page.click("#start-campaign")
+            await wait_selector("dialog[open]")
+            await page.click("#dialog-confirm")
+            await wait_text("#notice", "Сервер подтвердил состояние")
+            await asyncio.sleep(0.3)
+            assert await page.evaluate("document.activeElement.tagName") == "MAIN"
         await check("S11-keyboard-themes", s11)
 
         # --- S14 нулевые доставки: «Отправок нет», предупреждение, сразу Completed (E10-REQ-04/20/22) ---
@@ -973,6 +1017,31 @@ async def main():
                 await page.unroute("**/api/contacts/" + cid)
         await check("S21-stub-unknown-channel", s21)
 
+        # --- S22 запоздалый ответ deliveries прежней кампании не применяется к новой карточке ---
+        async def s22():
+            fc = state["failed_campaign"]
+            async def delayed(route):
+                await asyncio.sleep(1.5)
+                await route.continue_()
+            await page.route("**/api/campaigns/" + fc + "/deliveries*", delayed)
+            try:
+                await goto("#/campaigns/" + fc)
+                await wait_selector("#refresh-card")
+                if await page.locator("#deliveries-details").get_attribute("open") is None:
+                    await page.locator("#deliveries-details summary").click()
+                await goto("#/campaigns/" + state["d2"])
+                await wait_selector("#refresh-card")
+                await asyncio.sleep(2.0)  # запоздалый ответ успевает прийти до раскрытия отправок
+                if await page.locator("#deliveries-details").get_attribute("open") is None:
+                    await page.locator("#deliveries-details summary").click()
+                await asyncio.sleep(0.5)
+                rows = await page.locator("#deliveries-details .rows").text_content()
+                assert "mark-ui@example.test" in rows, "отправки новой карточки не загружены"
+                assert "bulk-" not in rows, "применён запоздалый ответ прежней кампании"
+            finally:
+                await page.unroute("**/api/campaigns/" + fc + "/deliveries*")
+        await check("S22-stale-deliveries", s22)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()
@@ -1021,11 +1090,17 @@ async def main():
         await check("S13-okr1", s13)
     finally:
         try:
-            await context.close()
-            await browser.close()
+            if context is not None:
+                await context.close()
+            if browser is not None:
+                await browser.close()
         except Exception:
             pass
-        await pw.stop()
+        if pw is not None:
+            try:
+                await pw.stop()
+            except Exception:
+                pass
         try:
             dc("down", "--volumes", timeout=300, check=False)
         except Exception as e:
