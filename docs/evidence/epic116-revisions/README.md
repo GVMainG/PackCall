@@ -6,7 +6,7 @@
 Исторический evidence эпика 116 — [`docs/evidence/epic116/`](../epic116/README.md), не переписывался.
 
 - **Commit SHA основных прогонов:** `86b74c5531d88b0ddd4226189851b9317f4f74fc` (полный, `git rev-parse HEAD`; ветка `116-ui-revisions`).
-- **Commit SHA финальных гейтов и prod_compose:** `602c15c7305c975fe16cd02f8b6ece7b22bb12be` (единственное отличие — исправление harness `prod_compose.py`, продуктовый код идентичен).
+- **Commit SHA финальных гейтов и prod_compose:** `602c15c7305c975fe16cd02f8b6ece7b22bb12be` и `133761f1bcd990f619959794285a3fd4d96435cc` (отличия от основного SHA — только исправления harness `prod_compose.py`, продуктовый код идентичен).
 - **Рабочее дерево на прогонах:** чистое (`git status --porcelain` пуст; UI-раннер зафиксировал пустой статус в `results.json`).
 - **Дата прогонов:** 2026-12-24.
 - **Идентификатор UI-прогона:** `tests/acceptance/ui/run-20261224-221019` (вне Git).
