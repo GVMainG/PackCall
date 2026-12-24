@@ -1108,6 +1108,33 @@ async def main():
             assert await page.input_value("#campaign-text") == "Текст обрыва каталога"
         await check("S23-operator-catalog", s23)
 
+        # --- S24 повторная отметка канала сбрасывает оператора на «Авто» (правки ревью 116) ---
+        async def s24():
+            # Промежуточный маршрут гарантирует свежую форму: тот же hash не перезапускает onRoute.
+            await goto("#/campaigns")
+            await goto("#/campaigns/new")
+            await wait_selector("#campaign-name")
+            await page.fill("#campaign-name", "Повторная отметка")
+            await page.fill("#campaign-text", "Текст повторной отметки")
+            await page.check("#channel-email")
+            if await page.locator("#operators-details").get_attribute("open") is None:
+                await page.locator("#operators-details summary").click()
+            await page.select_option("#operator-email", "EmailMockAgnostic")
+            await page.uncheck("#channel-email")
+            await page.check("#channel-email")
+            assert await page.input_value("#operator-email") == "", "повторная отметка воскресила прежний выбор"
+            await set_pager_size("#contact-picker", 20)
+            await pick_contact("mark-ui@example.test")
+            await page.click("#save-draft")
+            # Без явного оператора два включённых Email дают 400 с подсказкой; главное —
+            # тело POST не содержит воскрешённую пару email (с ней черновик создался бы молча).
+            await wait_selector("#operators-details .field-error")
+            posts = [r for r in requests_log if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns"]
+            body = json.loads(posts[-1]["post_data"])
+            assert body["channels"] == ["email"]
+            assert "operators" not in body or all(p["channel"] != "email" for p in body["operators"])
+        await check("S24-operator-recheck-auto", s24)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()

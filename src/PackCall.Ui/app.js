@@ -109,9 +109,11 @@
     },
     watch: {
       route(next) { this.onRoute(next); },
-      // Листбокс оператора: пустое значение «Авто» должно быть выбрано сразу после отметки канала.
-      'draft.channels'(keys) {
-        for (const key of keys) if (this.draft.operators[key] === undefined) this.draft.operators[key] = '';
+      // Листбокс оператора: вновь отмеченный канал начинает выбор с «Авто» и не воскрешает
+      // прежний явный выбор после снятия канала; сохранённые значения остальных каналов не трогаем.
+      'draft.channels'(keys, previous) {
+        const before = previous || [];
+        for (const key of keys) if (!before.includes(key)) this.draft.operators[key] = '';
       }
     },
     mounted() {
