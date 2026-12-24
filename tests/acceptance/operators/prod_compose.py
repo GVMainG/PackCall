@@ -201,7 +201,9 @@ try:
     assert sql('select environment from packcall_environment') == 'prod'
     assert sql('select count(*) from deliveries') == '0'
 finally:
-    cmd(base + ['stop'], check=False)
+    # Финальный сценарий переключает проект на test-топологию (с эмуляторами):
+    # остановка через test-файл покрывает оба состава сервисов; тома сохраняются.
+    cmd(['docker', 'compose', *ENVFILE, '-p', project, '-f', 'docker-compose.test.yml', 'stop'], check=False)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / 'prod-compose.json').write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding='utf-8')
 print('Prod Compose isolated project/marker/confirmation guard PASS')
