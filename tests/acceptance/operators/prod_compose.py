@@ -184,8 +184,11 @@ try:
     assert r.returncode == 1 and 'prod' in r.stderr and 'test' in r.stderr, r.stderr
     assert sql('select environment from packcall_environment', 'testdb83') == 'prod'
     # Compose-level guard: a test project against the prod-bound database fails at Migrator; hosts never start.
+    # Смена топологии файлов в одном проекте: down сохраняет том с prod-маркером, up создаёт test-сети заново.
+    # --force-recreate спотыкается о пересоздание internal-сети с ещё живым ui-эндпоинтом prod-проекта.
     test_base = ['docker', 'compose', *ENVFILE, '-p', project, '-f', 'docker-compose.test.yml']
-    r = sp.run(test_base + ['up', '-d', '--no-build', '--force-recreate'], env=env, capture_output=True, text=True, timeout=180)
+    cmd(base + ['down'], check=False)
+    r = sp.run(test_base + ['up', '-d', '--no-build'], env=env, capture_output=True, text=True, timeout=180)
     records.append(dict(args=test_base + ['up'], exit=r.returncode, stdout=redact(r.stdout), stderr=redact(r.stderr)))
     assert r.returncode != 0
     wait(lambda: cmd(['docker', 'inspect', '-f', '{{.State.ExitCode}}', project + '-packcall.migrator-1']).stdout.strip() == '1')
