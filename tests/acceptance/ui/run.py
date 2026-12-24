@@ -779,6 +779,200 @@ async def main():
             await wait_selector("#campaign-name")
         await check("S11-keyboard-themes", s11)
 
+        # --- S14 нулевые доставки: «Отправок нет», предупреждение, сразу Completed (E10-REQ-04/20/22) ---
+        async def s14():
+            status, _, _ = api_call("POST", "contacts",
+                                    {"channels": [{"channel": "email", "address": "zero-ui@example.test"}]})
+            assert status == 201
+            cid = await create_draft("Нулевая рассылка", "Текст нулевой", ["telegram"], ["zero-ui@example.test"])
+            state["zero"] = cid
+            await wait_selector("#no-deliveries")
+            assert "Отправок нет" in await page.locator("#no-deliveries").text_content()
+            assert await page.locator(".bar").count() == 0, "полоса не должна вычисляться при total=0"
+            rows = await page.locator(".facts div").all_text_contents()
+            assert any("Создано отправок" in r and "0" in r for r in rows)
+            assert any("Пропущено пар" in r and "1" in r for r in rows)
+            await page.click("#start-campaign")
+            await wait_selector("dialog[open]")
+            assert "Отправок нет: кампания может завершиться сразу после запуска." in await page.locator("dialog").text_content()
+            await page.click("#dialog-confirm")
+            await wait_text("#notice", "Сервер подтвердил состояние: Завершена")
+            await wait_campaign_status({"Завершена"})
+        await check("S14-zero-deliveries", s14)
+
+        # --- S15 ошибки контакта сохраняют ввод: 409 занятый адрес, 400 невалидный email (E10-REQ-13) ---
+        async def s15():
+            await goto("#/contacts/new")
+            await wait_selector("#contact-name")
+            await page.fill("#contact-name", "Занятый адрес")
+            await page.fill("#contact-channel-email", "mark-ui@example.test")
+            await page.click("#save-contact")
+            await wait_selector("form .error, form .field-error")
+            assert await current_hash() == "#/contacts/new"
+            assert await page.input_value("#contact-name") == "Занятый адрес"
+            assert await page.input_value("#contact-channel-email") == "mark-ui@example.test"
+            assert "занят" in (await page.locator("form .error").text_content()).lower()
+            await goto("#/contacts/new")
+            await wait_selector("#contact-name")
+            await page.fill("#contact-channel-email", "not-an-email")
+            await page.click("#save-contact")
+            await wait_selector("form .error, form .field-error")
+            assert await current_hash() == "#/contacts/new"
+            assert await page.input_value("#contact-channel-email") == "not-an-email"
+        await check("S15-contact-errors", s15)
+
+        # --- S16 убранный канал исключает пару operators из POST (E10-REQ-15) ---
+        async def s16():
+            await goto("#/campaigns/new")
+            await wait_selector("#campaign-name")
+            await page.fill("#campaign-name", "Снятый канал")
+            await page.fill("#campaign-text", "Текст снятого канала")
+            await page.check("#channel-email")
+            await page.check("#channel-telegram")
+            await page.locator("#operators-details summary").click()
+            await page.fill("#operator-email", "EmailMockAgnostic")
+            await page.uncheck("#channel-email")
+            await set_pager_size("#contact-picker", 20)
+            await pick_contact("mark-ui@example.test")
+            await page.click("#save-draft")
+            await wait_text(".page-head h1", "Снятый канал")
+            posts = [r for r in requests_log if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns"]
+            body = json.loads(posts[-1]["post_data"])
+            assert body["channels"] == ["telegram"]
+            assert "operators" not in body or all(p["channel"] != "email" for p in body["operators"])
+        await check("S16-operator-pair-removed", s16)
+
+        # --- S17 пустая страница отправок отличима от 404 (E10-REQ-05) ---
+        async def s17():
+            beyond = await page.evaluate("""async (id) => {
+                const r = await fetch('/api/campaigns/' + id + '/deliveries?pageNumber=99&pageSize=1');
+                return {status: r.status, body: await r.json()};
+            }""", state["d2"])
+            assert beyond["status"] == 200 and beyond["body"]["items"] == [] and beyond["body"]["totalCount"] >= 1
+            missing = await page.evaluate("""async () => {
+                const r = await fetch('/api/campaigns/00000000-0000-0000-0000-000000000000/deliveries');
+                return {status: r.status, type: r.headers.get('content-type')};
+            }""")
+            assert missing["status"] == 404 and "problem+json" in missing["type"]
+            async def empty_page(route):
+                await route.fulfill(status=200, content_type="application/json", body=json.dumps(
+                    {"items": [], "pageNumber": 5, "pageSize": 1, "totalCount": 1, "totalPages": 1}))
+            await page.route("**/api/campaigns/" + state["d2"] + "/deliveries*", empty_page)
+            try:
+                await goto("#/campaigns/" + state["d2"])
+                await wait_selector("#refresh-card")
+                if await page.locator("#deliveries-details").get_attribute("open") is None:
+                    await page.locator("#deliveries-details summary").click()
+                await wait_text("#deliveries-details", "На этой странице отправок нет")
+                assert "не найдена" not in await page.locator("main").text_content()
+            finally:
+                await page.unroute("**/api/campaigns/" + state["d2"] + "/deliveries*")
+        await check("S17-empty-page", s17)
+
+        # --- S18 строка списка и один GET /api/campaigns на страницу (E10-REQ-02) ---
+        async def s18():
+            await goto("#/contacts")
+            await wait_selector("#contacts-list")
+            mark = len(requests_log)
+            await goto("#/campaigns")
+            await wait_selector("#campaigns-list")
+            await asyncio.sleep(0.5)
+            new = requests_log[mark:]
+            lists = [r for r in new if r["method"] == "GET" and urlsplit(r["url"]).path == "/api/campaigns"]
+            details = [r for r in new if r["method"] == "GET" and UUID_RE.search(urlsplit(r["url"]).path)]
+            assert len(lists) == 1, "один GET /api/campaigns на страницу"
+            assert not details, "запрос на каждую строку списка"
+            row = page.locator("#campaigns-list li").first
+            assert (await row.locator(".row-name").text_content()).strip()
+            tag = (await row.locator(".tag").text_content()).strip()
+            assert tag in {"Формируется", "Черновик", "Идёт отправка", "На паузе", "Завершена", "Ошибка"}
+            date = (await row.locator(".row-date").text_content()).strip()
+            assert date and date != "—" and re.search(r"\d", date)
+        await check("S18-list-row", s18)
+
+        # --- S19 стаб: Forming, null пропусков, пустые channels (E10-REQ-03) ---
+        async def s19():
+            sid = str(uuid.uuid4())
+            async def forming(route):
+                await route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                    "campaign": {"id": sid, "name": "Историческая", "messageText": "Текст истории",
+                                 "status": "Forming", "createdAt": "2026-12-24T10:00:00Z",
+                                 "updatedAt": None, "startedAt": None, "completedAt": None},
+                    "deliveries": {"total": 0, "waiting": 0, "inProgress": 0, "sent": 0, "failed": 0},
+                    "formation": {"selectedContactCount": 2, "channels": [],
+                                  "createdDeliveryCount": 0, "skippedDeliveryCount": None}}))
+            await page.route("**/api/campaigns/" + sid, forming)
+            try:
+                await goto("#/campaigns/" + sid)
+                await wait_text(".facts", "Ещё неизвестно")
+                facts = await page.locator(".facts").first.text_content()
+                assert "Нет данных" in facts
+                await wait_text(".page-head .tag", "Формируется")
+            finally:
+                await page.unroute("**/api/campaigns/" + sid)
+        await check("S19-stub-forming", s19)
+
+        # --- S20 стаб: доставка с пустым адресом, переход по ID (E10-REQ-05) ---
+        async def s20():
+            did = str(uuid.uuid4())
+            item = {"id": did, "campaignId": state["d2"], "recipientId": str(uuid.uuid4()),
+                    "recipientEmail": "", "status": "Waiting", "createdAt": "2026-12-24T10:00:00Z",
+                    "updatedAt": "2026-12-24T10:00:00Z", "completedAt": None,
+                    "workerId": None, "lockExpiresAt": None}
+            async def deliveries(route):
+                await route.fulfill(status=200, content_type="application/json", body=json.dumps(
+                    {"items": [item], "pageNumber": 1, "pageSize": 20, "totalCount": 1, "totalPages": 1}))
+            async def delivery(route):
+                await route.fulfill(status=200, content_type="application/json", body=json.dumps(item))
+            await page.route("**/api/campaigns/" + state["d2"] + "/deliveries*", deliveries)
+            await page.route("**/api/deliveries/" + did, delivery)
+            try:
+                await goto("#/campaigns/" + state["d2"])
+                await wait_selector("#refresh-card")
+                if await page.locator("#deliveries-details").get_attribute("open") is None:
+                    await page.locator("#deliveries-details summary").click()
+                await wait_text("#deliveries-details .rows", "Адрес не сохранён")
+                row = page.locator("#deliveries-details .rows li").first
+                assert did in await row.text_content()
+                await row.locator("a").click()
+                await wait_text(".facts", "Адрес не сохранён")
+                assert did in await page.locator(".facts").first.text_content()
+            finally:
+                await page.unroute("**/api/campaigns/" + state["d2"] + "/deliveries*")
+                await page.unroute("**/api/deliveries/" + did)
+        await check("S20-stub-empty-address", s20)
+
+        # --- S21 стаб: незнакомый канал sms сохраняется формой и PATCH (E10-REQ-12) ---
+        async def s21():
+            cid = str(uuid.uuid4())
+            contact = {"id": cid, "displayName": "Незнакомый", "createdAt": "2026-12-24T10:00:00Z",
+                       "updatedAt": "2026-12-24T10:00:00Z",
+                       "channels": [{"channel": "email", "address": "unknown-ui@example.test"},
+                                    {"channel": "sms", "address": "+70001234567"}]}
+            async def contact_route(route):
+                if route.request.method == "PATCH":
+                    body = json.loads(route.request.post_data)
+                    echo = dict(contact, channels=body["channels"])
+                    await route.fulfill(status=200, content_type="application/json", body=json.dumps(echo))
+                else:
+                    await route.fulfill(status=200, content_type="application/json", body=json.dumps(contact))
+            await page.route("**/api/contacts/" + cid, contact_route)
+            try:
+                await goto("#/contacts/" + cid)
+                await wait_selector("#contact-channel-sms")
+                assert await page.input_value("#contact-channel-sms") == "+70001234567"
+                await page.click("#save-contact")
+                await wait_text("#notice", "Адреса заменены")
+                patches = [r for r in requests_log if r["method"] == "PATCH" and urlsplit(r["url"]).path == "/api/contacts/" + cid]
+                assert patches, "PATCH не отправлен"
+                channels = json.loads(patches[-1]["post_data"])["channels"]
+                assert {"channel": "sms", "address": "+70001234567"} in channels
+                assert {"channel": "email", "address": "unknown-ui@example.test"} in channels
+                assert await page.input_value("#contact-channel-sms") == "+70001234567"
+            finally:
+                await page.unroute("**/api/contacts/" + cid)
+        await check("S21-stub-unknown-channel", s21)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()
