@@ -1,7 +1,9 @@
 namespace PackCall.Core.Diagnostics;
 
+/// <summary>Определяет исключение, которое само задаёт свой исход измерения.</summary>
 public interface IMeasuredFailure { Outcome MeasurementOutcome { get; } }
 
+/// <summary>Выполняет операцию с замером длительности и записью исхода в PerformanceMetrics.</summary>
 public static class MeasuredOperation
 {
     public static Outcome Failure(Exception exception) => exception switch

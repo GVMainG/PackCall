@@ -4,6 +4,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators.Email;
 
+/// <summary>Проверяет запрос отправки канала email перед передачей тестовому оператору.</summary>
 internal static class EmailRequestValidation
 {
     public static void Validate(SendRequest request)

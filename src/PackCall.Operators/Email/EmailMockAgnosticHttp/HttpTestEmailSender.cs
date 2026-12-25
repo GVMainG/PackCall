@@ -5,6 +5,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators.Email.EmailMockAgnosticHttp;
 
+/// <summary>Отправляет email через HTTP-эндпоинт тестового оператора и классифицирует его JSON-ответ.</summary>
 public sealed class HttpTestEmailSender(TestOperatorSettings settings) : IMessageSender, IDisposable
 {
     private readonly OperatorHttpTransport _transport = new(new Uri(settings.OperatorUrl!, "v1/email/send"),

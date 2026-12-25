@@ -7,6 +7,9 @@ using Npgsql;
 
 namespace PackCall.Infrastructure.Repositories;
 
+/// <summary>
+/// Реализует хранилище контактов в PostgreSQL, переводя конфликты адресов и взаимоблокировки в доменные исключения.
+/// </summary>
 public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<AppDbContext> factory) : IContactRepository
 {
     public async Task<Contact> CreateAsync(Contact contact, CancellationToken ct)

@@ -1,9 +1,9 @@
 namespace PackCall.Core.Sending;
 
-// Запись каталога: пара канал/имя оператора, признак включения настройками и потребность в изоляции.
+/// <summary>Описывает запись каталога: пару канал/имя оператора, включённость и потребность в изоляции.</summary>
 public sealed record OperatorRoute(string Channel, string Name, bool Enabled, bool RequiresIsolation = false);
 
-// Каталог пар операторов: известные — все обнаруженные модули, включённые — разрешённые настройками.
+/// <summary>Предоставляет каталог пар операторов: все обнаруженные модули и включённые настройками.</summary>
 public interface IOperatorCatalog
 {
     IReadOnlyList<OperatorRoute> Routes { get; }

@@ -2,6 +2,9 @@ using System.Text;
 
 namespace PackCall.Core.Channels;
 
+/// <summary>
+/// Проверяет корректность текста канала: непустой, без U+0000 и в пределах лимита скалярных значений Unicode.
+/// </summary>
 internal static class ChannelStorageText
 {
     public static bool IsValid(string? value, int maxLength)

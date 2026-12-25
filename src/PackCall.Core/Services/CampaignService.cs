@@ -6,7 +6,9 @@ using PackCall.Core.Exceptions;
 
 namespace PackCall.Core.Services;
 
-// Управляет жизненным циклом кампании и формирует очередь доставок для её аудитории.
+/// <summary>
+/// Управляет жизненным циклом кампании и получателями: создание со снимком, формирование доставок, старт, пауза и завершение.
+/// </summary>
 public sealed class CampaignService(
     ICampaignRepository campaignRepository,
     IDeliveryRepository deliveryRepository,

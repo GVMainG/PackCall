@@ -3,6 +3,7 @@ using PackCall.Core.Exceptions;
 
 namespace PackCall.Core.Entities;
 
+/// <summary>Хранит нормализованный адрес контакта в канале и задаёт имена поддерживаемых каналов.</summary>
 public sealed class ContactChannel
 {
     public const string Email = "email";

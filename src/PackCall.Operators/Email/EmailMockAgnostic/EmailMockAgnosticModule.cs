@@ -7,10 +7,14 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators.Email.EmailMockAgnostic;
 
+/// <summary>
+/// Описывает и регистрирует внутрипроцессный тестовый оператор email/EmailMockAgnostic для тестового окружения.
+/// </summary>
 public sealed class EmailMockAgnosticModule : IOperatorModule
 {
     private Snapshot? _snapshot;
 
+    /// <summary>Фиксирует срез настроек и признак legacy-канального ключа между описанием маршрута и регистрацией.</summary>
     private readonly record struct Snapshot(TestOperatorSettings Settings, bool LegacyChannelKey);
 
     public OperatorKey Key => new(ContactChannel.Email, "EmailMockAgnostic");

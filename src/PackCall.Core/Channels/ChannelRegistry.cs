@@ -2,7 +2,9 @@ using PackCall.Core.Exceptions;
 
 namespace PackCall.Core.Channels;
 
-// Реестр каналов: при первом обращении обнаруживает стратегии в сборке Core, имена сравниваются Ordinal.
+/// <summary>
+/// Предоставляет реестр каналов: при первом обращении обнаруживает стратегии сборки Core и разрешает канал по имени со сравнением Ordinal.
+/// </summary>
 public static class ChannelRegistry
 {
     private static readonly object Gate = new();
@@ -60,6 +62,7 @@ public static class ChannelRegistry
         return name;
     }
 
+    /// <summary>Снимает пробный канал с регистрации в реестре при освобождении.</summary>
     private sealed class Registration(string? name) : IDisposable
     {
         public void Dispose()

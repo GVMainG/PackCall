@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 
 namespace PackCall.Core.Entities;
 
+/// <summary>Перечисляет состояния доставки с зафиксированными целыми значениями для контракта C# и Python.</summary>
 public enum DeliveryStatus
 {
     Failed = -1,

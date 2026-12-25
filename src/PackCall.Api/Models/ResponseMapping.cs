@@ -3,6 +3,7 @@ using PackCall.Core.Entities;
 
 namespace PackCall.Api.Models;
 
+/// <summary>Преобразует доменные сущности и страницы результатов в модели ответов API.</summary>
 internal static class ResponseMapping
 {
     public static CampaignResponse ToResponse(this Campaign campaign) => new(

@@ -1,6 +1,6 @@
 namespace PackCall.Core.Sending;
 
-// Keyed-маркер готовности пары; модуль публикует его под своим OperatorKey.
+/// <summary>Определяет маркер готовности пары канал/оператор, публикуемый модулем под своим ключом.</summary>
 public interface IOperatorReadiness
 {
     bool IsReady { get; }

@@ -15,6 +15,7 @@ public sealed record MeasurementOptions
     }
 }
 
+/// <summary>Фиксирует действующие настройки воркера для метаданных сессии измерений.</summary>
 public sealed record EffectiveMeasurementSettings(
     int Parallelism, int BatchSize, double LockDurationSeconds,
     double RecoveryIntervalSeconds, double IdleDelaySeconds, double ErrorDelaySeconds,

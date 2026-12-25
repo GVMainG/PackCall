@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Design;
 
 namespace PackCall.Infrastructure
 {
+    /// <summary>Создаёт AppDbContext во время проектирования для миграций EF Core.</summary>
     public sealed class AppDbContextFactory : IDesignTimeDbContextFactory<AppDbContext>
     {
         public AppDbContext CreateDbContext(string[] args)

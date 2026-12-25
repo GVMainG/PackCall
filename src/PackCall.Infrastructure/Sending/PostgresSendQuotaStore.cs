@@ -5,6 +5,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Infrastructure.Sending;
 
+/// <summary>Выдаёт разрешения на отправку и паузы квоты в PostgreSQL по часам базы данных.</summary>
 public sealed class PostgresSendQuotaStore(IDbContextFactory<AppDbContext> factory) : ISendQuotaStore
 {
     public async Task WaitForPermitAsync(long quotaId, TimeSpan interval, CancellationToken ct)

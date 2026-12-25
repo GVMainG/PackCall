@@ -4,6 +4,7 @@ using PackCall.Core.Exceptions;
 
 namespace PackCall.Core.Channels;
 
+/// <summary>Описывает канал email: нормализует адрес в нижний регистр и не ограничивает текст сообщения.</summary>
 public sealed class EmailChannel : IChannel
 {
     public string Name => ContactChannel.Email;

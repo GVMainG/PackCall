@@ -1,6 +1,6 @@
 namespace PackCall.Core.Sending;
 
-// Ключ-пара для Keyed DI: value-equality различает операторов одного канала.
+/// <summary>Определяет ключ пары канал/имя для Keyed DI с равенством по значению.</summary>
 public readonly record struct OperatorKey(string Channel, string Name)
 {
     public override string ToString() => $"{Channel}/{Name}";

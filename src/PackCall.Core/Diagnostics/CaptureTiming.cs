@@ -6,6 +6,7 @@ namespace PackCall.Core.Diagnostics;
 /// <summary>Временные слабые ссылки не хранятся в сущностях и не экспортируются как идентификаторы.</summary>
 public static class CaptureTiming
 {
+    /// <summary>Хранит поставщика времени и метку момента для расчёта ожидания доставки.</summary>
     private sealed record Stamp(TimeProvider Time, long Timestamp);
     private static readonly ConditionalWeakTable<Delivery, Stamp> Times = new();
 

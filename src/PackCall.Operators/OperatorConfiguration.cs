@@ -6,9 +6,12 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators;
 
+/// <summary>Хранит значение конфигурации и полный ключ пути, откуда оно прочитано.</summary>
 internal readonly record struct OperatorConfigurationValue(string? Value, string Key);
 
-// Каноническая секция — Operators:<channel>:<name>; три коротких пути принадлежат только встроенным парам.
+/// <summary>
+/// Читает настройки операторов из канонической секции Operators:&lt;channel&gt;:&lt;name&gt; и legacy-псевдонимов и выявляет конфликты между ними. Короткие legacy-пути принадлежат только встроенным парам.
+/// </summary>
 internal static class OperatorConfiguration
 {
     private static readonly IReadOnlyDictionary<OperatorKey, string> LegacyAliases =

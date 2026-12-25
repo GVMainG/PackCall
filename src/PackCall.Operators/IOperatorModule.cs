@@ -6,13 +6,16 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators;
 
-// Неизменяемый результат описания маршрута: включённость, безопасный профиль измерений и потребность в изоляции.
+/// <summary>Описывает маршрут модуля: включённость, безопасный профиль измерений и потребность в изоляции.</summary>
 public sealed record OperatorRouteDescription(bool Enabled, OperatorMeasurementProfile? MeasurementProfile,
     bool RequiresIsolation = false)
 {
     public static OperatorRouteDescription Disabled { get; } = new(false, null);
 }
 
+/// <summary>
+/// Определяет модуль оператора: ключ пары, разрешённые окружения, описание маршрута и регистрацию зависимостей воркера.
+/// </summary>
 public interface IOperatorModule
 {
     OperatorKey Key { get; }

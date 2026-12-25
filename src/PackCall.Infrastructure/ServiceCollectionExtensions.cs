@@ -11,6 +11,9 @@ using PackCall.Infrastructure.Sending;
 
 namespace PackCall.Infrastructure
 {
+    /// <summary>
+    /// Регистрирует сервисы инфраструктуры в DI: хранилище, репозитории, управление кампаниями и обработку доставок.
+    /// </summary>
     public static class ServiceCollectionExtensions
     {
         public static IServiceCollection AddStorage(this IServiceCollection services, string connectionString)

@@ -77,6 +77,7 @@ public sealed record CreateCampaignRequest : IValidatableObject
         names.Count == 1 ? names[0] : $"{string.Join(", ", names.Take(names.Count - 1))} и {names[^1]}";
 }
 
+/// <summary>Проверяет длину строки в скалярных значениях Unicode, чтобы суррогатные пары считались одним символом.</summary>
 file sealed class UnicodeStringLengthAttribute(int maximumLength) : StringLengthAttribute(maximumLength)
 {
     public override bool IsValid(object? value)

@@ -10,6 +10,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators.Telegram.TelegramBot;
 
+/// <summary>Отправляет сообщения через Telegram Bot API с соблюдением квоты и обработкой ограничений частоты.</summary>
 public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? allowedChatId = null, ILogger<TelegramSender>? logger = null)
     : IMessageSender, IDisposable
 {

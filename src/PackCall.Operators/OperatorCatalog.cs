@@ -5,10 +5,14 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators;
 
-// Владелец канального ключа, зарегистрированного в Worker: только его набор захватывает legacy NULL.
+/// <summary>
+/// Определяет пару-владельца канального ключа, зарегистрированного в Worker: только его набор захватывает legacy NULL.
+/// </summary>
 internal sealed record LegacyChannelOwner(OperatorKey Owner);
 
-// Агрегирует DI-регистрации маршрутов: дубль пары от оркестратора и обёртки не удваивает операторов.
+/// <summary>
+/// Агрегирует DI-регистрации маршрутов в каталог без дублей пар и с проверкой единственности legacy-владельцев.
+/// </summary>
 internal sealed class OperatorCatalog : IOperatorCatalog
 {
     private readonly Dictionary<string, OperatorKey> _legacyOwners;
@@ -41,6 +45,7 @@ internal sealed class OperatorCatalog : IOperatorCatalog
         _legacyOwners.TryGetValue(channel, out var owner) ? owner : null;
 }
 
+/// <summary>Добавляет в коллекцию DI маршруты операторов и владельцев legacy-канальных ключей.</summary>
 public static class OperatorCatalogExtensions
 {
     // Пару добавляют оркестратор и тестовые обёртки потребителей; legacy-ключ публикует только зарегистрировавший его модуль.

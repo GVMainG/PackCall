@@ -3,6 +3,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Infrastructure.Sending;
 
+/// <summary>Определяет наличие оператора и готовность пары по keyed-регистрациям IMessageSender и IOperatorReadiness.</summary>
 internal sealed class KeyedChannelOperatorAvailability(
     IServiceProviderIsKeyedService services, IServiceProvider provider)
     : IChannelOperatorAvailability

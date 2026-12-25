@@ -6,6 +6,9 @@ using Serilog;
 
 namespace PackCall.Infrastructure.Hosting;
 
+/// <summary>
+/// Предоставляет общие операции запуска хостов: загрузку конфигурации, строку подключения, логирование и шлюз схемы.
+/// </summary>
 public static class PackCallHosting
 {
     public static void LoadConfiguration(ConfigurationManager configuration, string environment, string[] args)

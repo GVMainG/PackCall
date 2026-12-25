@@ -4,7 +4,9 @@ using PackCall.Core.Exceptions;
 
 namespace PackCall.Api.Middleware;
 
-// Преобразует ожидаемые ошибки операций в ProblemDetails, а остальные оставляет обработчику ASP.NET Core.
+/// <summary>
+/// Преобразует ожидаемые ошибки доменных операций в ответы ProblemDetails с подходящим HTTP-статусом, а остальные оставляет обработчику ASP.NET Core.
+/// </summary>
 internal sealed class ApiExceptionHandler(Serilog.ILogger logger) : IExceptionHandler
 {
     private readonly Serilog.ILogger _logger = logger.ForContext<ApiExceptionHandler>();

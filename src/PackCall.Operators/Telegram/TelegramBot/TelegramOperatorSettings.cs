@@ -5,6 +5,7 @@ using PackCall.Core.Hosting;
 
 namespace PackCall.Operators.Telegram.TelegramBot;
 
+/// <summary>Хранит настройки оператора Telegram: фиктивный эндпоинт для test или идентификатор живого чата для prod.</summary>
 public sealed class TelegramOperatorSettings
 {
     private const string OfficialBaseUrl = "https://api.telegram.org";

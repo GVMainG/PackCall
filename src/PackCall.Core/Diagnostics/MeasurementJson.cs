@@ -2,6 +2,7 @@ using System.Text.Json;
 
 namespace PackCall.Core.Diagnostics;
 
+/// <summary>Сериализует интервал измерений в JSON контракта версии 1 с именами snake_case.</summary>
 public static class MeasurementJson
 {
     public static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };

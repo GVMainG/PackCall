@@ -3,6 +3,9 @@ using PackCall.Core.Journaling;
 
 namespace PackCall.Infrastructure.Journaling;
 
+/// <summary>
+/// Хранит запись журнала о смене статуса доставки: прежний и новый статусы, воркер, момент и результат оператора.
+/// </summary>
 internal sealed class DeliveryStatusJournalRecord
 {
     private DeliveryStatusJournalRecord()

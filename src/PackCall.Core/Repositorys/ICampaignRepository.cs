@@ -2,6 +2,7 @@ using PackCall.Core.Entities;
 
 namespace PackCall.Core.Repositorys
 {
+    /// <summary>Определяет операции хранилища кампаний: чтение, создание со снимком, смену статусов и удаление.</summary>
     public interface ICampaignRepository
     {
         Task<Campaign?> GetAsync(Guid id, CancellationToken ct);
@@ -32,6 +33,7 @@ namespace PackCall.Core.Repositorys
         Task DeleteIfFormingAsync(Guid id, CancellationToken ct);
     }
 
+    /// <summary>Перечисляет исходы удаления неактивной кампании: не найдена, удалена, ещё активна.</summary>
     public enum CampaignDeleteResult
     {
         NotFound,

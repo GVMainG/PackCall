@@ -6,6 +6,7 @@ using System.Text.Json;
 
 namespace PackCall.Infrastructure.Hosting;
 
+/// <summary>Регистрирует хост измерений в DI по секции конфигурации PerformanceMeasurement.</summary>
 public static class MeasurementHosting
 {
     public static IServiceCollection AddPerformanceMeasurement(this IServiceCollection services, IConfiguration configuration,
@@ -38,6 +39,9 @@ public static class MeasurementHosting
     }
 }
 
+/// <summary>
+/// Периодически пишет интервалы измерений и снимки среды выполнения в файлы с маркерами готовности и остановки.
+/// </summary>
 public sealed class MeasurementHost : IHostedService, IDisposable
 {
     private readonly MeasurementOptions _options;

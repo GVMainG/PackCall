@@ -6,8 +6,10 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators.Email;
 
+/// <summary>Перечисляет режимы тестового отправителя: внутрипроцессный и по HTTP.</summary>
 public enum TestSenderMode { Inprocess, Http }
 
+/// <summary>Хранит настройки тестового email-оператора: режим, симуляцию ошибок, URL и таймаут.</summary>
 public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErrors, Uri? OperatorUrl = null, TimeSpan? Timeout = null)
 {
     public static TestOperatorSettings Parse(IConfiguration configuration, PackCallEnvironment environment)

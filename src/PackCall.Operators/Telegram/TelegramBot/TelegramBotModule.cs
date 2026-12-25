@@ -7,6 +7,9 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators.Telegram.TelegramBot;
 
+/// <summary>
+/// Описывает и регистрирует оператор telegram/telegram-bot: фиктивный эндпоинт в test и живой Bot API в prod.
+/// </summary>
 public sealed class TelegramBotModule : IOperatorModule
 {
     private static readonly TimeSpan QuotaInterval = TimeSpan.FromMilliseconds(33.5);
@@ -79,6 +82,9 @@ public sealed class TelegramBotModule : IOperatorModule
     }
 }
 
+/// <summary>
+/// Подготавливает живой Telegram-эндпоинт перед первым захватом: проверяет токен и однократно выполняет getMe.
+/// </summary>
 internal sealed class TelegramWorkerInitializer(TelegramOperatorSettings settings, IConfiguration configuration,
     Func<Uri, CancellationToken, Task<long>> getMe) : IWorkerOperatorInitializer, IOperatorReadiness
 {
@@ -106,6 +112,7 @@ internal sealed class TelegramWorkerInitializer(TelegramOperatorSettings setting
     }
 }
 
+/// <summary>Регистрирует отправители Telegram в DI под канальным ключом и ключом пары оператора.</summary>
 internal static class TelegramOperatorRegistrationExtensions
 {
     internal static IServiceCollection AddTelegramOperatorCore(this IServiceCollection services, TelegramOperatorSettings settings,

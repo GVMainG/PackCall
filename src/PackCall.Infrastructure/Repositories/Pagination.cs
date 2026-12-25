@@ -4,6 +4,7 @@ using PackCall.Core;
 
 namespace PackCall.Infrastructure.Repositories;
 
+/// <summary>Читает страницу запроса в порядке Id и вычисляет смещение с защитой от переполнения.</summary>
 internal static class Pagination
 {
     public static async Task<PageResult<T>> ReadPageAsync<T>(

@@ -2,9 +2,15 @@ using System.Diagnostics.Metrics;
 
 namespace PackCall.Core.Diagnostics;
 
+/// <summary>Определяет ключ серии метрик: код метрики, исход и назначение.</summary>
 public readonly record struct SeriesKey(int Metric, Outcome Outcome, Purpose Purpose);
+/// <summary>Фиксирует приращение счётчика за интервал и накопительный итог.</summary>
 public sealed record CounterWindow(long Delta, long Cumulative);
+/// <summary>Фиксирует снимок гистограммы: корзины, число замеров, сумму, минимум и максимум.</summary>
 public sealed record HistogramWindow(long[] Buckets, long Count, double Sum, double? Min, double? Max);
+/// <summary>
+/// Фиксирует интервал измерений: идентификаторы сессии и экземпляра, границы, счётчики и гистограммы.
+/// </summary>
 public sealed record MeasurementWindow(Guid SessionId, Guid InstanceId, long Sequence,
     DateTimeOffset StartUtc, DateTimeOffset EndUtc, double DurationSeconds,
     double ElapsedStartSeconds, double ElapsedEndSeconds, bool Partial, bool ClockJump,
@@ -120,6 +126,7 @@ public sealed class MeasurementCollector : IDisposable
         return result.ToArray();
     }
 
+    /// <summary>Накапливает замеры длительности в экспоненциальных корзинах с суммой, минимумом и максимумом.</summary>
     private sealed class Histogram
     {
         private readonly long[] _buckets = new long[Bounds.Count + 1];

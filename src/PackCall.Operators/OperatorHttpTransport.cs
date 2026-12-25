@@ -2,6 +2,9 @@ using System.Text.Json;
 
 namespace PackCall.Operators;
 
+/// <summary>
+/// Отправляет HTTP-запросы тестовых операторов с таймаутом и лимитом ответа, переводя сбои в тестовые исключения.
+/// </summary>
 internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool useProxy = true) : IDisposable
 {
     private const int MaximumResponseBytes = 4096;

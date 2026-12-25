@@ -3,6 +3,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Core.Repositorys
 {
+    /// <summary>Определяет операции хранилища доставок: формирование из снимка, захват с закреплением и завершение.</summary>
     public interface IDeliveryRepository
     {
         /// <summary>Атомарно записывает доставки по снимку кампании в Forming и возвращает число вставок.</summary>

@@ -4,6 +4,7 @@ using PackCall.Core.Exceptions;
 
 namespace PackCall.Core.Channels;
 
+/// <summary>Описывает канал telegram: нормализует chat ID к целому числу и ограничивает сообщение 4096 символами.</summary>
 public sealed class TelegramChannel : IChannel
 {
     public string Name => ContactChannel.Telegram;

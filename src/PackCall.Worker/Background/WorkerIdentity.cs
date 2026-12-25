@@ -1,5 +1,6 @@
 namespace PackCall.Worker.Background;
 
+/// <summary>Хранит идентификатор воркера, составленный из имени хоста и GUID.</summary>
 public sealed record WorkerIdentity(string Id)
 {
     internal static string CreateId()

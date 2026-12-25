@@ -9,12 +9,15 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators;
 
-// Включённые пары операторов; публикуются после успешного описания маршрутов.
+/// <summary>Содержит ключи включённых пар операторов, опубликованные после описания маршрутов.</summary>
 public sealed class ConfiguredOperators(IReadOnlyList<OperatorKey> keys)
 {
     public IReadOnlyList<OperatorKey> Keys { get; } = keys;
 }
 
+/// <summary>
+/// Обнаруживает модули операторов, проверяет их конфигурацию и регистрирует маршруты и зависимости воркера в DI.
+/// </summary>
 public static class OperatorModules
 {
     // API строит только каталог известных и включённых маршрутов, без регистрации отправителей.

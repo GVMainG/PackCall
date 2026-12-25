@@ -1,6 +1,6 @@
 namespace PackCall.Core.Channels;
 
-// Стратегия канала: имя, нормализация адреса и проверка текста сообщения.
+/// <summary>Определяет стратегию канала: имя, нормализацию адреса и проверку текста сообщения.</summary>
 public interface IChannel
 {
     string Name { get; }

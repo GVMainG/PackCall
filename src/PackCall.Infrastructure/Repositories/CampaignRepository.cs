@@ -6,6 +6,7 @@ using PackCall.Core.Repositorys;
 
 namespace PackCall.Infrastructure.Repositories;
 
+/// <summary>Реализует хранилище кампаний в PostgreSQL: атомарное создание со снимком и условные смены статусов.</summary>
 public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory<AppDbContext> factory) : ICampaignRepository
 {
     public Task<Campaign?> GetAsync(Guid id, CancellationToken ct) =>

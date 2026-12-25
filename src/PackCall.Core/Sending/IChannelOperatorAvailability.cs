@@ -1,5 +1,6 @@
 namespace PackCall.Core.Sending;
 
+/// <summary>Определяет наличие оператора у канала и готовность точной пары канал/оператор к обслуживанию.</summary>
 public interface IChannelOperatorAvailability
 {
     bool HasOperator(string channel);

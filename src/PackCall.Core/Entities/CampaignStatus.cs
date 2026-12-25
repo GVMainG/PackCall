@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 
 namespace PackCall.Core.Entities;
 
+/// <summary>Перечисляет состояния жизненного цикла кампании с зафиксированными целыми значениями.</summary>
 public enum CampaignStatus
 {
     Draft = 0,

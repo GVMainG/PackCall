@@ -6,7 +6,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Infrastructure.Repositories;
 
-// Здесь PostgreSQL координирует захват, возврат и фиксацию результата между несколькими воркерами.
+/// <summary>Реализует хранилище доставок в PostgreSQL: захват, возврат и фиксацию результата между воркерами.</summary>
 public sealed class DeliveryRepository(
     AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory, IOperatorCatalog catalog,
     IChannelOperatorAvailability availability) : IDeliveryRepository

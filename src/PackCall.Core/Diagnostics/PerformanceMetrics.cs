@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 
 namespace PackCall.Core.Diagnostics;
 
+/// <summary>Перечисляет операции, длительность которых измеряет гистограмма duration.</summary>
 public enum Operation
 {
     CaptureStorage, CaptureTotal, BatchWait, LeaseCheck, ProcessingTotal,
@@ -9,6 +10,7 @@ public enum Operation
     RecoveryStorage, RecoveryTotal
 }
 
+/// <summary>Перечисляет исходы операций и событий для меток метрик.</summary>
 public enum Outcome
 {
     Success, Error, Cancelled, Accepted, Rejected, Validation, Service, Protocol,
@@ -17,7 +19,9 @@ public enum Outcome
     Sent, Failed, Host, Lease, Deferred
 }
 
+/// <summary>Перечисляет назначения обработки для меток метрик: захват, терминал, восстановление и пауза.</summary>
 public enum Purpose { None, Capture, Terminal, Recovery, Pause }
+/// <summary>Перечисляет счётные события конвейера обработки доставок.</summary>
 public enum Event
 {
     TerminalApplied, ProcessingFinished, OperatorFinished, ResultFinished,

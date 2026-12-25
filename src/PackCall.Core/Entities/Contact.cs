@@ -3,6 +3,7 @@ using PackCall.Core.Exceptions;
 
 namespace PackCall.Core.Entities;
 
+/// <summary>Хранит контакт с адресами по каналам и допускает не более одного адреса на канал.</summary>
 public sealed class Contact
 {
     private readonly List<ContactChannel> _channels = new();

@@ -8,6 +8,9 @@ using PackCall.Core.Channels;
 
 namespace PackCall.Api.OpenApi;
 
+/// <summary>
+/// Настраивает OpenAPI-контракт PackCall: перечисление каналов из реестра и заголовок Location у создания кампании.
+/// </summary>
 public static class PackCallOpenApi
 {
     // Трансформеры контракта: enum channels из реестра и заголовок Location у создания кампании.
