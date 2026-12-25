@@ -6,6 +6,9 @@ namespace PackCall.Infrastructure.Hosting;
 /// <summary>Единственный разбор окружения и связанных ключей конфигурации вне Core.</summary>
 public static class PackCallConfiguration
 {
+    /// <summary>
+    /// Разбирает окружение из PACKCALL_ENVIRONMENT; некорректное значение даёт PackCallConfigurationException.
+    /// </summary>
     public static PackCallEnvironment ParseEnvironment(IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
@@ -19,6 +22,7 @@ public static class PackCallConfiguration
         return environment;
     }
 
+    /// <summary>Разбирает строку test или prod в окружение; иначе возвращает false.</summary>
     public static bool TryParse(string? value, out PackCallEnvironment environment)
     {
         switch (value?.Trim().ToLowerInvariant())
@@ -35,6 +39,7 @@ public static class PackCallConfiguration
         }
     }
 
+    /// <summary>Возвращает имя окружения test или prod; неизвестное значение даёт ArgumentOutOfRangeException.</summary>
     public static string Name(PackCallEnvironment environment) => environment switch
     {
         PackCallEnvironment.Test => "test",

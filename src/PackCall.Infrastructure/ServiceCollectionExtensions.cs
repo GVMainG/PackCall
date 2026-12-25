@@ -16,6 +16,7 @@ namespace PackCall.Infrastructure
     /// </summary>
     public static class ServiceCollectionExtensions
     {
+        /// <summary>Регистрирует фабрику AppDbContext и хранилище квоты отправки для PostgreSQL.</summary>
         public static IServiceCollection AddStorage(this IServiceCollection services, string connectionString)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
@@ -25,6 +26,7 @@ namespace PackCall.Infrastructure
             return services;
         }
 
+        /// <summary>Регистрирует репозитории кампаний, контактов и доставок вместе с наличием операторов.</summary>
         private static IServiceCollection AddRepositories(this IServiceCollection services)
         {
             // Конструктор DeliveryRepository требует availability: регистрация на уровне репозиториев
@@ -36,9 +38,11 @@ namespace PackCall.Infrastructure
                 .AddScoped<IDeliveryRepository, DeliveryRepository>();
         }
 
+        /// <summary>Регистрирует репозитории и сервис управления кампаниями.</summary>
         public static IServiceCollection AddCampaignManagement(this IServiceCollection services) => services
             .AddRepositories().AddScoped<ICampaignService, CampaignService>();
 
+        /// <summary>Регистрирует сервис обработки доставок, журнал, часы закрепления и выбор отправителя.</summary>
         public static IServiceCollection AddDeliveryProcessing(this IServiceCollection services) => services
             .AddRepositories()
             .AddScoped<DeliveryProcessingService>(provider => new DeliveryProcessingService(

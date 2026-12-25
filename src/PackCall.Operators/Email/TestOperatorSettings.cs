@@ -12,6 +12,7 @@ public enum TestSenderMode { Inprocess, Http }
 /// <summary>Хранит настройки тестового email-оператора: режим, симуляцию ошибок, URL и таймаут.</summary>
 public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErrors, Uri? OperatorUrl = null, TimeSpan? Timeout = null)
 {
+    /// <summary>Разбирает режим тестового отправителя; prod и некорректный режим дают PackCallConfigurationException.</summary>
     public static TestOperatorSettings Parse(IConfiguration configuration, PackCallEnvironment environment)
     {
         if (environment == PackCallEnvironment.Prod)
@@ -25,7 +26,8 @@ public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErro
         return ParseLegacy(configuration, mode);
     }
 
-    // Только адаптер Email читает переходные TEST_*; в prod они запрещены, опечатка режима останавливает запуск.
+    /// <summary>Читает переходный режим TEST_SENDER_MODE или null; в prod он запрещён.</summary>
+    /// <remarks>Переходные TEST_* читает только адаптер Email; опечатка режима останавливает запуск.</remarks>
     internal static string? LegacySenderMode(IConfiguration configuration, PackCallEnvironment environment)
     {
         if (environment == PackCallEnvironment.Prod && configuration["TEST_SENDER_MODE"] is not null)
@@ -42,6 +44,9 @@ public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErro
         };
     }
 
+    /// <summary>
+    /// Разбирает настройки по ключу пары и режиму; некорректные значения дают PackCallConfigurationException.
+    /// </summary>
     internal static TestOperatorSettings Parse(IConfiguration configuration, OperatorKey key, TestSenderMode mode)
     {
         var simulateValue = OperatorConfiguration.GetValue(configuration, key, "SimulateErrors", "TEST_SIMULATE_ERRORS");
@@ -67,6 +72,7 @@ public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErro
             TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(seconds * 1000))));
     }
 
+    /// <summary>Разбирает настройки из переходных ключей TEST_* для заданного режима.</summary>
     private static TestOperatorSettings ParseLegacy(IConfiguration configuration, TestSenderMode mode)
     {
         var rawBool = configuration["TEST_SIMULATE_ERRORS"];
@@ -87,9 +93,11 @@ public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErro
         return new(mode, simulate, url, TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(seconds * 1000))));
     }
 
+    /// <summary>Строит профиль измерений из режима, таймаута и симуляции ошибок.</summary>
     internal OperatorMeasurementProfile ToMeasurementProfile() =>
         new(Mode == TestSenderMode.Http ? "http" : "inprocess",
             Timeout is { } timeout && timeout > TimeSpan.Zero ? timeout : TimeSpan.FromSeconds(5), SimulateErrors);
 
+    /// <summary>Создаёт исключение некорректного ключа конфигурации.</summary>
     private static PackCallConfigurationException Invalid(string key) => new($"{key}: invalid or missing configuration.");
 }

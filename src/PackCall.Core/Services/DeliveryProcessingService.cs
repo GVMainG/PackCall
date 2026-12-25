@@ -48,6 +48,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             () => CaptureCoreAsync(batchSize, workerId, lockDuration, ct, allowed), time: _time);
     }
 
+    /// <summary>Захватывает пакет доставок, проверяя параметры, и записывает захват в журнал.</summary>
     private async Task<IReadOnlyList<Delivery>> CaptureCoreAsync(
         int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, IReadOnlySet<OperatorKey>? allowed)
     {
@@ -214,6 +215,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         return MeasuredOperation.Run(Operation.RecoveryTotal, () => ReleaseExpiredCoreAsync(ct), time: _time);
     }
 
+    /// <summary>Возвращает истёкшие закрепления в очередь, записывает возврат в журнал и завершает кампании.</summary>
     private async Task<int> ReleaseExpiredCoreAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -253,6 +255,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         return MeasuredOperation.Run(Operation.CampaignCheck, () => CompleteCampaignCoreAsync(campaignId, ct), time: _time);
     }
 
+    /// <summary>Завершает запущенную кампанию без незавершённых доставок и возвращает признак завершения.</summary>
     private async Task<bool> CompleteCampaignCoreAsync(Guid campaignId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -275,6 +278,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         return applied;
     }
 
+    /// <summary>Добавляет запись в журнал с замером длительности операции.</summary>
     private Task AppendMeasuredAsync(StatusChangeEntry entry, CancellationToken ct, Purpose purpose) =>
         MeasuredOperation.Run(Operation.JournalAppend, () => _journal.AppendAsync(entry, ct),
             Event.JournalFinished, purpose, _time);

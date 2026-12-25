@@ -13,6 +13,7 @@ namespace PackCall.Infrastructure.Migrations
     [DbContext(typeof(AppDbContext))]
     partial class AppDbContextModelSnapshot : ModelSnapshot
     {
+        /// <summary>Строит снимок модели EF Core для сравнения схемы при миграциях.</summary>
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618

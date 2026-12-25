@@ -19,6 +19,7 @@ namespace PackCall.Infrastructure
         public DbSet<Delivery> Deliveries { get; set; } = null!;
         internal DbSet<DeliveryStatusJournalRecord> DeliveryStatusJournal => Set<DeliveryStatusJournalRecord>();
 
+        /// <summary>Настраивает сопоставление сущностей, индексы и служебные таблицы схемы PostgreSQL.</summary>
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);

@@ -14,6 +14,7 @@ public sealed class RuntimeSampler(Guid sessionId, Guid processInstanceId, TimeP
     private double? _lastElapsedEnd;
     public Guid InstanceId => _instanceId;
 
+    /// <summary>Собирает JSON-снимок метрик процесса и среды выполнения с признаком качества.</summary>
     public byte[] Collect(double periodSeconds = 5, double lagSeconds = 0)
     {
         var start = _time.GetTimestamp();

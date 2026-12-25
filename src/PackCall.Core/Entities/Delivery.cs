@@ -56,6 +56,9 @@ public sealed class Delivery
     /// </summary>
     public void StatusFromInProgressToFailed(DateTime now) => Complete(DeliveryStatus.Failed, now);
 
+    /// <summary>
+    /// Переводит доставку в конечный статус, очищая закрепление; бросает InvalidStatusTransitionException при запрете.
+    /// </summary>
     private void Complete(DeliveryStatus target, DateTime now)
     {
         if (!DeliveryStatusTransitions.CanTransition(DeliveryStatus, target))

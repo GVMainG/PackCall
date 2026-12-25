@@ -7,6 +7,7 @@ namespace PackCall.Infrastructure.Repositories;
 /// <summary>Читает страницу запроса в порядке Id и вычисляет смещение с защитой от переполнения.</summary>
 internal static class Pagination
 {
+    /// <summary>Читает страницу запроса в порядке Id с общим числом элементов.</summary>
     public static async Task<PageResult<T>> ReadPageAsync<T>(
         IQueryable<T> query, Expression<Func<T, Guid>> id, int pageNumber, int pageSize, CancellationToken ct)
     {
@@ -16,6 +17,7 @@ internal static class Pagination
         return new PageResult<T>(items, totalCount);
     }
 
+    /// <summary>Вычисляет смещение страницы; переполнение даёт ArgumentOutOfRangeException.</summary>
     public static int GetOffset(int pageNumber, int pageSize)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);

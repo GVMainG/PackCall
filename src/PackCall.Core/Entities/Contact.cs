@@ -21,6 +21,7 @@ public sealed class Contact
     [NotMapped]
     public string Email => _channels.Single(c => c.Channel == ContactChannel.Email).Address;
 
+    /// <summary>Создаёт контакт с адресами каналов и датами создания.</summary>
     public static Contact Create(IEnumerable<(string Channel, string? Address)> addresses, DateTime now)
     {
         var contact = new Contact { Id = Guid.NewGuid(), CreatedAt = now };
@@ -28,6 +29,9 @@ public sealed class Contact
         return contact;
     }
 
+    /// <summary>
+    /// Заменяет адреса каналов контакта; бросает ContactValidationException при пустом наборе или повторе канала.
+    /// </summary>
     public void ReplaceAddresses(IEnumerable<(string Channel, string? Address)> addresses, DateTime now)
     {
         if (addresses is null)

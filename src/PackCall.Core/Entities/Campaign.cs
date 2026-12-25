@@ -20,6 +20,7 @@ public sealed class Campaign
 
     private Campaign() { }
 
+    /// <summary>Создаёт кампанию в статусе черновика с новым идентификатором и датами создания.</summary>
     public static Campaign Create(string name, string messageText)
     {
         var now = DateTime.UtcNow;
@@ -37,6 +38,7 @@ public sealed class Campaign
         return result;
     }
 
+    /// <summary>Изменяет название и текст черновика; для нечерновика бросает InvalidOperationException.</summary>
     public void UpdateDetails(string name, string messageText, DateTime now)
     {
         if (Status != CampaignStatus.Draft)
@@ -139,6 +141,7 @@ public sealed class Campaign
         UpdatedAt = now;
     }
 
+    /// <summary>Проверяет допустимость перехода статуса и бросает InvalidStatusTransitionException при запрете.</summary>
     private void EnsureTransition(CampaignStatus target)
     {
         if (!CampaignStatusTransitions.CanTransition(Status, target))

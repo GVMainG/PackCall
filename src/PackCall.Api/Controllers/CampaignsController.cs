@@ -182,6 +182,7 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
         return Ok(page.ToResponse(pageNumber, pageSize, delivery => delivery.ToResponse()));
     }
 
+    /// <summary>Применяет переход статуса кампании и возвращает её актуальное состояние в ответе 200.</summary>
     private async Task<ActionResult<CampaignResponse>> ApplyTransitionAsync(
         Func<Guid, CancellationToken, Task<Campaign>> transition, Guid id, CancellationToken ct)
     {

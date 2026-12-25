@@ -11,6 +11,7 @@ public sealed class DeliveryRepository(
     AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory, IOperatorCatalog catalog,
     IChannelOperatorAvailability availability) : IDeliveryRepository
 {
+    /// <inheritdoc/>
     public async Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct)
     {
         await using var context = await contextFactory.CreateDbContextAsync(ct);
@@ -41,13 +42,16 @@ public sealed class DeliveryRepository(
         return inserted;
     }
 
+    /// <inheritdoc/>
     public Task<Delivery?> Get(Guid id, CancellationToken ct) =>
         dbContext.Deliveries.SingleOrDefaultAsync(delivery => delivery.Id == id, ct);
 
+    /// <inheritdoc/>
     public Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct) =>
         Pagination.ReadPageAsync(dbContext.Deliveries.AsNoTracking().Where(delivery => delivery.CampaignId == campaignId),
             delivery => delivery.Id, pageNumber, pageSize, ct);
 
+    /// <inheritdoc/>
     public async Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
         int batchSize,
         string workerId,
@@ -120,6 +124,7 @@ public sealed class DeliveryRepository(
             .ToListAsync(ct);
     }
 
+    /// <inheritdoc/>
     public async Task<bool> DeferCapturedAsync(
         Guid deliveryId, string workerId, DateTime lockExpiresAt, TimeSpan retryAfter, CancellationToken ct)
     {
@@ -137,6 +142,7 @@ public sealed class DeliveryRepository(
         return updated == 1;
     }
 
+    /// <inheritdoc/>
     public async Task<IReadOnlyList<Delivery>> ReleaseExpiredLocksAsync(
         CancellationToken ct)
     {
@@ -169,6 +175,7 @@ public sealed class DeliveryRepository(
             .ToListAsync(ct);
     }
 
+    /// <inheritdoc/>
     public async Task<Delivery?> ReleaseCapturedAsync(
         Guid deliveryId, string workerId, DateTime lockExpiresAt, DateTime now, CancellationToken ct)
     {
@@ -187,6 +194,7 @@ public sealed class DeliveryRepository(
         return released.SingleOrDefault();
     }
 
+    /// <inheritdoc/>
     public async Task<bool> TryCompleteAsync(
         Delivery delivery, string? workerId, DateTime? lockExpiresAt, CancellationToken ct)
     {
@@ -220,6 +228,7 @@ public sealed class DeliveryRepository(
         return affected == 1;
     }
 
+    /// <inheritdoc/>
     public Task<bool> HasPendingDeliveriesAsync(Guid campaignId, CancellationToken ct) =>
         dbContext.Deliveries.AnyAsync(
             delivery => delivery.CampaignId == campaignId &&

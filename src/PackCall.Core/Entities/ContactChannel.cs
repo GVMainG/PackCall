@@ -17,6 +17,9 @@ public sealed class ContactChannel
     public string Address { get; private set; } = null!;
     public Contact Contact { get; private set; } = null!;
 
+    /// <summary>
+    /// Создаёт адрес канала, нормализуя его через реестр; некорректный адрес даёт ContactValidationException.
+    /// </summary>
     internal static ContactChannel Create(string channel, string? address)
     {
         var normalized = ChannelRegistry.Resolve(channel).NormalizeAddress(address);
@@ -25,5 +28,6 @@ public sealed class ContactChannel
         return new ContactChannel { Channel = channel, Address = normalized };
     }
 
+    /// <summary>Заменяет адрес на проверенный адрес из другого экземпляра.</summary>
     internal void UpdateAddress(ContactChannel validated) => Address = validated.Address;
 }

@@ -8,6 +8,9 @@ public sealed record MeasurementOptions
     public string OutputDirectory { get; init; } = "";
     public TimeSpan Interval { get; init; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// Проверяет настройки включённого сбора; бросает ArgumentException при незаполненных полях или неположительном интервале.
+    /// </summary>
     public void Validate()
     {
         if (Enabled && (SessionId == Guid.Empty || string.IsNullOrWhiteSpace(OutputDirectory) || Interval <= TimeSpan.Zero))

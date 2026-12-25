@@ -11,6 +11,9 @@ internal sealed class ApiExceptionHandler(Serilog.ILogger logger) : IExceptionHa
 {
     private readonly Serilog.ILogger _logger = logger.ForContext<ApiExceptionHandler>();
 
+    /// <summary>
+    /// Преобразует ожидаемые доменные ошибки в ответ ProblemDetails; для неизвестных исключений возвращает false.
+    /// </summary>
     public async ValueTask<bool> TryHandleAsync(
         HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
     {

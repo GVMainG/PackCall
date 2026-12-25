@@ -11,6 +11,7 @@ namespace PackCall.Infrastructure.Hosting;
 /// </summary>
 public static class PackCallHosting
 {
+    /// <summary>Загружает конфигурацию из JSON, переменных окружения и аргументов командной строки.</summary>
     public static void LoadConfiguration(ConfigurationManager configuration, string environment, string[] args)
     {
         configuration.Sources.Clear();
@@ -22,6 +23,7 @@ public static class PackCallHosting
             .AddEnvironmentVariables().AddCommandLine(args);
     }
 
+    /// <summary>Возвращает строку подключения Postgres; пустое значение даёт InvalidOperationException.</summary>
     public static string ConnectionString(IConfiguration configuration)
     {
         var value = configuration.GetConnectionString("Postgres");
@@ -30,6 +32,7 @@ public static class PackCallHosting
         return value;
     }
 
+    /// <summary>Настраивает Serilog из конфигурации с метками приложения и воркера.</summary>
     public static IServiceCollection AddPackCallLogging(this IServiceCollection services, IConfiguration configuration,
         string application, string? workerId = null)
     {
@@ -38,6 +41,7 @@ public static class PackCallHosting
         return services;
     }
 
+    /// <summary>Регистрирует шлюз схемы и последовательный запуск служб хоста.</summary>
     public static IServiceCollection AddSchemaGate(this IServiceCollection services, PackCallEnvironment environment)
     {
         services.AddSingleton(typeof(PackCallEnvironment), environment);

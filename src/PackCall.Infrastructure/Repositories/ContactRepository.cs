@@ -12,6 +12,7 @@ namespace PackCall.Infrastructure.Repositories;
 /// </summary>
 public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<AppDbContext> factory) : IContactRepository
 {
+    /// <inheritdoc/>
     public async Task<Contact> CreateAsync(Contact contact, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(contact);
@@ -21,6 +22,7 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         return contact;
     }
 
+    /// <inheritdoc/>
     public async Task<Contact?> ReplaceAddressesAsync(Guid id,
         IEnumerable<(string Channel, string? Address)> addresses, CancellationToken ct)
     {
@@ -34,6 +36,7 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         }
     }
 
+    /// <summary>Заменяет адреса контакта в транзакции с блокировкой строки; возвращает null, если контакт не найден.</summary>
     private async Task<Contact?> ReplaceInTransactionAsync(Guid id,
         IEnumerable<(string Channel, string? Address)> addresses, CancellationToken ct)
     {
@@ -52,6 +55,7 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         return contact;
     }
 
+    /// <summary>Сохраняет изменения, переводя конфликт адреса и взаимоблокировку в доменные исключения.</summary>
     private static async Task SaveAsync(AppDbContext db, CancellationToken ct)
     {
         try
@@ -69,6 +73,7 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         }
     }
 
+    /// <summary>Определяет, является ли исключение взаимоблокировкой PostgreSQL, включая вложенные.</summary>
     private static bool IsDeadlock(Exception? exception) => exception switch
     {
         PostgresException { SqlState: PostgresErrorCodes.DeadlockDetected } => true,
@@ -76,10 +81,12 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         _ => false
     };
 
+    /// <inheritdoc/>
     public Task<Contact?> GetContactAsync(Guid id, CancellationToken ct, string? channel = null) =>
         ReadContacts(channel).Include(contact => contact.Channels)
             .SingleOrDefaultAsync(contact => contact.Id == id, ct);
 
+    /// <inheritdoc/>
     public async Task<PageResult<Contact>> GetContactsAsync(
         int pageNumber, int pageSize, CancellationToken ct, string? channel = null)
     {
@@ -94,6 +101,7 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         return new PageResult<Contact>(items, totalCount);
     }
 
+    /// <summary>Строит запрос контактов без отслеживания, при заданном канале только с этим каналом.</summary>
     private IQueryable<Contact> ReadContacts(string? channel)
     {
         var contacts = dbContext.Contacts.AsNoTracking();

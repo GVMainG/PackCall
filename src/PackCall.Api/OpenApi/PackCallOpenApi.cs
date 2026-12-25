@@ -13,7 +13,9 @@ namespace PackCall.Api.OpenApi;
 /// </summary>
 public static class PackCallOpenApi
 {
-    // Трансформеры контракта: enum channels из реестра и заголовок Location у создания кампании.
+    /// <summary>
+    /// Добавляет трансформеры OpenAPI: перечисление каналов из реестра и заголовок Location у создания кампании.
+    /// </summary>
     public static OpenApiOptions AddPackCallTransformers(this OpenApiOptions options)
     {
         options.AddSchemaTransformer((schema, context, _) =>
@@ -50,7 +52,8 @@ public static class PackCallOpenApi
         return options;
     }
 
-    // Новые узлы на каждый вызов: JsonNode нельзя шарить между схемами (у каждого свой parent).
+    /// <summary>Создаёт список узлов JSON с именами каналов для перечисления в схеме.</summary>
+    /// <remarks>Новые узлы на каждый вызов: JsonNode нельзя разделять между схемами, у каждого свой родитель.</remarks>
     private static List<JsonNode> ChannelEnum() =>
         ChannelRegistry.Names.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
 }

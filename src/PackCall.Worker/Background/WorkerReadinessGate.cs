@@ -10,6 +10,7 @@ namespace PackCall.Worker.Background;
 public sealed class WorkerReadinessGate(IServiceScopeFactory scopeFactory, ConfiguredOperators configuredOperators)
     : IHostedLifecycleService
 {
+    /// <summary>Готовит отправителей включённых пар и проверяет ровно один отправитель на пару.</summary>
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
         var keys = configuredOperators.Keys
@@ -63,9 +64,14 @@ public sealed class WorkerReadinessGate(IServiceScopeFactory scopeFactory, Confi
         }
     }
 
+    /// <summary>Не выполняет действий при запуске: подготовка отправителей происходит в StartingAsync.</summary>
     public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Не выполняет действий после запуска: подготовка уже выполнена в StartingAsync.</summary>
     public Task StartedAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Не выполняет действий при остановке: шлюз только готовит отправителей при запуске.</summary>
     public Task StoppingAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Не выполняет действий при остановке служб: шлюз только готовит отправителей при запуске.</summary>
     public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Не выполняет действий после остановки: шлюз только готовит отправителей при запуске.</summary>
     public Task StoppedAsync(CancellationToken ct) => Task.CompletedTask;
 }

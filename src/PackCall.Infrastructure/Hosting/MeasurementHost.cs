@@ -9,6 +9,7 @@ namespace PackCall.Infrastructure.Hosting;
 /// <summary>Регистрирует хост измерений в DI по секции конфигурации PerformanceMeasurement.</summary>
 public static class MeasurementHosting
 {
+    /// <summary>Регистрирует хост измерений, если сбор включён в конфигурации.</summary>
     public static IServiceCollection AddPerformanceMeasurement(this IServiceCollection services, IConfiguration configuration,
         string role, string? workerId = null)
     {
@@ -71,6 +72,7 @@ public sealed class MeasurementHost : IHostedService, IDisposable
         _runtime = new(options.SessionId, _collector.InstanceId);
     }
 
+    /// <summary>Запускает запись метрик и снимков среды и создаёт файл готовности process.json.</summary>
     public Task StartAsync(CancellationToken ct)
     {
         try
@@ -93,6 +95,7 @@ public sealed class MeasurementHost : IHostedService, IDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>Периодически ставит интервалы измерений в очередь до отмены.</summary>
     private async Task SampleAsync()
     {
         using var timer = new PeriodicTimer(_options.Interval);
@@ -104,6 +107,7 @@ public sealed class MeasurementHost : IHostedService, IDisposable
         catch { _samplingFailed = true; }
     }
 
+    /// <summary>Периодически собирает снимки среды выполнения и ставит их в очередь.</summary>
     private async Task SampleRuntimeAsync()
     {
         try
@@ -119,12 +123,14 @@ public sealed class MeasurementHost : IHostedService, IDisposable
         catch { _samplingFailed = true; }
     }
 
+    /// <summary>Закрывает интервал измерений и ставит его JSON в очередь записи.</summary>
     private void Enqueue(bool partial)
     {
         if (_collector.Close(partial) is { } window)
             _writer.TryEnqueue(MeasurementJson.Interval(window, _role, _writer.Dropped));
     }
 
+    /// <summary>Останавливает сбор, дописывает метрики и создаёт файл остановки stopped.json.</summary>
     public async Task StopAsync(CancellationToken ct)
     {
         if (!_started) return;
@@ -149,6 +155,7 @@ public sealed class MeasurementHost : IHostedService, IDisposable
         catch { _writing.Cancel(); /* При превышении срока завершения файл-маркер не создаётся. */ }
     }
 
+    /// <summary>Отменяет сбор и запись и освобождает коллектор метрик.</summary>
     public void Dispose()
     {
         _sampling.Cancel();

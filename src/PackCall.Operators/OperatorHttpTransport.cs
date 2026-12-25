@@ -15,6 +15,7 @@ internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool
         AllowAutoRedirect = false, UseCookies = false, UseProxy = useProxy, ActivityHeadersPropagator = null
     });
 
+    /// <summary>Отправляет POST-запрос с таймаутом, читает ответ и переводит сбои в тестовые исключения.</summary>
     public async Task<TResult> SendAsync<TResult>(Func<HttpContent> createContent,
         Func<HttpResponseMessage, CancellationToken, CancellationToken, Task<TResult>> readResponse,
         CancellationToken ct)
@@ -38,6 +39,7 @@ internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool
         catch (IOException) { throw new TestOperatorTransportException(); }
     }
 
+    /// <summary>Читает JSON ответа с лимитом 4096 байт; переполнение даёт TestOperatorProtocolException.</summary>
     public static async Task<JsonDocument> ReadJsonAsync(HttpContent content, CancellationToken ct,
         JsonDocumentOptions options = default)
     {
@@ -49,5 +51,6 @@ internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool
         return JsonDocument.Parse(bytes.AsMemory(0, count), options);
     }
 
+    /// <summary>Освобождает HTTP-клиент.</summary>
     public void Dispose() => _client.Dispose();
 }

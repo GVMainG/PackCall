@@ -21,7 +21,8 @@ public interface IOperatorModule
     OperatorKey Key { get; }
     // Окружения, в которых модуль разрешён; включённый модуль вне своего окружения останавливает запуск.
     IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; }
+    /// <summary>Описывает маршрут модуля в окружении: включённость, профиль измерений и потребность в изоляции.</summary>
     OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment);
-    // Только Worker: зависимости включённого модуля из снимка, сохранённого DescribeRoute.
+    /// <summary>Регистрирует зависимости включённого модуля в воркере из снимка, сохранённого DescribeRoute.</summary>
     Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct);
 }

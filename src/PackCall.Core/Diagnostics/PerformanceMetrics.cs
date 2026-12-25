@@ -39,6 +39,7 @@ public static class PerformanceMetrics
     private static readonly Histogram<double> Durations = Meter.CreateHistogram<double>("duration", "ms");
     public static bool Enabled => Events.Enabled || Durations.Enabled;
 
+    /// <summary>Увеличивает счётчик события; ошибки подписчиков метрик не прерывают обработку.</summary>
     public static void Count(Event metric, Outcome outcome = Outcome.Success, long value = 1, Purpose purpose = Purpose.None)
     {
         if (!Events.Enabled) return;
@@ -46,6 +47,7 @@ public static class PerformanceMetrics
         catch { /* Диагностика не должна влиять на результат доставки. */ }
     }
 
+    /// <summary>Записывает длительность операции в гистограмму; ошибки подписчиков метрик не прерывают обработку.</summary>
     public static void Duration(Operation operation, Outcome outcome, double milliseconds, Purpose purpose = Purpose.None)
     {
         if (!Durations.Enabled) return;

@@ -39,6 +39,9 @@ public sealed record CreateCampaignRequest : IValidatableObject
     /// </summary>
     public CampaignOperatorRequest[]? Operators { get; init; }
 
+    /// <summary>
+    /// Проверяет согласованность режима выборки, каналов и явного выбора операторов, возвращая ошибки валидации.
+    /// </summary>
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         if (Name.Contains('\0'))
@@ -73,6 +76,7 @@ public sealed record CreateCampaignRequest : IValidatableObject
         }
     }
 
+    /// <summary>Соединяет имена каналов в перечисление с союзом «и» перед последним.</summary>
     private static string FormatNames(IReadOnlyList<string> names) =>
         names.Count == 1 ? names[0] : $"{string.Join(", ", names.Take(names.Count - 1))} и {names[^1]}";
 }
@@ -80,6 +84,7 @@ public sealed record CreateCampaignRequest : IValidatableObject
 /// <summary>Проверяет длину строки в скалярных значениях Unicode, чтобы суррогатные пары считались одним символом.</summary>
 file sealed class UnicodeStringLengthAttribute(int maximumLength) : StringLengthAttribute(maximumLength)
 {
+    /// <summary>Проверяет длину строки в скалярных значениях Unicode; null считает допустимым.</summary>
     public override bool IsValid(object? value)
     {
         if (value is not string text)

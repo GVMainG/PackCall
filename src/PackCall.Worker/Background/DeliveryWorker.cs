@@ -45,6 +45,7 @@ public sealed class DeliveryWorker : BackgroundService
         _catalog = catalog;
     }
 
+    /// <summary>Запускает циклы обработки доставок по группам маршрутов и отдельный цикл восстановления.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.Information("Фоновый обработчик доставок запущен. WorkerId={WorkerId}, Parallelism={Parallelism}, BatchSize={BatchSize}",
@@ -57,6 +58,7 @@ public sealed class DeliveryWorker : BackgroundService
         await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, [])));
     }
 
+    /// <summary>Строит группы маршрутов по циклам обработки с учётом готовности и изоляции пар.</summary>
     private IReadOnlyList<IReadOnlySet<OperatorKey>?>[] BuildLaneGroups()
     {
         var parallelism = _options.Parallelism;
@@ -118,8 +120,10 @@ public sealed class DeliveryWorker : BackgroundService
         return [.. lanes.Select(groups => (IReadOnlyList<IReadOnlySet<OperatorKey>?>)groups)];
     }
 
+    /// <summary>Создаёт набор из одного ключа оператора.</summary>
     private static IReadOnlySet<OperatorKey> Singleton(OperatorKey key) => new HashSet<OperatorKey> { key };
 
+    /// <summary>Выполняет цикл обработки группы маршрутов или цикл восстановления просроченных закреплений.</summary>
     private async Task RunLoopAsync(int? processingLane, CancellationToken ct,
         IReadOnlyList<IReadOnlySet<OperatorKey>?> groups)
     {
@@ -208,6 +212,7 @@ public sealed class DeliveryWorker : BackgroundService
         }
     }
 
+    /// <summary>Обрабатывает захваченную доставку с проверкой остатка закрепления и записью метрик.</summary>
     private async Task ProcessCapturedAsync(
         IDeliveryProcessingService processor, ILeaseClock clock, Delivery delivery, CancellationToken ct)
     {

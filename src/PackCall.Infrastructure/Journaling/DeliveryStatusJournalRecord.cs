@@ -21,6 +21,7 @@ internal sealed class DeliveryStatusJournalRecord
     public DateTime OccurredAt { get; private set; }
     public string? OperatorResult { get; private set; }
 
+    /// <summary>Создаёт запись журнала из доменной записи о смене статуса.</summary>
     public static DeliveryStatusJournalRecord FromEntry(StatusChangeEntry entry)
     {
         return new DeliveryStatusJournalRecord

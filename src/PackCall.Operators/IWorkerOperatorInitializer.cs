@@ -5,5 +5,6 @@ namespace PackCall.Operators;
 /// </summary>
 public interface IWorkerOperatorInitializer
 {
+    /// <summary>Выполняет асинхронную подготовку модуля перед первым захватом доставок.</summary>
     Task PrepareAsync(CancellationToken ct);
 }

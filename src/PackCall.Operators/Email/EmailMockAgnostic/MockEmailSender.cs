@@ -7,6 +7,7 @@ namespace PackCall.Operators.Email.EmailMockAgnostic;
 /// </summary>
 public sealed class MockEmailSender(bool simulateErrors, Func<double>? nextDouble = null) : IMessageSender
 {
+    /// <inheritdoc/>
     public Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

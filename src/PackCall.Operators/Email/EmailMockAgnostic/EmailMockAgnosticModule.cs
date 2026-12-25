@@ -21,6 +21,7 @@ public sealed class EmailMockAgnosticModule : IOperatorModule
 
     public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
 
+    /// <inheritdoc/>
     public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment)
     {
         _snapshot = null;
@@ -35,6 +36,7 @@ public sealed class EmailMockAgnosticModule : IOperatorModule
         return new OperatorRouteDescription(true, settings.ToMeasurementProfile());
     }
 
+    /// <inheritdoc/>
     public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
     {
         var snapshot = _snapshot ?? throw new InvalidOperationException("Operator route must be described before Worker registration.");
@@ -49,6 +51,7 @@ public sealed class EmailMockAgnosticModule : IOperatorModule
         return Task.CompletedTask;
     }
 
+    /// <summary>Регистрирует keyed-синглтон внутрипроцессного отправителя email.</summary>
     internal static void RegisterSender(IServiceCollection services, object key, TestOperatorSettings settings) =>
         services.AddKeyedSingleton<IMessageSender>(key, (provider, registrationKey) =>
             new MockEmailSender(settings.SimulateErrors, provider.GetKeyedService<Func<double>>(registrationKey)));

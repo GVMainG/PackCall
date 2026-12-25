@@ -8,6 +8,7 @@ public interface IOperatorCatalog
 {
     IReadOnlyList<OperatorRoute> Routes { get; }
 
-    // Пара-владелец канального ключа, зарегистрированного Worker; null — legacy NULL канал не обслуживает.
+    /// <summary>Возвращает пару-владельца канального ключа канала; по умолчанию возвращает null.</summary>
+    /// <remarks>null означает, что legacy-доставки без закреплённого оператора этот канал не обслуживает.</remarks>
     OperatorKey? LegacyOwner(string channel) => null;
 }

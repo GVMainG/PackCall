@@ -15,6 +15,7 @@ public sealed class CampaignService(
     IContactRepository recipientRepository,
     IOperatorCatalog catalog) : ICampaignService
 {
+    /// <summary>Создаёт кампанию со снимком выборки в статусе Forming и возвращает её идентификатор.</summary>
     public async Task<Guid> CreateCampaignSnapshotAsync(string name, string messageText,
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct)
     {
@@ -26,6 +27,7 @@ public sealed class CampaignService(
         return campaign.Id;
     }
 
+    /// <inheritdoc/>
     public async Task<Campaign> CreateCampaignAsync(string name, string messageText,
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct,
         IReadOnlyList<(string Channel, string Name)>? operators = null)
@@ -65,6 +67,7 @@ public sealed class CampaignService(
         throw new CampaignContactsNotFoundException();
     }
 
+    /// <summary>Проверяет выборку контактов, каналов и операторов, возвращая снимок для создания кампании.</summary>
     private (Guid[]? Contacts, List<string> Channels, Dictionary<string, string>? Operators) ValidateSelection(
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels,
         IReadOnlyList<(string Channel, string Name)>? operators, CancellationToken ct)
@@ -115,6 +118,9 @@ public sealed class CampaignService(
         return (selectedContacts, channelSnapshot, selectedOperators);
     }
 
+    /// <summary>
+    /// Проверяет текст сообщения и ограничения каналов; бросает CampaignMessageValidationException при нарушении.
+    /// </summary>
     private static void ValidateMessage(string messageText, IReadOnlyList<string> channels)
     {
         if (!ChannelStorageText.IsValid(messageText, int.MaxValue))
@@ -136,6 +142,9 @@ public sealed class CampaignService(
             throw new CampaignMessageValidationException(firstFailure);
     }
 
+    /// <summary>
+    /// Возвращает единственного включённого оператора канала или null; при нескольких бросает CampaignRouteAmbiguousException.
+    /// </summary>
     private string? ResolveImplicitOperator(string channel)
     {
         var names = catalog.Routes.Where(route => route.Enabled && route.Channel == channel)
@@ -148,9 +157,11 @@ public sealed class CampaignService(
         };
     }
 
+    /// <summary>Формирует доставки по снимку кампании и возвращает число созданных доставок.</summary>
     public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
         deliveryRepository.FormDeliveriesFromSnapshotAsync(campaignId, ct);
 
+    /// <summary>Создаёт кампанию и переводит её в статус Forming.</summary>
     private static Campaign CreateFormingCampaign(string name, string messageText)
     {
         var campaign = Campaign.Create(name, messageText);
@@ -158,6 +169,7 @@ public sealed class CampaignService(
         return campaign;
     }
 
+    /// <inheritdoc/>
     public async Task<Campaign> UpdateCampaignAsync(Guid campaignId, string name, string messageText, CancellationToken ct)
     {
         var campaign = await GetRequiredCampaignAsync(campaignId, ct);
@@ -173,6 +185,7 @@ public sealed class CampaignService(
         throw new DomainException("Статус кампании изменился другим запросом. Повторите операцию.");
     }
 
+    /// <inheritdoc/>
     public async Task<bool> DeleteCampaignAsync(Guid campaignId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -182,6 +195,7 @@ public sealed class CampaignService(
         return result == CampaignDeleteResult.Deleted;
     }
 
+    /// <inheritdoc/>
     public async Task<Campaign> StartCampaignAsync(Guid campaignId, CancellationToken ct)
     {
         var campaign = await GetRequiredCampaignAsync(campaignId, ct);
@@ -220,6 +234,7 @@ public sealed class CampaignService(
         return campaign;
     }
 
+    /// <inheritdoc/>
     public async Task<Campaign> PauseCampaignAsync(Guid campaignId, CancellationToken ct)
     {
         var campaign = await GetRequiredCampaignAsync(campaignId, ct);
@@ -228,6 +243,7 @@ public sealed class CampaignService(
         return await SaveStatusChangeAsync(campaign, previousStatus, ct);
     }
 
+    /// <inheritdoc/>
     public async Task<Campaign> ResumeCampaignAsync(Guid campaignId, CancellationToken ct)
     {
         var campaign = await GetRequiredCampaignAsync(campaignId, ct);
@@ -255,6 +271,10 @@ public sealed class CampaignService(
         return await campaignRepository.GetAsync(saved.Id, CancellationToken.None) ?? saved;
     }
 
+    /// <summary>
+    /// Сохраняет смену статуса, если прежний статус совпадает; иначе разрешает конкурентный переход
+    /// или бросает DomainException.
+    /// </summary>
     private async Task<Campaign> SaveStatusChangeAsync(Campaign campaign, CampaignStatus previousStatus, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -271,27 +291,32 @@ public sealed class CampaignService(
         throw new DomainException("Статус кампании изменился другим запросом. Повторите операцию.");
     }
 
+    /// <inheritdoc/>
     public async Task<Campaign?> GetCampaignAsync(Guid campaignId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         return await campaignRepository.GetAsync(campaignId, ct);
     }
 
+    /// <inheritdoc/>
     public Task<CampaignDetails?> GetCampaignDetailsAsync(Guid campaignId, CancellationToken ct) =>
         campaignRepository.GetDetailsAsync(campaignId, ct);
 
+    /// <inheritdoc/>
     public async Task<Delivery?> GetDeliveryAsync(Guid deliveryId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         return await deliveryRepository.Get(deliveryId, ct);
     }
 
+    /// <inheritdoc/>
     public Task<Contact?> GetRecipientAsync(Guid recipientId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         return recipientRepository.GetContactAsync(recipientId, ct, ContactChannel.Email);
     }
 
+    /// <inheritdoc/>
     public async Task<Contact> CreateRecipientAsync(string email, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -315,6 +340,7 @@ public sealed class CampaignService(
         }
     }
 
+    /// <inheritdoc/>
     public Task<PageResult<Contact>> GetRecipientsAsync(int pageNumber, int pageSize, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
@@ -324,6 +350,7 @@ public sealed class CampaignService(
         return recipientRepository.GetContactsAsync(pageNumber, pageSize, ct, ContactChannel.Email);
     }
 
+    /// <inheritdoc/>
     public Task<PageResult<Campaign>> GetCampaignsAsync(int pageNumber, int pageSize, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
@@ -332,6 +359,7 @@ public sealed class CampaignService(
         return campaignRepository.GetPage(pageNumber, pageSize, ct);
     }
 
+    /// <inheritdoc/>
     public Task<PageResult<Delivery>> GetDeliveriesAsync(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
@@ -340,6 +368,7 @@ public sealed class CampaignService(
         return deliveryRepository.GetPage(campaignId, pageNumber, pageSize, ct);
     }
 
+    /// <summary>Возвращает кампанию или бросает KeyNotFoundException, если она не найдена.</summary>
     private async Task<Campaign> GetRequiredCampaignAsync(Guid campaignId, CancellationToken ct)
     {
         return await GetCampaignAsync(campaignId, ct)

@@ -41,6 +41,7 @@ internal sealed class OperatorCatalog : IOperatorCatalog
 
     public IReadOnlyList<OperatorRoute> Routes { get; }
 
+    /// <summary>Возвращает пару-владельца канального ключа канала или null, если она не зарегистрирована.</summary>
     public OperatorKey? LegacyOwner(string channel) =>
         _legacyOwners.TryGetValue(channel, out var owner) ? owner : null;
 }
@@ -48,7 +49,11 @@ internal sealed class OperatorCatalog : IOperatorCatalog
 /// <summary>Добавляет в коллекцию DI маршруты операторов и владельцев legacy-канальных ключей.</summary>
 public static class OperatorCatalogExtensions
 {
-    // Пару добавляют оркестратор и тестовые обёртки потребителей; legacy-ключ публикует только зарегистрировавший его модуль.
+    /// <summary>Добавляет маршрут оператора в каталог DI и при флаге legacy публикует владельца канального ключа.</summary>
+    /// <remarks>
+    /// Пару добавляют оркестратор и тестовые обёртки потребителей; legacy-ключ публикует только
+    /// зарегистрировавший его модуль.
+    /// </remarks>
     public static IServiceCollection AddOperatorRoute(this IServiceCollection services, OperatorKey key, bool enabled,
         bool legacyChannelKey = false, bool requiresIsolation = false)
     {
@@ -59,6 +64,7 @@ public static class OperatorCatalogExtensions
         return services;
     }
 
+    /// <summary>Публикует владельца legacy-канального ключа в каталоге DI.</summary>
     internal static IServiceCollection AddLegacyChannelOwner(this IServiceCollection services, OperatorKey key)
     {
         services.TryAddSingleton<IOperatorCatalog, OperatorCatalog>();

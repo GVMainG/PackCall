@@ -18,6 +18,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
     private static readonly JsonDocumentOptions ResponseOptions = new() { AllowDuplicateProperties = false };
     private readonly OperatorHttpTransport _transport = new(endpoint, RequestTimeout, useProxy: false);
 
+    /// <inheritdoc/>
     public async Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -54,6 +55,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
         return result;
     }
 
+    /// <summary>Проверяет токен бота вызовом getMe; сбой даёт PackCallConfigurationException.</summary>
     internal static async Task<long> VerifyBotAsync(Uri endpoint, CancellationToken ct)
     {
         using var transport = new OperatorHttpTransport(endpoint, RequestTimeout, useProxy: false);
@@ -68,6 +70,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
         }
     }
 
+    /// <summary>Читает ответ getMe и возвращает идентификатор бота; отказ токена даёт ошибку конфигурации.</summary>
     private static async Task<long> ReadBotAsync(HttpResponseMessage response, CancellationToken deadline, CancellationToken ct)
     {
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.NotFound)
@@ -85,6 +88,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
         throw new TestOperatorProtocolException();
     }
 
+    /// <summary>Разбирает ответ Bot API в результат отправки, включая ограничение частоты с retry_after.</summary>
     private async Task<SendResult> ReadResponseAsync(HttpResponseMessage response,
         CancellationToken deadline, CancellationToken ct, Guid deliveryId)
     {
@@ -126,6 +130,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
         throw new TestOperatorProtocolException();
     }
 
+    /// <summary>Извлекает объект result из успешного ответа Bot API; иначе возвращает false.</summary>
     private static bool TryReadResult(JsonElement root, out JsonElement result)
     {
         result = default;
@@ -134,5 +139,6 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
             && root.TryGetProperty("result", out result) && result.ValueKind == JsonValueKind.Object;
     }
 
+    /// <summary>Освобождает HTTP-транспорт.</summary>
     public void Dispose() => _transport.Dispose();
 }

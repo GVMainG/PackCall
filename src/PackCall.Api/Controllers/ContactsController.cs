@@ -12,6 +12,7 @@ namespace PackCall.Api.Controllers;
 [Route("api/contacts")]
 public sealed class ContactsController(IContactRepository contacts) : ControllerBase
 {
+    /// <summary>Создаёт контакт с адресами каналов и возвращает 201 со ссылкой на созданный контакт.</summary>
     [HttpPost]
     [ProducesResponseType<ContactResponse>(StatusCodes.Status201Created)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json")]
@@ -28,6 +29,7 @@ public sealed class ContactsController(IContactRepository contacts) : Controller
         return CreatedAtAction(nameof(Get), new { id = created.Id }, created.ToContactResponse());
     }
 
+    /// <summary>Возвращает страницу контактов с адресами каналов.</summary>
     [HttpGet]
     [ProducesResponseType<PageResponse<ContactResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json")]
@@ -39,6 +41,7 @@ public sealed class ContactsController(IContactRepository contacts) : Controller
         return Ok(page.ToResponse(pageNumber, pageSize, contact => contact.ToContactResponse()));
     }
 
+    /// <summary>Возвращает контакт по идентификатору или 404, если он не найден.</summary>
     [HttpGet("{id}")]
     [ProducesResponseType<ContactResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json")]
@@ -49,6 +52,7 @@ public sealed class ContactsController(IContactRepository contacts) : Controller
         return contact is null ? NotFound() : Ok(contact.ToContactResponse());
     }
 
+    /// <summary>Заменяет адреса каналов контакта; возвращает 404, если контакт не найден.</summary>
     [HttpPatch("{id}")]
     [ProducesResponseType<ContactResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json")]
@@ -62,6 +66,7 @@ public sealed class ContactsController(IContactRepository contacts) : Controller
         return contact is null ? NotFound() : Ok(contact.ToContactResponse());
     }
 
+    /// <summary>Преобразует записи каналов в пары канал/адрес; запись null даёт ContactValidationException.</summary>
     private static IEnumerable<(string Channel, string? Address)> Addresses(ContactChannelRequest?[] channels) =>
         channels.Select(channel => channel is null
             ? throw new ContactValidationException("Укажите канал и адрес для каждой записи.")

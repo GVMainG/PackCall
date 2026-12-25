@@ -21,9 +21,11 @@ public static class CampaignStatusTransitions
     private static readonly ReadOnlySet<CampaignStatus> InProgressTargets = [CampaignStatus.Completed, CampaignStatus.Paused];
     private static readonly ReadOnlySet<CampaignStatus> PausedTargets = [CampaignStatus.InProgress];
 
+    /// <summary>Проверяет, допустим ли переход между статусами кампании.</summary>
     public static bool CanTransition(CampaignStatus from, CampaignStatus to) =>
         GetAllowedTargets(from).Contains(to);
 
+    /// <summary>Возвращает множество допустимых целевых статусов; для конечных статусов оно пусто.</summary>
     public static IReadOnlySet<CampaignStatus> GetAllowedTargets(CampaignStatus from) => from switch
     {
         CampaignStatus.Draft => DraftTargets,

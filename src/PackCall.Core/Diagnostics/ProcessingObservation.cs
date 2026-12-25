@@ -8,5 +8,6 @@ public sealed class ProcessingObservation : IDisposable
     public static ProcessingObservation? Current => Slot.Value;
     public Outcome Outcome { get; set; } = Outcome.Error;
     public ProcessingObservation() { _previous = Slot.Value; Slot.Value = this; }
+    /// <summary>Восстанавливает предыдущее наблюдение в AsyncLocal при освобождении.</summary>
     public void Dispose() => Slot.Value = _previous;
 }

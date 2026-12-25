@@ -10,6 +10,7 @@ public static class CaptureTiming
     private sealed record Stamp(TimeProvider Time, long Timestamp);
     private static readonly ConditionalWeakTable<Delivery, Stamp> Times = new();
 
+    /// <summary>Запоминает момент захвата доставок для расчёта ожидания; работает только при включённых метриках.</summary>
     public static void Record(IReadOnlyList<Delivery> deliveries, TimeProvider time)
     {
         if (!PerformanceMetrics.Enabled) return;
@@ -21,6 +22,7 @@ public static class CaptureTiming
         }
     }
 
+    /// <summary>Возвращает миллисекунды ожидания доставки с момента захвата и удаляет метку; null, если метки нет.</summary>
     public static double? TakeWaitMilliseconds(Delivery delivery)
     {
         if (!Times.TryGetValue(delivery, out var stamp)) return null;

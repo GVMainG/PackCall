@@ -7,6 +7,7 @@ namespace PackCall.Core.Channels;
 /// </summary>
 internal static class ChannelStorageText
 {
+    /// <summary>Проверяет, что текст непустой, без U+0000 и не длиннее лимита в скалярных значениях Unicode.</summary>
     public static bool IsValid(string? value, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(value))

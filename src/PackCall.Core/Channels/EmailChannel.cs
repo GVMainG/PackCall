@@ -8,8 +8,12 @@ namespace PackCall.Core.Channels;
 public sealed class EmailChannel : IChannel
 {
     public string Name => ContactChannel.Email;
+    /// <summary>Всегда возвращает null, потому что текст сообщения email не ограничивается.</summary>
     public string? ValidateMessage(string text) => null;
 
+    /// <summary>
+    /// Приводит email к нижнему регистру; некорректный адрес или длина свыше 255 символов дают ContactValidationException.
+    /// </summary>
     public string NormalizeAddress(string? address)
     {
         var value = (address?.Trim() ?? "").ToLowerInvariant();

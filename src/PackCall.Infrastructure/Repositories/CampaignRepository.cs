@@ -9,11 +9,13 @@ namespace PackCall.Infrastructure.Repositories;
 /// <summary>Реализует хранилище кампаний в PostgreSQL: атомарное создание со снимком и условные смены статусов.</summary>
 public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory<AppDbContext> factory) : ICampaignRepository
 {
+    /// <inheritdoc/>
     public Task<Campaign?> GetAsync(Guid id, CancellationToken ct) =>
         dbContext.Campaigns
             .AsNoTracking()
             .SingleOrDefaultAsync(campaign => campaign.Id == id, ct);
 
+    /// <inheritdoc/>
     public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -28,6 +30,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray());
     }
 
+    /// <summary>Считает доставки кампании по статусам для статистики.</summary>
     private async Task<DeliveryStatusCounts> CountDeliveriesAsync(Guid campaignId, CancellationToken ct)
     {
         var counts = await dbContext.Deliveries.AsNoTracking()
@@ -42,10 +45,12 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             Count(DeliveryStatus.Sent), Count(DeliveryStatus.Failed));
     }
 
+    /// <inheritdoc/>
     public async Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
         await dbContext.CampaignChannels.Where(channel => channel.CampaignId == id)
             .Select(channel => channel.Channel).ToListAsync(ct);
 
+    /// <inheritdoc/>
     public async Task<IReadOnlyList<(string Channel, string? Operator)>> GetRoutesAsync(Guid id, CancellationToken ct) =>
         await dbContext.CampaignChannels.AsNoTracking()
             .Where(row => row.CampaignId == id)
@@ -53,9 +58,11 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             .Select(row => new ValueTuple<string, string?>(row.Channel, row.Operator))
             .ToArrayAsync(ct);
 
+    /// <inheritdoc/>
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct) =>
         Pagination.ReadPageAsync(dbContext.Campaigns.AsNoTracking(), campaign => campaign.Id, pageNumber, pageSize, ct);
 
+    /// <inheritdoc/>
     public async Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
         IReadOnlyList<string> channels, CancellationToken ct,
         IReadOnlyDictionary<string, string>? operators = null)
@@ -89,6 +96,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return true;
     }
 
+    /// <inheritdoc/>
     public async Task<bool> TryUpdateDraftDetailsAsync(Campaign campaign, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(campaign);
@@ -102,6 +110,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return updated == 1;
     }
 
+    /// <inheritdoc/>
     public async Task<bool> TryUpdateStatusAsync(Campaign campaign, CampaignStatus expectedStatus, CancellationToken ct)
     {
         var updated = await dbContext.Campaigns
@@ -114,6 +123,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return updated == 1;
     }
 
+    /// <inheritdoc/>
     public async Task<bool> TryStartAsync(Campaign campaign, CampaignStatus expectedStatus,
         IReadOnlyList<(string Channel, string Operator)> routes, CancellationToken ct)
     {
@@ -181,6 +191,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         }
     }
 
+    /// <inheritdoc/>
     public Task<int> CompleteFinishedCampaignsAsync(CancellationToken ct) =>
         dbContext.Database.ExecuteSqlInterpolatedAsync($"""
             WITH ready AS MATERIALIZED (
@@ -200,6 +211,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             WHERE campaign.id = ready.id AND campaign.status = {(int)CampaignStatus.InProgress}
             """, ct);
 
+    /// <inheritdoc/>
     public async Task<CampaignDeleteResult> DeleteIfInactiveAsync(Guid id, CancellationToken ct)
     {
         // Блокировка строки привязывает причину отказа к тому же статусу, по которому решается удаление.
@@ -221,6 +233,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return (CampaignDeleteResult)results.Single();
     }
 
+    /// <inheritdoc/>
     public async Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct)
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
@@ -233,6 +246,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return true;
     }
 
+    /// <inheritdoc/>
     public async Task DeleteIfFormingAsync(Guid id, CancellationToken ct) =>
         await dbContext.Campaigns
             .Where(campaign => campaign.Id == id && campaign.Status == CampaignStatus.Forming)

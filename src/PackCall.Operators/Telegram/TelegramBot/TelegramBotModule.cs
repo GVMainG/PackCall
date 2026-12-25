@@ -29,11 +29,12 @@ public sealed class TelegramBotModule : IOperatorModule
 
     public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
 
-    // Политика Telegram: test использует общий ключ 0, prod Worker — проверенный getMe ID бота.
+    /// <summary>Возвращает ключ квоты и интервал: общий ключ 0 для test, проверенный ID бота для prod.</summary>
     internal static (long QuotaId, TimeSpan Interval) QuotaPolicy(TelegramOperatorSettings settings,
         (Uri Endpoint, long BotId)? liveBot) =>
         (settings.Endpoint is not null ? 0 : liveBot?.BotId ?? 0, QuotaInterval);
 
+    /// <inheritdoc/>
     public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment)
     {
         _settings = null;
@@ -44,6 +45,7 @@ public sealed class TelegramBotModule : IOperatorModule
         return new OperatorRouteDescription(true, null, RequiresIsolation: true);
     }
 
+    /// <inheritdoc/>
     public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
     {
         var settings = _settings ?? throw new InvalidOperationException("Operator route must be described before Worker registration.");
@@ -69,6 +71,7 @@ public sealed class TelegramBotModule : IOperatorModule
         return Task.CompletedTask;
     }
 
+    /// <summary>Создаёт живой отправитель Telegram; без подготовки или живого чата бросает InvalidOperationException.</summary>
     private static TelegramSender CreateLiveSender(IServiceProvider provider, TelegramWorkerInitializer initializer)
     {
         var live = initializer.Prepared
@@ -95,6 +98,7 @@ internal sealed class TelegramWorkerInitializer(TelegramOperatorSettings setting
     public (Uri Endpoint, long BotId)? Prepared => _prepared;
     public bool IsReady => _prepared is not null;
 
+    /// <inheritdoc/>
     public async Task PrepareAsync(CancellationToken ct)
     {
         if (_prepared is not null) return;
@@ -115,6 +119,7 @@ internal sealed class TelegramWorkerInitializer(TelegramOperatorSettings setting
 /// <summary>Регистрирует отправители Telegram в DI под канальным ключом и ключом пары оператора.</summary>
 internal static class TelegramOperatorRegistrationExtensions
 {
+    /// <summary>Регистрирует отправитель Telegram под канальным ключом.</summary>
     internal static IServiceCollection AddTelegramOperatorCore(this IServiceCollection services, TelegramOperatorSettings settings,
         (Uri Endpoint, long BotId)? liveBot, (long QuotaId, TimeSpan Interval) quotaPolicy)
     {
@@ -122,6 +127,7 @@ internal static class TelegramOperatorRegistrationExtensions
         return services;
     }
 
+    /// <summary>Регистрирует keyed-отправитель Telegram для живого или фиктивного эндпоинта.</summary>
     internal static IServiceCollection AddKeyedTelegramSender(this IServiceCollection services, object key,
         TelegramOperatorSettings settings, (Uri Endpoint, long BotId)? liveBot,
         (long QuotaId, TimeSpan Interval) quotaPolicy)

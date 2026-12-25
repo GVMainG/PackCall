@@ -7,6 +7,7 @@ namespace PackCall.Infrastructure.Journaling;
 internal sealed class DeliveryStatusJournal(IDbContextFactory<AppDbContext> contextFactory)
     : IDeliveryStatusJournal
 {
+    /// <inheritdoc/>
     public async Task AppendAsync(StatusChangeEntry entry, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(entry);

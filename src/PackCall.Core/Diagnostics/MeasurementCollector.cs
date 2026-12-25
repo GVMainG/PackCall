@@ -61,6 +61,7 @@ public sealed class MeasurementCollector : IDisposable
         _listener.Start();
     }
 
+    /// <summary>Строит ключ серии из меток инструмента; возвращает null, если метки некорректны.</summary>
     private static SeriesKey? Key(ReadOnlySpan<KeyValuePair<string, object?>> tags, bool histogram)
     {
         if (tags.Length != 3 || tags[0].Key != "metric" || tags[1].Key != "outcome" || tags[2].Key != "purpose" ||
@@ -70,6 +71,7 @@ public sealed class MeasurementCollector : IDisposable
         return new(metric, (Outcome)outcome, (Purpose)purpose);
     }
 
+    /// <summary>Накапливает приращение счётчика; отбрасывает отрицательные значения и превышение лимита серий.</summary>
     public void Add(SeriesKey key, long value)
     {
         if (!Enabled || value < 0) return;
@@ -81,6 +83,7 @@ public sealed class MeasurementCollector : IDisposable
         }
     }
 
+    /// <summary>Записывает замер длительности в гистограмму; игнорирует неконечные и отрицательные значения.</summary>
     public void Observe(SeriesKey key, double milliseconds)
     {
         if (!Enabled || !double.IsFinite(milliseconds) || milliseconds < 0) return;
@@ -95,6 +98,7 @@ public sealed class MeasurementCollector : IDisposable
         }
     }
 
+    /// <summary>Фиксирует интервал измерений и сбрасывает приращения; возвращает null, если сбор выключен.</summary>
     public MeasurementWindow? Close(bool partial = false)
     {
         if (!Enabled) return null;
@@ -117,8 +121,10 @@ public sealed class MeasurementCollector : IDisposable
         }
     }
 
+    /// <summary>Останавливает прослушивание метрик, освобождая MeterListener.</summary>
     public void Dispose() => _listener?.Dispose();
 
+    /// <summary>Строит экспоненциальные границы корзин гистограммы от 0 до 600000 мс.</summary>
     private static double[] CreateBounds()
     {
         List<double> result = [0];
@@ -133,6 +139,7 @@ public sealed class MeasurementCollector : IDisposable
         private long _count;
         private double _sum;
         private double? _min, _max;
+        /// <summary>Добавляет замер в подходящую корзину и обновляет сумму, минимум и максимум.</summary>
         public void Record(double value)
         {
             var low = 0;
@@ -148,7 +155,9 @@ public sealed class MeasurementCollector : IDisposable
             _min = _min is null ? value : Math.Min(_min.Value, value);
             _max = _max is null ? value : Math.Max(_max.Value, value);
         }
+        /// <summary>Возвращает снимок гистограммы: корзины, число замеров, сумму, минимум и максимум.</summary>
         public HistogramWindow Snapshot() => new((long[])_buckets.Clone(), _count, _sum, _min, _max);
+        /// <summary>Сбрасывает корзины и накопленные значения гистограммы.</summary>
         public void Clear() { Array.Clear(_buckets); _count = 0; _sum = 0; _min = _max = null; }
     }
 }

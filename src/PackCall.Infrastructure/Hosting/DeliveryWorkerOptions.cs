@@ -15,6 +15,7 @@ public sealed class DeliveryWorkerOptions
     public TimeSpan RecoveryInterval { get; set; } = TimeSpan.FromSeconds(15);
     public TimeSpan ErrorDelay { get; set; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>Проверяет допустимость настроек обработки: диапазоны параллелизма, пакета и задержек.</summary>
     public bool IsValid() =>
         Parallelism is >= 1 and <= 64 &&
         BatchSize >= 1 &&

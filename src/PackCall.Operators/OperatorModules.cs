@@ -20,12 +20,13 @@ public sealed class ConfiguredOperators(IReadOnlyList<OperatorKey> keys)
 /// </summary>
 public static class OperatorModules
 {
-    // API строит только каталог известных и включённых маршрутов, без регистрации отправителей.
+    /// <summary>Строит каталог известных и включённых маршрутов для API без регистрации отправителей.</summary>
     public static IServiceCollection AddOperatorCatalog(this IServiceCollection services,
         IConfiguration configuration, PackCallEnvironment environment) =>
         services.AddOperatorCatalog(configuration, environment, Discover());
 
-    // Явный список — для тестов: порядок обхода не влияет ни на разрешение, ни на текст ошибки.
+    /// <summary>Строит каталог маршрутов по явному списку модулей.</summary>
+    /// <remarks>Явный список используется для тестов; порядок обхода не влияет ни на разрешение, ни на текст ошибки.</remarks>
     public static IServiceCollection AddOperatorCatalog(this IServiceCollection services,
         IConfiguration configuration, PackCallEnvironment environment, IReadOnlyList<IOperatorModule> modules)
     {
@@ -33,10 +34,12 @@ public static class OperatorModules
         return services;
     }
 
+    /// <summary>Регистрирует зависимости воркера обнаруженных модулей и публикует маршруты.</summary>
     public static Task<IServiceCollection> AddWorkerOperatorsAsync(this IServiceCollection services,
         IConfiguration configuration, PackCallEnvironment environment, CancellationToken ct = default) =>
         services.AddWorkerOperatorsAsync(configuration, environment, Discover(), ct);
 
+    /// <summary>Регистрирует зависимости включённых модулей воркера и публикует маршруты и профиль.</summary>
     public static async Task<IServiceCollection> AddWorkerOperatorsAsync(this IServiceCollection services,
         IConfiguration configuration, PackCallEnvironment environment,
         IReadOnlyList<IOperatorModule> modules, CancellationToken ct = default)
@@ -50,6 +53,7 @@ public static class OperatorModules
         return services;
     }
 
+    /// <summary>Проверяет модули и конфигурацию, описывает маршруты и возвращает пары модуль/маршрут.</summary>
     private static (IOperatorModule Module, OperatorRouteDescription Route)[] DescribeAll(
         IConfiguration configuration, PackCallEnvironment environment, IReadOnlyList<IOperatorModule> modules)
     {
@@ -91,6 +95,7 @@ public static class OperatorModules
         return [.. described];
     }
 
+    /// <summary>Публикует маршруты, включённые пары и профиль измерений в DI.</summary>
     private static void Publish(IServiceCollection services,
         IReadOnlyList<(IOperatorModule Module, OperatorRouteDescription Route)> described)
     {
@@ -106,9 +111,11 @@ public static class OperatorModules
             ?? profiles.FirstOrDefault() ?? OperatorMeasurementProfile.Default);
     }
 
+    /// <summary>Возвращает true, если имя пустое или содержит нулевой либо пробельный символ.</summary>
     private static bool InvalidStoredName(string value) =>
         value.Length == 0 || value.EnumerateRunes().Any(rune => rune.Value == 0 || Rune.IsWhiteSpace(rune));
 
+    /// <summary>Обнаруживает модули операторов в сборке с конструктором без параметров.</summary>
     internal static IReadOnlyList<IOperatorModule> Discover() =>
         typeof(OperatorModules).Assembly.GetTypes()
             .Where(type => !type.IsAbstract && !type.IsInterface && typeof(IOperatorModule).IsAssignableFrom(type)

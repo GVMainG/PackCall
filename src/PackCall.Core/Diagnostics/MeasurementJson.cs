@@ -7,6 +7,7 @@ public static class MeasurementJson
 {
     public static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
+    /// <summary>Сериализует интервал измерений в JSON контракта версии 1 с метриками и признаком качества.</summary>
     public static byte[] Interval(MeasurementWindow window, string role, long writerDropped = 0)
     {
         Dictionary<string, object> metrics = new();
@@ -39,10 +40,13 @@ public static class MeasurementJson
         }, Options);
     }
 
+    /// <summary>Создаёт объект скалярной метрики с видом, единицей и значением.</summary>
     private static object Scalar(string kind, string unit, long value) => new { kind, unit, value, missing_reason = (string?)null };
+    /// <summary>Строит суффикс меток из исхода и назначения в нижнем регистре.</summary>
     private static string Labels(SeriesKey key) => "." + JsonNamingPolicy.SnakeCaseLower.ConvertName(key.Outcome.ToString()) +
         (key.Purpose == Purpose.None ? "" : "." + key.Purpose.ToString().ToLowerInvariant());
 
+    /// <summary>Возвращает имя счётчика для события; бросает ArgumentOutOfRangeException для неизвестного события.</summary>
     public static string CounterName(Event value) => value switch
     {
         Event.TerminalApplied => "terminal", Event.ProcessingFinished => "processing.finished",
@@ -55,6 +59,9 @@ public static class MeasurementJson
         Event.Cancellation => "processing.cancellation", _ => throw new ArgumentOutOfRangeException(nameof(value))
     };
 
+    /// <summary>
+    /// Возвращает имя операции для гистограммы; бросает ArgumentOutOfRangeException для неизвестной операции.
+    /// </summary>
     public static string OperationName(Operation value) => value switch
     {
         Operation.CaptureStorage => "capture.storage", Operation.CaptureTotal => "capture.total",
