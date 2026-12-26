@@ -41,7 +41,7 @@
 1. W22 HTTP-прогон (все 7 сценариев passed, проект `packcall-w22-b7f9fe6c`):
    `PACKCALL_ENVIRONMENT=test`, `TEST_SENDER_MODE=http`,
    `TEST_OPERATOR_URL=http://operator:8000`,
-   `W22_OUTPUT=_bmad-output/implementation-artifacts/story-11-1-test-email-operator/w22-http`;
+   `W22_OUTPUT=artifacts/acceptance/story-11-1-test-email-operator/w22-http`;
    `python tests/acceptance/workers/coordination/run.py` → `run-20261111-182412-d24c2c1f`.
 2. Образ worker был устаревшим (собран 2026-11-08, до фикса), а пересборка из Dockerfile
    невозможна — `mcr.microsoft.com` недоступен (TLS timeout). Пересобран без сети:

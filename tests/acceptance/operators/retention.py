@@ -1,5 +1,5 @@
 import pathlib,json,subprocess as sp
-OUT=pathlib.Path('_bmad-output/implementation-artifacts/story-11-1-test-email-operator');RUN=pathlib.Path((OUT/'latest-run.txt').read_text())
+OUT=pathlib.Path('artifacts/acceptance/story-11-1-test-email-operator');RUN=pathlib.Path((OUT/'latest-run.txt').read_text())
 if json.loads((RUN/'results.json').read_text()).get('status')!='passed':
  raise SystemExit('Refusing retention checks: latest run must pass')
 entries=[json.loads(x) for x in (RUN/'commands.jsonl').read_text(encoding='utf-8').splitlines()]

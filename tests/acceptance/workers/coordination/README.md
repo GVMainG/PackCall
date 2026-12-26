@@ -9,7 +9,7 @@
 ```powershell
 $env:PACKCALL_ENVIRONMENT='test'
 $env:TEST_SENDER_MODE='inprocess'
-$env:W22_OUTPUT='_bmad-output/implementation-artifacts/story-11-1-test-email-operator/w22-inprocess'
+$env:W22_OUTPUT='artifacts/acceptance/story-11-1-test-email-operator/w22-inprocess'
 python tests/acceptance/workers/coordination/run.py
 python tests/acceptance/workers/coordination/verify.py
 ```
@@ -20,14 +20,14 @@ python tests/acceptance/workers/coordination/verify.py
 $env:PACKCALL_ENVIRONMENT='test'
 $env:TEST_SENDER_MODE='http'
 $env:TEST_OPERATOR_URL='http://operator:8000'
-$env:W22_OUTPUT='_bmad-output/implementation-artifacts/story-11-1-test-email-operator/w22-http'
+$env:W22_OUTPUT='artifacts/acceptance/story-11-1-test-email-operator/w22-http'
 python tests/acceptance/workers/coordination/run.py
 python tests/acceptance/workers/coordination/verify.py
 ```
 
 HTTP driver сам собирает образ operator. verify использует тот же W22_OUTPUT, временно запускает только сохранённую БД и возвращает её исходное состояние в finally.
 
-Требуются Docker Compose, Python 3 и .NET SDK. `run.py` каждый раз создаёт случайный Compose project `packcall-w22-*`, собственный PostgreSQL volume и динамические порты только на 127.0.0.1. Dev Compose не используется. Команды, исходы, SQL-запросы/ответы, снимки всех сохранённых полей и журнала находятся в отдельном `run-*` под `_bmad-output/implementation-artifacts/story-2-2-workers`; последняя попытка записана в `latest-run.txt`. Неудачные попытки сохраняются.
+Требуются Docker Compose, Python 3 и .NET SDK. `run.py` каждый раз создаёт случайный Compose project `packcall-w22-*`, собственный PostgreSQL volume и динамические порты только на 127.0.0.1. Dev Compose не используется. Команды, исходы, SQL-запросы/ответы, снимки всех сохранённых полей и журнала находятся в отдельном `run-*` под `artifacts/acceptance/story-2-2-workers`; последняя попытка записана в `latest-run.txt`. Неудачные попытки сохраняются.
 
 Процесс `PackCall.Workers.Acceptance` регистрирует production AddStorage/AddDeliveryProcessing, SchemaGate и DeliveryWorker; заменён только IMessageSender. Sender записывает атомарный снимок и ожидает файла release, соблюдая cancellation. Никакого собственного алгоритма захвата, recovery или результата у driver нет. Отдельный одноразовый процесс передаёт старый снимок production ProcessAsync с действующим CancellationToken, чтобы отмена штатного Worker не скрывала проверку SQL fence.
 

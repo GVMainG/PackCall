@@ -37,7 +37,7 @@ python tests/acceptance/workers/lifecycle/compose-failure.py
 
 Перед наполнением дождитесь применения миграций и остановите Worker; до запуска lifecycle оставьте API/БД доступными. Повторно не добавляйте контакты: lifecycle ожидает ровно 1000, а seed откажется работать с непустой базой. Shutdown probes создаёт собственные контакты, каналы и снимки кампаний. Дождитесь готовности PostgreSQL перед configuration.py. Startup временно меняет history; не запускайте одновременно другие сценарии. Lifecycle ждёт recovery до 115 с, startup включает полный timeout 60 с, shutdown — budget 30 с.
 
-JSON-свидетельства сохраняются в `_bmad-output/implementation-artifacts/story-2-1-worker`, отчёт и TRX остаются там же. Скрипты не удаляют volumes. После проверки остановите тестовые сервисы/контейнеры; сохраните volumes, если они нужны для повторной проверки. Не используйте рабочий Compose project name.
+JSON-свидетельства сохраняются в `artifacts/acceptance/story-2-1-worker`, отчёт и TRX остаются там же. Скрипты не удаляют volumes. После проверки остановите тестовые сервисы/контейнеры; сохраните volumes, если они нужны для повторной проверки. Не используйте рабочий Compose project name.
 
 Исходное ограничение: `images.py` использует прямой `docker run` и не передаёт весь обязательный
 production environment (`PACKCALL_ENVIRONMENT`/`TEST_SENDER_MODE`). `startup.py` и

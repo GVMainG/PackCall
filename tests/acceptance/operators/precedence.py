@@ -1,5 +1,5 @@
 import pathlib, subprocess as sp, json
-OUT = pathlib.Path('_bmad-output/implementation-artifacts/story-11-1-test-email-operator').resolve()
+OUT = pathlib.Path('artifacts/acceptance/story-11-1-test-email-operator').resolve()
 fixture = OUT / 'configuration-fixture.json'; fixture.write_text(json.dumps({'PACKCALL_ENVIRONMENT': ' TEST ', 'TEST_SENDER_MODE': ' InProcess '}))
 records = []
 for host in ['api', 'worker', 'migrator']:

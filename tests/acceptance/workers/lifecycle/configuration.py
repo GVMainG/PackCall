@@ -1,6 +1,6 @@
 import os,subprocess as sp,json,time,tempfile,shutil
 from pathlib import Path
-out=Path('_bmad-output/implementation-artifacts/story-2-1-worker')
+out=Path('artifacts/acceptance/story-2-1-worker')
 out.mkdir(parents=True, exist_ok=True);root=Path.cwd();base=Path(tempfile.mkdtemp(prefix='packcall-w21-publish-'))
 conn='Host=127.0.0.1;Port=55432;Database=postgres;Username=postgres;Password=w21test'
 # Publish again after final common-loader change.

@@ -310,11 +310,19 @@ beta3_compose up -d --build &&
 - [`docs/api/openapi.v1.json`](docs/api/openapi.v1.json) — контракт API (baseline).
 - [`src/PackCall.Ui/README.md`](src/PackCall.Ui/README.md) — веб-панель: адреса, остановка, проверки.
 
-### Локальное планирование BMAD
+### Локальное планирование OpenSpec
 
-PackCall использует BMAD 7.1.0 с модулями `core-tools` и `method`. В новом чате Codex из корня проекта вызови `$bmad status`. Для работы с инициативой и её тикетами используй `$bmad-agent-po` (Sofia).
+Действующие требования находятся в [`openspec/specs/`](openspec/specs/), согласованные изменения — в [`openspec/changes/`](openspec/changes/). Предложения ссылаются на существующие [GitHub Issues](https://github.com/GVMainG/PackCall/issues), где ведутся статусы и зависимости.
 
-Активная инициатива — `_bmad-output/initiative-packcall/`. В ней находятся PRD, архитектура, дорожная карта, дерево `tickets/` и архив исходников `archive-v6/`. Установка, настройки и материалы планирования хранятся локально и исключены из Git.
+CLI установлен внутри репозитория. Для новой копии нужен Node.js 22.20 или новее. Выполните эти команды из корня PackCall в PowerShell.
+
+```powershell
+npm ci --prefix .tools/openspec
+$openspec = '.\.tools\openspec\node_modules\.bin\openspec.cmd'
+& $openspec init . --tools codex --scope project --language ru --profile core --no-animation --no-copilot-cloud
+& $openspec list
+& $openspec validate --all --strict
+```
 
 ### Serena MCP в Codex
 

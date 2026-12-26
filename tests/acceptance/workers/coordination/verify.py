@@ -1,6 +1,6 @@
 """Run after run.py; records all regression/build/publish gates against its isolated DB."""
 import json, os, pathlib, subprocess as sp, sys, time, xml.etree.ElementTree as ET
-out=pathlib.Path(os.environ.get('W22_OUTPUT','_bmad-output/implementation-artifacts/story-2-2-workers'))
+out=pathlib.Path(os.environ.get('W22_OUTPUT','artifacts/acceptance/story-2-2-workers'))
 run=pathlib.Path((out/'latest-run.txt').read_text())
 acceptance=json.loads((run/'results.json').read_text())
 if acceptance.get('status')!='passed' or any(acceptance.get('scenarios',{}).get(f'W22-{i:02d}')!='passed' for i in range(1,6)):

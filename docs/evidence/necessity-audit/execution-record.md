@@ -160,7 +160,7 @@ from collections import Counter
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-old_root = Path('_bmad-output/specs/spec-test-necessity-audit/audit-results/raw')
+old_root = Path('artifacts/historical/audit-results/raw')
 new_root = Path('artifacts/test-results/story-1-11')
 ns = {'t': 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010'}
 
@@ -193,7 +193,7 @@ for category in ('unit', 'integration'):
 
 ## Исторический аудит
 
-**2 ноября 2026, Europe/Moscow.** Ниже зафиксированы условия и результаты на момент исходного аудита. Все упомянутые в этой секции файлы `raw/`, JSON инвентаризации, логи и индексы относятся к внешнему архиву `_bmad-output/specs/spec-test-necessity-audit/audit-results/`. Пути запуска и номера строк относятся к историческому checkout. [Актуальные статусы RUN](decisions.md), [GAP](coverage-gaps.md).
+**2 ноября 2026, Europe/Moscow.** Ниже зафиксированы условия и результаты исходного аудита. Файлы `raw/`, JSON инвентаризации, логи и индексы находятся в резервной копии. Для сверки [извлеките каталог](README.md#где-хранятся-внешние-артефакты) в `artifacts/historical/audit-results/`. Исходные команды и номера строк относятся к исторической ревизии. [Актуальные статусы RUN](decisions.md), [GAP](coverage-gaps.md).
 
 Checkout: `de0d39e92108d27fa93535f66d8e087addfa407f`. Git status в начале и после анализа пуст; исходники приложения, тесты, helpers, runners, specification companions и historical transfer evidence не редактировались. Созданы отчёты/служебные генераторы во внешнем архиве и штатные игнорируемые runtime artifacts/venv/publish. Одноразовые скрипты переноса не запускались. Команды с build/publish исполняют исходный код, а не меняют его.
 
@@ -205,7 +205,7 @@ Checkout: `de0d39e92108d27fa93535f66d8e087addfa407f`. Git status в начале
 
 | Команда из корня | Статус / exit | Наблюдение / raw artifact |
 |---|---|---|
-| `dotnet test PackCall.Test --filter 'Category=Unit' --logger 'trx;LogFileName=unit.trx' --results-directory _bmad-output/specs/spec-test-necessity-audit/audit-results/raw` | passed / 0 | 109 passed, 0 failed, 0 skipped; unit.log/unit.trx |
+| `dotnet test PackCall.Test --filter 'Category=Unit' --logger 'trx;LogFileName=unit.trx' --results-directory artifacts/historical/audit-results/raw` | passed / 0 | 109 passed, 0 failed, 0 skipped; unit.log/unit.trx |
 | Та же команда с `Category=Integration`, `integration.trx` и выделенной PACKCALL_TEST_POSTGRES | passed / 0 | 81 passed, 0 failed, 0 skipped; integration.log/integration.trx; source parameters раскрыты, включая PG theories |
 | `python -m unittest discover -s tests/tools/performance -p 'test_*.py' -v` | passed / 0 | 18 methods; python-performance.log |
 | `python -m unittest discover -s tests/tools/operators -p 'test_*.py' -v` | passed / 0 | 4 methods с внутренними controls; python-operators.log |
@@ -238,7 +238,7 @@ Checkout: `de0d39e92108d27fa93535f66d8e087addfa407f`. Git status в начале
 Файл `raw/compose.env` содержит только синтетические defaults: пустой DOCKER_REGISTRY; тестовые POSTGRES_DB, POSTGRES_USER и POSTGRES_PASSWORD; TEST_SIMULATE_ERRORS=false; пустой TEST_OPERATOR_URL; timeout=5. Он **не** содержит PACKCALL_ENVIRONMENT/TEST_SENDER_MODE: это позволяет исходному operator runner проверить missing/empty без скрытого fallback. Корневой .env отсутствовал и не создавался.
 
 ```powershell
-$audit=(Resolve-Path '_bmad-output/specs/spec-test-necessity-audit/audit-results').Path
+$audit=(Resolve-Path 'artifacts/historical/audit-results').Path
 $env:COMPOSE_ENV_FILES="$audit/raw/compose.env"
 $env:PACKCALL_ENVIRONMENT='test'
 $env:TEST_SENDER_MODE='inprocess'
@@ -251,7 +251,7 @@ W22: `PACKCALL_ENVIRONMENT=test`, первый `TEST_SENDER_MODE=inprocess`, `W2
 
 Late/shutdown: исходные scripts жёстко читают `.../story-11-1-test-email-operator/w22-http/latest-run.txt`. Такого указателя не было; создан **только новый ignored pointer** копированием audit raw/w22-http/latest-run.txt на текущий successful HTTP run. Старые pointers/runs не перезаписывались. late-control был свежим. После failed late finally остановил своих workers/fixture/db/operator; shutdown затем использовал ту же выделенную DB, очистил synthetic tables и остановил DB в finally. Source runners не менялись.
 
-Privacy: `python -m venv _bmad-output/implementation-artifacts/story-11-1-test-email-operator/venv`; его Scripts/python.exe `-m pip install -r tests/acceptance/operators/requirements.txt`; затем исходный privacy.py. Два Uvicorn процесса завершены его finally.
+Privacy: `python -m venv artifacts/acceptance/story-11-1-test-email-operator/venv`; его Scripts/python.exe `-m pip install -r tests/acceptance/operators/requirements.txt`; затем исходный privacy.py. Два Uvicorn процесса завершены его finally.
 
 Lifecycle: дополнительный новый `packcall-necessity-config-pg` с портом `127.0.0.1:55432`, DB postgres и пароль через POSTGRES_PASSWORD — для configuration.py. Для runtime lifecycle выполнены `docker compose -p packcall-w21 -f docker-compose.yml -f tests/acceptance/workers/lifecycle/compose.acceptance.yml up --build -d`, stop packcall.worker, INSERT ровно 1000 recipients как в README, затем lifecycle.py. Создана свежая volume (до setup её не было). После failure собраны worker/API logs, .State/RestartCount и SQL distribution. `compose-failure.py` использовал отдельный `packcall-w21-failure`. Startup с изменением history и direct shutdown probes не запускались из-за RUN-2.
 

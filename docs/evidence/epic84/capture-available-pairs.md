@@ -3,7 +3,7 @@
 - **Дата:** 2026-12-20
 - **Статус:** выполнено. Сравнение 50 000 доставок с двумя Worker до/после и план запроса захвата;
   не 1M-сертификация (MEAS-5/#27 отложена владельцем 20.12.2026).
-- **План:** `_bmad-output/initiative-packcall/tickets/epic-channel-operator-architecture/tickets/story-capture-available-pairs-plan.md`
+- **Задача:** [#93](https://github.com/GVMainG/PackCall/issues/93)
 - **Трассировка:** E08-REQ-20, E08-REQ-23, E08-REQ-24, INV-1, INV-2, INV-4.
 
 ## 1. Commit SHA
@@ -112,7 +112,7 @@ SQL: `artifacts/performance/explain-9/capture-explain.sql`; полный выв�
 | `python scripts/performance/postgres_tests.py` | exit 0; **511/511 Passed, 0 skipped** | `artifacts/performance/4bb32e42-647e-4875-ba86-da96ff0a29e8/full.trx` |
 | `dotnet test tests/PackCall.Test --filter "Module=Workers\|Module=Operators\|Module=Deliveries"` (Docker SDK 10.0, хостовый vstest недоступен; драйвер `artifacts/performance/filter_tests_9.py`) | exit 0; **337/337 Passed, 0 skipped** | вывод драйвера |
 | `python scripts/ci/check_utf8_sources.py` | OK: 181 файл strict UTF-8, без U+FFFD | — |
-| `python tests/acceptance/operators/run.py` | status=passed | `_bmad-output/implementation-artifacts/story-11-1-test-email-operator/run-20261220-225057/results.json` |
+| `python tests/acceptance/operators/run.py` | status=passed | `implementation-artifacts/story-11-1-test-email-operator/run-20261220-225057/results.json` в резервной копии |
 
 Новые факты в полном наборе (все Passed):
 

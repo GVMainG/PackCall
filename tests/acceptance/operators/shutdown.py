@@ -1,7 +1,7 @@
 import pathlib,json,re,subprocess as sp,sys,time,uuid
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from email_fixture import RESET, email_deliveries
-ROOT=pathlib.Path.cwd();OUT=ROOT/'_bmad-output/implementation-artifacts/story-11-1-test-email-operator'
+ROOT=pathlib.Path.cwd();OUT=ROOT/'artifacts/acceptance/story-11-1-test-email-operator'
 RUN=pathlib.Path((OUT/'w22-http/latest-run.txt').read_text());PROJECT=json.loads((RUN/'results.json').read_text())['project'];records=[]
 if not re.fullmatch(r'packcall-w22-[0-9a-f]{8}', PROJECT) or json.loads((RUN/'results.json').read_text()).get('status')!='passed':raise SystemExit('Expected an isolated successful W22 run')
 def cmd(args,check=True,timeout=100):

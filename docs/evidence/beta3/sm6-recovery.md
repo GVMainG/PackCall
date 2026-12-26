@@ -49,11 +49,11 @@ python tests/acceptance/measurements/stall_smoke.py
 ```sh
 dotnet run --project src/PackCall.Migrator -c Release --artifacts-path /tmp/packcall-build
 dotnet build PackCall.slnx -c Release --artifacts-path /tmp/packcall-build --no-incremental
-dotnet test tests/PackCall.Test/PackCall.Test.csproj -c Release --artifacts-path /tmp/packcall-build --no-build --logger 'trx;LogFileName=story-2-16-final.trx' --results-directory /src/_bmad-output/implementation-artifacts/story-2-16-test-results
+dotnet test tests/PackCall.Test/PackCall.Test.csproj -c Release --artifacts-path /tmp/packcall-build --no-build --logger 'trx;LogFileName=story-2-16-final.trx' --results-directory /src/artifacts/acceptance/story-2-16-test-results
 ```
 
 TRX хранится локально в
-`_bmad-output/implementation-artifacts/story-2-16-test-results/story-2-16-final.trx`,
+`implementation-artifacts/story-2-16-test-results/story-2-16-final.trx` в резервной копии,
 SHA-256 `26b99f3f9c244c3609f9a1551831df26217519331b67a2653641b84b4492bf31`.
 Python-проверка `scripts/ci/check_trx.py` с `--forbid-skipped` подтвердила счётчики.
 

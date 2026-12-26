@@ -17,9 +17,9 @@
 ```sh
 dotnet run --project src/PackCall.Migrator -c Release --artifacts-path /tmp/packcall-build
 dotnet build PackCall.slnx -c Release --artifacts-path /tmp/packcall-build --no-incremental
-dotnet test tests/PackCall.Test/PackCall.Test.csproj -c Release --artifacts-path /tmp/packcall-build --no-build --logger 'trx;LogFileName=story-2-17-final.trx' --results-directory /src/_bmad-output/implementation-artifacts/story-2-17-test-results
+dotnet test tests/PackCall.Test/PackCall.Test.csproj -c Release --artifacts-path /tmp/packcall-build --no-build --logger 'trx;LogFileName=story-2-17-final.trx' --results-directory /src/artifacts/acceptance/story-2-17-test-results
 ```
 
 Release без предупреждений, 314 тестов прошли, 0 ошибок и 0 пропусков.
-Локальный отчёт `_bmad-output/implementation-artifacts/story-2-17-test-results/story-2-17-final.trx`, SHA-256 `dece81a451207e7c8e842623a27e70950fb2fcf7fb9f9b4f2b10d568a66fbb73`.
+Исходный отчёт `implementation-artifacts/story-2-17-test-results/story-2-17-final.trx` хранится в резервной копии. SHA-256 `dece81a451207e7c8e842623a27e70950fb2fcf7fb9f9b4f2b10d568a66fbb73`.
 В TRX проверены `WorkerSendsOnlySelectedPairsUsingDraftAddresses` и оба варианта `StartRejectsMissingOperatorBeforeWorkerCanCapture`.

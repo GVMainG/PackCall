@@ -2,7 +2,7 @@ import subprocess as sp,json,time,os,sys,uuid
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from email_fixture import email_deliveries
-out=Path('_bmad-output/implementation-artifacts/story-2-1-worker')
+out=Path('artifacts/acceptance/story-2-1-worker')
 out.mkdir(parents=True, exist_ok=True);results={};db='packcall-w21-packcall.db-1'
 from support import docker,HOST_ENV
 

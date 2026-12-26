@@ -365,27 +365,21 @@ FodyWeavers.xsd
 # Project-local DSH configuration and skills
 /.dsh/
 
-# BMAD planning artifacts are local only; their index history was cleaned in 4238d74
-/_bmad-output/
-
-
 # Acceptance outputs remain local
 /tests/**/__pycache__/
 /tests/**/control/
 /tests/**/run-*/
 
-# Installed skills stay local. Keep the PackCall sync skill in the repository.
+# Installed skills stay local.
 /.agents/*
 !/.agents/skills/
 /.agents/skills/*
-!/.agents/skills/bmad-github-sync/
-/_bmad
 # Skills install lock stays local.
 /skills-lock.json
 
 # --- Documentation and evidence are versioned proof (Story 1.1) ---
 # docs/** must stay committable: generic rules above (artifacts/, *.log) must not swallow
-# evidence. Planning artifacts stay local; artifacts/ and _bmad-output/ above stay ignored.
+# evidence. Generated artifacts remain ignored outside docs/.
 !/docs/**
 
 # Secret-bearing file types must not become committable through the docs/ re-include (NFR-4).

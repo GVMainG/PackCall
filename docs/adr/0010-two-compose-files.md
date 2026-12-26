@@ -81,4 +81,4 @@
 
 E10-REQ-01 (отдельный порт панели), E10-REQ-26/27 (включение/отключение панели),
 инварианты изоляции ADR 0009 (internal default, edge только у Api/Ui, токен только
-Worker, секреты вне Git). План правок: `_bmad-output/initiative-packcall/plan-116-ui-revisions.md`.
+Worker, секреты вне Git). [Доказательства правок панели 116](../evidence/epic116-revisions/README.md).

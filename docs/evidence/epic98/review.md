@@ -2,7 +2,7 @@
 
 - **Дата:** 2026-12-24
 - **Трассировка:** E09-REQ-44, E09-REQ-45, E09-REQ-46, E09-REQ-47, E09-REQ-48; INV-1…INV-5
-- **План:** `_bmad-output/initiative-packcall/tickets/epic-independent-operators/tickets/story-quality-review-plan.md`
+- **Задача:** [#125](https://github.com/GVMainG/PackCall/issues/125)
 - **Диапазон ревизии:** `b1e5ce648da167ddacae8154f942d6bbfd0267a7..399c05712ff18e95f09daf2367cd987ae0cc18d2` (19 коммитов, 179 файлов).
 - **Метод:** независимое чтение фактического `git diff -M b1e5ce6..HEAD` и текущего кода `src/`, `tests/`, стенда; планы исполнителя 9.1–9.17 использованы только как контекст, не как доказательство. Сырые артефакты ревизии — вне Git, в `artifacts/epic98-review/`.
 
