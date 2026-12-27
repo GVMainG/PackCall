@@ -1,8 +1,11 @@
 using System.Text.Json;
 using FakeItEasy;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
+using PackCall.Infrastructure;
 using PackCall.Infrastructure.Sending;
 
 namespace PackCall.Core.Test;
@@ -217,5 +220,41 @@ public class TelegramOperatorHttpTests
         Assert.True(partialBodyWritten.Wait(0));
         Assert.Equal("TestOperatorTimeout", error.Message);
         Assert.Null(error.InnerException);
+    }
+}
+
+// F9: разрешённый чат должен доходить до отправителя через DI-фабрику под обоими ключами.
+[Trait("Category", "Integration")]
+[Trait("Module", "Operators")]
+public class TelegramOperatorDiTests : PostgresTestBase
+{
+    [PostgresFact]
+    public async Task DiFactoryKeepsAllowedChatOnBothKeysAndBlocksForeignChatBeforeHttp()
+    {
+        var requests = 0;
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            Interlocked.Increment(ref requests);
+            using var body = await JsonDocument.ParseAsync(context.Request.Body);
+            Assert.Equal(12345L, body.RootElement.GetProperty("chat_id").GetInt64());
+            await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1}}""");
+        });
+        var settings = TelegramOperatorTests.Parse("prod", chatId: "12345");
+        var liveBot = (Endpoint: new Uri(server.Url, "/bot123:token-marker/sendMessage"), BotId: 777L);
+        var services = new ServiceCollection().AddStorage(_connectionString).AddLogging();
+        services.AddTelegramOperator(settings, liveBot);
+        await using var provider = services.BuildServiceProvider();
+        var channelSender = provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram);
+        var pairSender = provider.GetRequiredKeyedService<IMessageSender>(new OperatorKey(ContactChannel.Telegram, "telegram-bot"));
+        var foreign = TestOperatorTests.Request with { Channel = ContactChannel.Telegram, Address = "99999" };
+
+        Assert.Equal(SendResult.Failure("TelegramChatNotAllowed"), await channelSender.SendAsync(foreign, default));
+        Assert.Equal(SendResult.Failure("TelegramChatNotAllowed"), await pairSender.SendAsync(foreign, default));
+        Assert.Equal(0, Volatile.Read(ref requests));
+        await using var db = await provider.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        Assert.Equal(0, await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM telegram_bot_quotas").SingleAsync());
+
+        Assert.Equal(SendResult.Success(), await pairSender.SendAsync(foreign with { Address = "12345" }, default));
+        Assert.Equal(1, Volatile.Read(ref requests));
     }
 }

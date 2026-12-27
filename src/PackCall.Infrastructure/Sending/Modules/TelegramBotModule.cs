@@ -20,7 +20,8 @@ public sealed class TelegramBotModule : IOperatorModule
         var settings = TelegramOperatorSettings.Parse(configuration);
         // Токен через getMe проверяет только Worker; в Api live остаётся availability-маркером.
         var liveBot = role == OperatorHostRole.Worker ? await settings.ValidateLiveEndpointAsync(configuration, ct) : null;
-        services.AddTelegramOperator(settings, liveBot);
+        // Маршрут один раз добавляет оркестратор; обёртка AddTelegramOperator здесь не используется.
+        services.AddTelegramOperatorCore(settings, liveBot);
         services.AddKeyedTelegramSender(Key, settings, liveBot);
     }
 }

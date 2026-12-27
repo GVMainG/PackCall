@@ -28,12 +28,23 @@ public static class OperatorModules
             throw new PackCallConfigurationException(
                 "TEST_SENDER_MODE: invalid or missing configuration. Test operators email/EmailMockAgnostic " +
                 "and email/EmailMockAgnosticHttp are not supported in prod.");
+        // Явная опечатка режима отличается от отсутствия переменной и останавливает запуск до регистрации.
+        if (environment == PackCallEnvironment.Test && configuration["TEST_SENDER_MODE"] is { } senderMode
+            && senderMode.Trim().ToLowerInvariant() is not ("inprocess" or "http"))
+            throw new PackCallConfigurationException("TEST_SENDER_MODE: invalid or missing configuration.");
         var ordered = modules.OrderBy(module => module.Key.Channel, StringComparer.Ordinal)
             .ThenBy(module => module.Key.Name, StringComparer.Ordinal).ToArray();
         var channels = ChannelRegistry.Names.ToHashSet(StringComparer.Ordinal);
         var keys = new HashSet<OperatorKey>();
         foreach (var module in ordered)
         {
+            // Лимиты столбцов channel varchar(32)/operator varchar(64) в AppDbContext; PostgreSQL считает код-пойнты.
+            if (module.Key.Channel.EnumerateRunes().Count() > 32)
+                throw new PackCallConfigurationException(
+                    $"Channel '{module.Key.Channel}' exceeds 32 characters for operator module {module.Key}.");
+            if (module.Key.Name.EnumerateRunes().Count() > 64)
+                throw new PackCallConfigurationException(
+                    $"Operator name '{module.Key.Name}' exceeds 64 characters for operator module {module.Key}.");
             if (!channels.Contains(module.Key.Channel))
                 throw new PackCallConfigurationException($"Unknown channel '{module.Key.Channel}' for operator module {module.Key}.");
             if (!keys.Add(module.Key))
