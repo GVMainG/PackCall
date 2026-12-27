@@ -2,7 +2,7 @@
 
 ## Context
 
-[ADR 0009](../../../docs/adr/0009-environment-isolation.md) задаёт ограничения транспорта. Unisender Go реализован и вынесен на ревью, с [офлайн-матрицей и процедурой живой сверки](../../../tests/acceptance/unisender-go/README.md). Подключение SMS и VK планируется после него.
+[ADR 0009](../../../docs/adr/0009-environment-isolation.md) задаёт ограничения транспорта. Unisender Go реализован в закрытой задаче [#122](https://github.com/GVMainG/PackCall/issues/122). [Офлайн-матрица и процедура живой сверки](../../../tests/acceptance/unisender-go/README.md) служат основой для подключения SMS и VK.
 
 ## Goals / Non-Goals
 

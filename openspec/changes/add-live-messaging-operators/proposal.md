@@ -6,7 +6,7 @@
 
 ## What Changes
 
-- Принять реализацию Unisender Go и общего стенда из [#122](https://github.com/GVMainG/PackCall/issues/122), задача в ревью. Зависимость [#105](https://github.com/GVMainG/PackCall/issues/105) закрыта.
+- Использовать реализацию Unisender Go и общий стенд из закрытой задачи [#122](https://github.com/GVMainG/PackCall/issues/122). Зависимость [#105](https://github.com/GVMainG/PackCall/issues/105) закрыта.
 - Добавить SMS Aero в [#123](https://github.com/GVMainG/PackCall/issues/123) после #122 и закрытой [#109](https://github.com/GVMainG/PackCall/issues/109), затем сообщения сообщества ВКонтакте в [#124](https://github.com/GVMainG/PackCall/issues/124).
 - Пройти общую офлайн-матрицу и подтвердить живой приём у одного собственного получателя на каждом маршруте. Операторские идентификаторы и результат сверки сохранить без ключей и адресов.
 
