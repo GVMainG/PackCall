@@ -5,10 +5,14 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators;
 
-// Владелец канального ключа, зарегистрированного в Worker: только его набор захватывает legacy NULL.
+/// <summary>
+/// Определяет пару-владельца канального ключа, зарегистрированного в Worker: только его набор захватывает legacy NULL.
+/// </summary>
 internal sealed record LegacyChannelOwner(OperatorKey Owner);
 
-// Агрегирует DI-регистрации маршрутов: дубль пары от оркестратора и обёртки не удваивает операторов.
+/// <summary>
+/// Агрегирует DI-регистрации маршрутов в каталог без дублей пар и с проверкой единственности legacy-владельцев.
+/// </summary>
 internal sealed class OperatorCatalog : IOperatorCatalog
 {
     private readonly Dictionary<string, OperatorKey> _legacyOwners;
@@ -37,13 +41,19 @@ internal sealed class OperatorCatalog : IOperatorCatalog
 
     public IReadOnlyList<OperatorRoute> Routes { get; }
 
+    /// <summary>Возвращает пару-владельца канального ключа канала или null, если она не зарегистрирована.</summary>
     public OperatorKey? LegacyOwner(string channel) =>
         _legacyOwners.TryGetValue(channel, out var owner) ? owner : null;
 }
 
+/// <summary>Добавляет в коллекцию DI маршруты операторов и владельцев legacy-канальных ключей.</summary>
 public static class OperatorCatalogExtensions
 {
-    // Пару добавляют оркестратор и тестовые обёртки потребителей; legacy-ключ публикует только зарегистрировавший его модуль.
+    /// <summary>Добавляет маршрут оператора в каталог DI и при флаге legacy публикует владельца канального ключа.</summary>
+    /// <remarks>
+    /// Пару добавляют оркестратор и тестовые обёртки потребителей; legacy-ключ публикует только
+    /// зарегистрировавший его модуль.
+    /// </remarks>
     public static IServiceCollection AddOperatorRoute(this IServiceCollection services, OperatorKey key, bool enabled,
         bool legacyChannelKey = false, bool requiresIsolation = false)
     {
@@ -54,6 +64,7 @@ public static class OperatorCatalogExtensions
         return services;
     }
 
+    /// <summary>Публикует владельца legacy-канального ключа в каталоге DI.</summary>
     internal static IServiceCollection AddLegacyChannelOwner(this IServiceCollection services, OperatorKey key)
     {
         services.TryAddSingleton<IOperatorCatalog, OperatorCatalog>();

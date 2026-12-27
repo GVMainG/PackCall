@@ -3,6 +3,7 @@ using System.Text.Json;
 
 namespace PackCall.Core.Diagnostics;
 
+/// <summary>Собирает метрики процесса и среды выполнения (CPU, память, GC, пул потоков) в JSON-снимок.</summary>
 public sealed class RuntimeSampler(Guid sessionId, Guid processInstanceId, TimeProvider? time = null)
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
@@ -13,6 +14,7 @@ public sealed class RuntimeSampler(Guid sessionId, Guid processInstanceId, TimeP
     private double? _lastElapsedEnd;
     public Guid InstanceId => _instanceId;
 
+    /// <summary>Собирает JSON-снимок метрик процесса и среды выполнения с признаком качества.</summary>
     public byte[] Collect(double periodSeconds = 5, double lagSeconds = 0)
     {
         var start = _time.GetTimestamp();

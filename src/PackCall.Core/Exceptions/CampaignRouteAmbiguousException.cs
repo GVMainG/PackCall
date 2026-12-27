@@ -1,7 +1,8 @@
 namespace PackCall.Core.Exceptions;
 
-// Несколько включённых операторов канала без явного выбора: маршрут не определён.
-// Подсказку конкретной операции (создание или старт) добавляет контроллер в catch.
+/// <summary>
+/// Возникает, когда у канала включено несколько операторов, а явный выбор не сделан. Подсказку конкретной операции (создание или старт) добавляет контроллер в catch.
+/// </summary>
 public sealed class CampaignRouteAmbiguousException(string channel, IReadOnlyList<string> operators)
     : DomainException($"Для канала «{channel}» включено несколько операторов: {string.Join(", ", operators)}.")
 {

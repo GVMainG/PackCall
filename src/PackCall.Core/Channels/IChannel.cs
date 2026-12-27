@@ -1,13 +1,13 @@
 namespace PackCall.Core.Channels;
 
-// Стратегия канала: имя, нормализация адреса и проверка текста сообщения.
+/// <summary>Определяет стратегию канала: имя, нормализацию адреса и проверку текста сообщения.</summary>
 public interface IChannel
 {
     string Name { get; }
 
-    // Бросает ContactValidationException, если адрес недопустим.
+    /// <summary>Нормализует адрес канала и бросает ContactValidationException, если адрес недопустим.</summary>
     string NormalizeAddress(string? address);
 
-    // Получает текст после общих проверок. Возвращает причину отказа или null.
+    /// <summary>Проверяет текст сообщения после общих проверок и возвращает причину отказа или null.</summary>
     string? ValidateMessage(string text);
 }

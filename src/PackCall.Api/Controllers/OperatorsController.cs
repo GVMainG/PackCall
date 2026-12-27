@@ -4,6 +4,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Api.Controllers;
 
+/// <summary>Предоставляет HTTP-эндпоинт со списком включённых операторов из каталога модулей.</summary>
 [ApiController]
 [Route("api/operators")]
 public sealed class OperatorsController(IOperatorCatalog catalog) : ControllerBase

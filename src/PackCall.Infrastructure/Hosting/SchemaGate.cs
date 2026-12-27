@@ -9,6 +9,7 @@ namespace PackCall.Infrastructure.Hosting;
 public sealed class SchemaGate(IDbContextFactory<AppDbContext> factory, IHostApplicationLifetime lifetime,
     ILogger logger, PackCallEnvironment environment) : IHostedLifecycleService
 {
+    /// <summary>Ждёт готовности схемы и совпадения маркера окружения перед запуском служб.</summary>
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
         var expected = PackCallConfiguration.Name(environment);
@@ -61,9 +62,14 @@ public sealed class SchemaGate(IDbContextFactory<AppDbContext> factory, IHostApp
         }
     }
 
+    /// <summary>Не выполняет действий при запуске: проверка схемы происходит в StartingAsync.</summary>
     public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Не выполняет действий после запуска: проверка схемы уже выполнена в StartingAsync.</summary>
     public Task StartedAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Не выполняет действий при остановке: шлюз только проверяет схему при запуске.</summary>
     public Task StoppingAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Не выполняет действий при остановке служб: шлюз только проверяет схему при запуске.</summary>
     public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Не выполняет действий после остановки: шлюз только проверяет схему при запуске.</summary>
     public Task StoppedAsync(CancellationToken ct) => Task.CompletedTask;
 }

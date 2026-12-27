@@ -12,6 +12,7 @@ public static class EnvironmentMarker
     private const string UnlockSql =
         "SELECT pg_advisory_unlock(hashtext('packcall_environment'), hashtext(current_schema())) AS \"Value\"";
 
+    /// <summary>Читает маркер окружения БД или null; несколько маркеров дают PackCallConfigurationException.</summary>
     public static async Task<string?> ReadAsync(AppDbContext db, CancellationToken ct)
     {
         try
@@ -84,6 +85,7 @@ public static class EnvironmentMarker
         }
     }
 
+    /// <summary>Создаёт исключение несовпадения маркера окружения с требуемым.</summary>
     private static PackCallConfigurationException Mismatch(string marker, string required) =>
         new($"Database is bound to PACKCALL_ENVIRONMENT={marker}, but this host requires {required}. " +
             "Automatic rebinding is not allowed.");

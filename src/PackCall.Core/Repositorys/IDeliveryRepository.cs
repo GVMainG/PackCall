@@ -3,10 +3,12 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Core.Repositorys
 {
+    /// <summary>Определяет операции хранилища доставок: формирование из снимка, захват с закреплением и завершение.</summary>
     public interface IDeliveryRepository
     {
         /// <summary>Атомарно записывает доставки по снимку кампании в Forming и возвращает число вставок.</summary>
         Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct);
+        /// <summary>Возвращает доставку по идентификатору или null, если она не найдена.</summary>
         Task<Delivery?> Get(Guid id, CancellationToken ct);
         /// <summary>Возвращает страницу в порядке Id и общее число доставок кампании; нумерация с 1.</summary>
         Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct);

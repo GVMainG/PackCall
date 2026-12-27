@@ -3,6 +3,7 @@ using PackCall.Core.Channels;
 
 namespace PackCall.Api.Controllers;
 
+/// <summary>Предоставляет HTTP-эндпоинт со списком каналов, поддерживаемых моделью PackCall.</summary>
 [ApiController]
 [Route("api/channels")]
 public sealed class ChannelsController : ControllerBase

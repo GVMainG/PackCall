@@ -7,16 +7,19 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators.Email.EmailMockAgnosticHttp;
 
+/// <summary>Описывает и регистрирует HTTP-тестовый оператор email/EmailMockAgnosticHttp для тестового окружения.</summary>
 public sealed class EmailMockAgnosticHttpModule : IOperatorModule
 {
     private Snapshot? _snapshot;
 
+    /// <summary>Фиксирует срез настроек и признак legacy-канального ключа между описанием маршрута и регистрацией.</summary>
     private readonly record struct Snapshot(TestOperatorSettings Settings, bool LegacyChannelKey);
 
     public OperatorKey Key => new(ContactChannel.Email, "EmailMockAgnosticHttp");
 
     public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
 
+    /// <inheritdoc/>
     public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment)
     {
         _snapshot = null;
@@ -31,6 +34,7 @@ public sealed class EmailMockAgnosticHttpModule : IOperatorModule
         return new OperatorRouteDescription(true, settings.ToMeasurementProfile());
     }
 
+    /// <inheritdoc/>
     public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
     {
         var snapshot = _snapshot ?? throw new InvalidOperationException("Operator route must be described before Worker registration.");
@@ -45,6 +49,7 @@ public sealed class EmailMockAgnosticHttpModule : IOperatorModule
         return Task.CompletedTask;
     }
 
+    /// <summary>Регистрирует keyed-синглтон HTTP-отправителя email.</summary>
     internal static void RegisterSender(IServiceCollection services, object key, TestOperatorSettings settings) =>
         services.AddKeyedSingleton<IMessageSender>(key, (_, _) => new HttpTestEmailSender(settings));
 }

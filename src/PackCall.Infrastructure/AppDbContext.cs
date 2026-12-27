@@ -4,6 +4,7 @@ using PackCall.Infrastructure.Journaling;
 
 namespace PackCall.Infrastructure
 {
+    /// <summary>Предоставляет доступ EF Core к схеме PostgreSQL PackCall: кампании, контакты, доставки и журнал.</summary>
     public class AppDbContext : DbContext
     {
         public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
@@ -18,6 +19,7 @@ namespace PackCall.Infrastructure
         public DbSet<Delivery> Deliveries { get; set; } = null!;
         internal DbSet<DeliveryStatusJournalRecord> DeliveryStatusJournal => Set<DeliveryStatusJournalRecord>();
 
+        /// <summary>Настраивает сопоставление сущностей, индексы и служебные таблицы схемы PostgreSQL.</summary>
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);

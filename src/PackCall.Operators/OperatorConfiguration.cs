@@ -6,9 +6,12 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators;
 
+/// <summary>Хранит значение конфигурации и полный ключ пути, откуда оно прочитано.</summary>
 internal readonly record struct OperatorConfigurationValue(string? Value, string Key);
 
-// Каноническая секция — Operators:<channel>:<name>; три коротких пути принадлежат только встроенным парам.
+/// <summary>
+/// Читает настройки операторов из канонической секции Operators:&lt;channel&gt;:&lt;name&gt; и legacy-псевдонимов и выявляет конфликты между ними. Короткие legacy-пути принадлежат только встроенным парам.
+/// </summary>
 internal static class OperatorConfiguration
 {
     private static readonly IReadOnlyDictionary<OperatorKey, string> LegacyAliases =
@@ -19,11 +22,14 @@ internal static class OperatorConfiguration
             [new OperatorKey(ContactChannel.Telegram, "telegram-bot")] = "Operators:telegram-bot"
         };
 
+    /// <summary>Возвращает канонический путь секции Operators:канал:имя для пары.</summary>
     internal static string CanonicalSection(OperatorKey key) => $"Operators:{key.Channel}:{key.Name}";
 
+    /// <summary>Возвращает legacy-псевдоним секции пары или null, если его нет.</summary>
     internal static string? LegacyAliasSection(OperatorKey key) =>
         LegacyAliases.TryGetValue(key, out var alias) ? alias : null;
 
+    /// <summary>Перечисляет канонический путь секции и legacy-псевдоним, если он есть.</summary>
     internal static IEnumerable<string> SectionPaths(OperatorKey key)
     {
         yield return CanonicalSection(key);
@@ -31,6 +37,7 @@ internal static class OperatorConfiguration
             yield return alias;
     }
 
+    /// <summary>Читает параметр из канонической секции или псевдонима, возвращая значение и полный ключ.</summary>
     internal static OperatorConfigurationValue GetValue(IConfiguration configuration, OperatorKey key,
         string parameter, string? legacyKey = null)
     {
@@ -45,6 +52,7 @@ internal static class OperatorConfiguration
         return new(null, $"{CanonicalSection(key)}:{parameter}");
     }
 
+    /// <summary>Читает флаг Enabled с запасным значением; некорректный флаг даёт PackCallConfigurationException.</summary>
     internal static bool EnabledFlag(IConfiguration configuration, OperatorKey key, bool fallback = false)
     {
         var raw = GetValue(configuration, key, "Enabled");
@@ -54,6 +62,7 @@ internal static class OperatorConfiguration
         return enabled;
     }
 
+    /// <summary>Проверяет уникальность путей конфигурации и конфликты канонических секций с псевдонимами.</summary>
     internal static void Validate(IConfiguration configuration, IReadOnlyList<IOperatorModule> ordered)
     {
         var paths = new Dictionary<string, OperatorKey>(StringComparer.OrdinalIgnoreCase);
@@ -69,6 +78,7 @@ internal static class OperatorConfiguration
         }
     }
 
+    /// <summary>Сравнивает листья канонической секции и псевдонима; конфликт даёт PackCallConfigurationException.</summary>
     private static void ValidateConflicts(IConfiguration configuration, string canonical, string alias)
     {
         var canonicalSection = configuration.GetSection(canonical);
@@ -84,6 +94,7 @@ internal static class OperatorConfiguration
                     $"Operator configuration conflict between '{canonical}:{name}' and '{alias}:{name}'.");
     }
 
+    /// <summary>Сравнивает значения параметра с учётом его типа: флаг, таймаут, URL или строка.</summary>
     private static bool ValuesEqual(string name, string left, string right)
     {
         if (name.Equals("Enabled", StringComparison.OrdinalIgnoreCase)
@@ -102,6 +113,7 @@ internal static class OperatorConfiguration
         return string.Equals(left.Trim(), right.Trim(), StringComparison.Ordinal);
     }
 
+    /// <summary>Собирает листья секции конфигурации в словарь путей и значений.</summary>
     private static Dictionary<string, string> ReadLeaves(IConfigurationSection section)
     {
         var leaves = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

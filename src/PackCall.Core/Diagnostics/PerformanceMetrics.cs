@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 
 namespace PackCall.Core.Diagnostics;
 
+/// <summary>Перечисляет операции, длительность которых измеряет гистограмма duration.</summary>
 public enum Operation
 {
     CaptureStorage, CaptureTotal, BatchWait, LeaseCheck, ProcessingTotal,
@@ -9,6 +10,7 @@ public enum Operation
     RecoveryStorage, RecoveryTotal
 }
 
+/// <summary>Перечисляет исходы операций и событий для меток метрик.</summary>
 public enum Outcome
 {
     Success, Error, Cancelled, Accepted, Rejected, Validation, Service, Protocol,
@@ -17,7 +19,9 @@ public enum Outcome
     Sent, Failed, Host, Lease, Deferred
 }
 
+/// <summary>Перечисляет назначения обработки для меток метрик: захват, терминал, восстановление и пауза.</summary>
 public enum Purpose { None, Capture, Terminal, Recovery, Pause }
+/// <summary>Перечисляет счётные события конвейера обработки доставок.</summary>
 public enum Event
 {
     TerminalApplied, ProcessingFinished, OperatorFinished, ResultFinished,
@@ -35,6 +39,7 @@ public static class PerformanceMetrics
     private static readonly Histogram<double> Durations = Meter.CreateHistogram<double>("duration", "ms");
     public static bool Enabled => Events.Enabled || Durations.Enabled;
 
+    /// <summary>Увеличивает счётчик события; ошибки подписчиков метрик не прерывают обработку.</summary>
     public static void Count(Event metric, Outcome outcome = Outcome.Success, long value = 1, Purpose purpose = Purpose.None)
     {
         if (!Events.Enabled) return;
@@ -42,6 +47,7 @@ public static class PerformanceMetrics
         catch { /* Диагностика не должна влиять на результат доставки. */ }
     }
 
+    /// <summary>Записывает длительность операции в гистограмму; ошибки подписчиков метрик не прерывают обработку.</summary>
     public static void Duration(Operation operation, Outcome outcome, double milliseconds, Purpose purpose = Purpose.None)
     {
         if (!Durations.Enabled) return;

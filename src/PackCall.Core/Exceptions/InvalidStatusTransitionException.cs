@@ -10,6 +10,7 @@ public sealed class InvalidStatusTransitionException : DomainException
     {
     }
 
+    /// <summary>Строит сообщение о недопустимом переходе со списком допустимых целевых статусов.</summary>
     private static string BuildMessage(string entityName, object previousStatus, object targetStatus)
     {
         var allowed = previousStatus switch

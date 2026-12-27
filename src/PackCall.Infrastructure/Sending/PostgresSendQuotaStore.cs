@@ -5,8 +5,10 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Infrastructure.Sending;
 
+/// <summary>Выдаёт разрешения на отправку и паузы квоты в PostgreSQL по часам базы данных.</summary>
 public sealed class PostgresSendQuotaStore(IDbContextFactory<AppDbContext> factory) : ISendQuotaStore
 {
+    /// <inheritdoc/>
     public async Task WaitForPermitAsync(long quotaId, TimeSpan interval, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -46,6 +48,7 @@ public sealed class PostgresSendQuotaStore(IDbContextFactory<AppDbContext> facto
         }
     }
 
+    /// <inheritdoc/>
     public async Task PauseAsync(long quotaId, TimeSpan retryAfter, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -66,6 +69,7 @@ public sealed class PostgresSendQuotaStore(IDbContextFactory<AppDbContext> facto
         }
     }
 
+    /// <summary>Оборачивает ошибку базы данных в SendQuotaStoreException с кодом причины.</summary>
     private static SendQuotaStoreException Wrap(string operation, Exception error)
     {
         var reason = error switch

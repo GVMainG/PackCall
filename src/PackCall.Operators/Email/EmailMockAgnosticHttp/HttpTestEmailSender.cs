@@ -5,12 +5,14 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Operators.Email.EmailMockAgnosticHttp;
 
+/// <summary>Отправляет email через HTTP-эндпоинт тестового оператора и классифицирует его JSON-ответ.</summary>
 public sealed class HttpTestEmailSender(TestOperatorSettings settings) : IMessageSender, IDisposable
 {
     private readonly OperatorHttpTransport _transport = new(new Uri(settings.OperatorUrl!, "v1/email/send"),
         settings.Timeout ?? TimeSpan.FromSeconds(5));
     private readonly bool _simulateErrors = settings.SimulateErrors;
 
+    /// <inheritdoc/>
     public async Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -23,6 +25,7 @@ public sealed class HttpTestEmailSender(TestOperatorSettings settings) : IMessag
         }), ReadResponseAsync, ct);
     }
 
+    /// <summary>Читает ответ оператора, проверяя статус и тип содержимого, и классифицирует результат.</summary>
     private static async Task<SendResult> ReadResponseAsync(HttpResponseMessage response,
         CancellationToken deadline, CancellationToken ct)
     {
@@ -39,6 +42,9 @@ public sealed class HttpTestEmailSender(TestOperatorSettings settings) : IMessag
         return outcome;
     }
 
+    /// <summary>
+    /// Разбирает JSON-ответ оператора в результат отправки; неизвестный ответ даёт TestOperatorProtocolException.
+    /// </summary>
     private static SendResult Classify(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object || root.GetPropertyCount() != 2
@@ -55,5 +61,6 @@ public sealed class HttpTestEmailSender(TestOperatorSettings settings) : IMessag
         };
     }
 
+    /// <summary>Освобождает HTTP-транспорт.</summary>
     public void Dispose() => _transport.Dispose();
 }

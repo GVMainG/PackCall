@@ -35,6 +35,9 @@ public sealed class MeasurementFileWriter
         _maximumRecordBytes = Math.Min(maximumRecordBytes, MaximumRecordBytes);
     }
 
+    /// <summary>
+    /// Ставит запись метрик в очередь; при переполнении или ошибке увеличивает счётчик потерь и возвращает false.
+    /// </summary>
     public bool TryEnqueue(byte[] record)
     {
         if (Failed || record.Length > _maximumRecordBytes || !_queue.Writer.TryWrite(record))
@@ -45,8 +48,12 @@ public sealed class MeasurementFileWriter
         return true;
     }
 
+    /// <summary>Завершает очередь, чтобы фоновая задача дописала оставшиеся записи и остановилась.</summary>
     public void Complete() => _queue.Writer.TryComplete();
 
+    /// <summary>
+    /// Пишет записи метрик из очереди в файлы с ротацией; при ошибке помечает писатель сбойным и теряет очередь.
+    /// </summary>
     public async Task RunAsync(CancellationToken ct = default)
     {
         FileStream? stream = null;
@@ -91,8 +98,13 @@ public sealed class MeasurementFileWriter
         }
     }
 
-    // Процессы резервируют место из общего лимита сессии. Если блокировку получить не удалось,
-    // новые метрики теряются, а обработка доставок продолжается и прежние файлы сохраняются.
+    /// <summary>
+    /// Резервирует байты из общего лимита сессии через файл блокировки; возвращает false при превышении лимита.
+    /// </summary>
+    /// <remarks>
+    /// Если блокировку получить не удалось, новые метрики теряются, а обработка доставок продолжается
+    /// и прежние файлы сохраняются.
+    /// </remarks>
     private bool Reserve(int bytes)
     {
         FileStream? acquired = null;
@@ -117,6 +129,7 @@ public sealed class MeasurementFileWriter
         return true;
     }
 
+    /// <summary>Вычисляет SHA256 записанного файла и сохраняет контрольные суммы в JSON.</summary>
     private void Seal(string path)
     {
         using var input = File.OpenRead(path);
@@ -124,6 +137,7 @@ public sealed class MeasurementFileWriter
         AtomicWrite(Path.Combine(_directory, _prefix == "intervals" ? "checksums.json" : "runtime-checksums.json"), JsonSerializer.SerializeToUtf8Bytes(_checksums));
     }
 
+    /// <summary>Записывает файл атомарно через временный файл и перезапись, удаляя временный при ошибке.</summary>
     public static void AtomicWrite(string path, byte[] bytes)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";

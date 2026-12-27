@@ -1,4 +1,5 @@
 namespace PackCall.Core.Entities;
+/// <summary>Хранит связь кампании с контактом, выбранным при формировании.</summary>
 public sealed class CampaignContact
 {
     public CampaignContact(Guid campaignId, Guid contactId)

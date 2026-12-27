@@ -2,7 +2,9 @@ using PackCall.Core.Exceptions;
 
 namespace PackCall.Core.Channels;
 
-// Реестр каналов: при первом обращении обнаруживает стратегии в сборке Core, имена сравниваются Ordinal.
+/// <summary>
+/// Предоставляет реестр каналов: при первом обращении обнаруживает стратегии сборки Core и разрешает канал по имени со сравнением Ordinal.
+/// </summary>
 public static class ChannelRegistry
 {
     private static readonly object Gate = new();
@@ -17,6 +19,7 @@ public static class ChannelRegistry
         }
     }
 
+    /// <summary>Возвращает стратегию канала по имени или бросает ContactValidationException для неизвестного канала.</summary>
     public static IChannel Resolve(string name)
     {
         lock (Gate)
@@ -24,7 +27,9 @@ public static class ChannelRegistry
                 ?? throw new ContactValidationException("Неизвестный канал контакта.");
     }
 
-    // Хук для тестов: пробный канал живёт до снятия регистрации.
+    /// <summary>
+    /// Регистрирует пробный канал для тестов и возвращает дескриптор, снимающий регистрацию при освобождении.
+    /// </summary>
     public static IDisposable Register(IChannel channel)
     {
         lock (Gate)
@@ -33,7 +38,9 @@ public static class ChannelRegistry
         }
     }
 
-    // Вызывается только под Gate.
+    /// <summary>
+    /// Обнаруживает реализации IChannel в сборке Core при первом обращении; вызывается только под блокировкой Gate.
+    /// </summary>
     private static Dictionary<string, IChannel> Discovered()
     {
         if (_channels is not null)
@@ -50,6 +57,9 @@ public static class ChannelRegistry
         return discovered;
     }
 
+    /// <summary>
+    /// Добавляет канал в словарь, проверяя имя; бросает InvalidOperationException при недопустимом или повторяющемся имени.
+    /// </summary>
     private static string Add(Dictionary<string, IChannel> channels, IChannel channel)
     {
         var name = channel.Name;
@@ -60,8 +70,10 @@ public static class ChannelRegistry
         return name;
     }
 
+    /// <summary>Снимает пробный канал с регистрации в реестре при освобождении.</summary>
     private sealed class Registration(string? name) : IDisposable
     {
+        /// <summary>Снимает пробный канал с регистрации; повторное освобождение не выполняет действий.</summary>
         public void Dispose()
         {
             lock (Gate)

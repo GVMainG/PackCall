@@ -5,6 +5,7 @@ using PackCall.Core.Hosting;
 
 namespace PackCall.Operators.Telegram.TelegramBot;
 
+/// <summary>Хранит настройки оператора Telegram: фиктивный эндпоинт для test или идентификатор живого чата для prod.</summary>
 public sealed class TelegramOperatorSettings
 {
     private const string OfficialBaseUrl = "https://api.telegram.org";
@@ -18,6 +19,9 @@ public sealed class TelegramOperatorSettings
     public Uri? Endpoint { get; }
     public long? LiveChatId { get; }
 
+    /// <summary>
+    /// Разбирает настройки Telegram для окружения; недопустимые значения дают PackCallConfigurationException.
+    /// </summary>
     public static TelegramOperatorSettings Parse(IConfiguration configuration, PackCallEnvironment environment)
     {
         var rawUrl = configuration["TELEGRAM_API_BASE_URL"]?.Trim();
@@ -50,9 +54,11 @@ public sealed class TelegramOperatorSettings
         return new(endpoint.Uri);
     }
 
+    /// <summary>Проверяет живой эндпоинт Telegram вызовом getMe; без живого чата возвращает null.</summary>
     public Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration, CancellationToken ct = default) =>
         ValidateLiveEndpointAsync(configuration, TelegramSender.VerifyBotAsync, ct);
 
+    /// <summary>Проверяет токен и эндпоинт Telegram; неверный токен даёт PackCallConfigurationException.</summary>
     internal async Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration,
         Func<Uri, CancellationToken, Task<long>> getMe, CancellationToken ct = default)
     {
