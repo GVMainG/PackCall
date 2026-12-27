@@ -43,7 +43,9 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
         "Поля name, messageText, selection и channels обязательны. Имя и текст должны содержать непробельные символы. " +
         "В режиме all поле contactIds отсутствует или равно null. В режиме contactIds требуется непустой массив существующих UUID. " +
         "Допустимые каналы: email и telegram. С каналом telegram текст ограничен 4096 кодовыми точками Unicode включительно. " +
-        "Повторяющиеся UUID и каналы учитываются один раз. Снимок включает контакты без адреса выбранного канала.")]
+        "Повторяющиеся UUID и каналы учитываются один раз. Снимок включает контакты без адреса выбранного канала. " +
+        "Необязательное поле operators задаёт явный выбор оператора парами channel/name для каналов из channels. " +
+        "Без явного выбора канал требует единственного включённого оператора; несколько включённых дают 400 с диагностикой.")]
     [ProducesResponseType<CampaignResponse>(StatusCodes.Status201Created,
         Description = "Кампания в Draft после завершения формирования, включая случай без доставок.")]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json",
@@ -56,7 +58,8 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
         try
         {
             var campaign = await campaigns.CreateCampaignAsync(request.Name, request.MessageText,
-                request.ContactIds, request.Channels, ct);
+                request.ContactIds, request.Channels, ct,
+                request.Operators?.Select(selection => (selection.Channel, selection.Name)).ToArray());
             return CreatedAtAction(nameof(GetCampaign), new { id = campaign.Id }, campaign.ToResponse());
         }
         catch (CampaignContactsNotFoundException)

@@ -21,6 +21,10 @@ var id = Environment.GetEnvironmentVariable("IDENTITY") ?? $"acceptance-{Guid.Ne
 builder.Services.AddPackCallLogging(builder.Configuration, "Workers.Acceptance", id);
 builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration) + ";Application Name=" + id);
 builder.Services.AddDeliveryProcessing(PackCall.Infrastructure.Hosting.TestOperatorSettings.Parse(builder.Configuration));
+// Стенд API закрепляет маршрут в своём режиме, а probe-воркер SM-6 может работать в другом:
+// обе Email-пары объявлены доступными, сценарный отправитель регистрируется под обоими ключами.
+builder.Services.AddOperatorRoute(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"), enabled: true);
+builder.Services.AddOperatorRoute(new OperatorKey(ContactChannel.Email, "EmailMockAgnosticHttp"), enabled: true);
 builder.Services.AddSingleton(new WorkerIdentity(id));
 var settings = TestOperatorSettings.Parse(builder.Configuration);
 builder.Services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
@@ -28,8 +32,13 @@ IMessageSender CreateSender() => settings.Mode == TestSenderMode.Http
     ? new HttpTestEmailSender(settings) : new MockEmailSender(settings.SimulateErrors);
 var sm6Case = Environment.GetEnvironmentVariable("SM6_CASE");
 if (sm6Case is null)
-    builder.Services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (sp, _) => new BarrierSender(sp.GetRequiredService<IServiceScopeFactory>(),
-        sp.GetRequiredService<WorkerIdentity>(), CreateSender()));
+{
+    IMessageSender CreateBarrier(IServiceProvider sp) => new BarrierSender(sp.GetRequiredService<IServiceScopeFactory>(),
+        sp.GetRequiredService<WorkerIdentity>(), CreateSender());
+    builder.Services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (sp, _) => CreateBarrier(sp));
+    builder.Services.AddKeyedSingleton<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"), (sp, _) => CreateBarrier(sp));
+    builder.Services.AddKeyedSingleton<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnosticHttp"), (sp, _) => CreateBarrier(sp));
+}
 else
     Sm6Controls.Register(builder.Services, sm6Case, CreateSender);
 builder.Services.AddSchemaGate();

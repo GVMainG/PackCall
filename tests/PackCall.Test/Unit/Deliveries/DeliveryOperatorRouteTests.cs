@@ -1,0 +1,91 @@
+using PackCall.Core.Entities;
+using PackCall.Core.Services;
+using PackCall.Core.Sending;
+
+namespace PackCall.Core.Test;
+
+// Парный захват и backfill маршрута на фейках: закрепление не подменяется, восстановление сохраняет оператора.
+[Trait("Category", "Unit")]
+[Trait("Module", "Deliveries")]
+public class DeliveryOperatorRouteTests
+{
+    private const string LocalName = "EmailMockAgnostic";
+    private const string HttpName = "EmailMockAgnosticHttp";
+
+    [Fact]
+    public async Task CaptureFiltersPinnedPairsAndLegacyNullByChannel()
+    {
+        var deliveries = new FakeDeliveryRepository();
+        var campaigns = new FakeCampaignRepository(deliveries);
+        var campaign = Campaign.Create("Кампания", "Текст");
+        campaign.StatusFromDraftToInProgress();
+        await campaigns.Create(campaign, default);
+        var local = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "local@example.com", DateTime.UtcNow, LocalName);
+        var http = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "http@example.com", DateTime.UtcNow, HttpName);
+        var legacy = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "legacy@example.com", DateTime.UtcNow);
+        var unavailable = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "other@example.com", DateTime.UtcNow, "UnknownOperator");
+        foreach (var delivery in new[] { local, http, legacy, unavailable })
+            deliveries.Add(delivery);
+
+        deliveries.Catalog = new TestCatalog(new OperatorRoute(ContactChannel.Email, LocalName, true));
+        var batch = await deliveries.CaptureBatchAsync(10, "worker-1", TimeSpan.FromMinutes(2), default);
+        Assert.Equal(new[] { local.Id, legacy.Id }, batch.Select(delivery => delivery.Id));
+        Assert.Equal(DeliveryStatus.Waiting, http.DeliveryStatus);
+        Assert.Equal(DeliveryStatus.Waiting, unavailable.DeliveryStatus);
+
+        // Полоса excludeChannel не берёт свой канал ни в закреплённой, ни в legacy-ветке.
+        deliveries.Catalog = new TestCatalog(
+            new OperatorRoute(ContactChannel.Email, LocalName, true),
+            new OperatorRoute(ContactChannel.Email, HttpName, true));
+        Assert.Empty(await deliveries.CaptureBatchAsync(10, "worker-2", TimeSpan.FromMinutes(2), default,
+            excludeChannel: ContactChannel.Email));
+        var httpBatch = await deliveries.CaptureBatchAsync(10, "worker-2", TimeSpan.FromMinutes(2), default, ContactChannel.Email);
+        Assert.Equal(http.Id, Assert.Single(httpBatch).Id);
+    }
+
+    [Fact]
+    public async Task StartBackfillsPinnedRouteAndRecoveryPreservesOperator()
+    {
+        var deliveries = new FakeDeliveryRepository();
+        var recipients = new FakeContactRepository();
+        var campaigns = new FakeCampaignRepository(deliveries, recipients);
+        recipients.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+        var service = new CampaignService(campaigns, deliveries, recipients, TestCatalog.WithEmail(LocalName));
+        var campaign = await service.CreateCampaignAsync("Рассылка", "Текст", null, [ContactChannel.Email], default);
+        Assert.All(deliveries.Items, delivery => Assert.Null(delivery.Operator));
+        await service.StartCampaignAsync(campaign.Id, default);
+        var delivery = Assert.Single(deliveries.Items);
+        Assert.Equal(LocalName, delivery.Operator);
+
+        var processor = new DeliveryProcessingService(deliveries, campaigns, (_, _) => new FakeMessageSender(), new FakeJournal());
+        var captured = Assert.Single(await processor.CaptureBatchAsync(10, "worker-1", TimeSpan.FromSeconds(90), default));
+        Assert.Equal(LocalName, captured.Operator);
+        captured.SetCapturedForTest("worker-1", DateTime.UtcNow.AddMinutes(-1));
+        Assert.Equal(1, await processor.ReleaseExpiredLocksAsync(default));
+        Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus);
+        Assert.Equal(LocalName, delivery.Operator);
+        Assert.Null(delivery.WorkerId);
+    }
+
+    [Fact]
+    public async Task StaleCompleteOnPinnedRouteDoesNotWriteTerminalJournal()
+    {
+        var deliveries = new FakeDeliveryRepository { CompleteHandler = () => Task.FromResult(false) };
+        var campaigns = new FakeCampaignRepository(deliveries);
+        var campaign = Campaign.Create("Кампания", "Текст");
+        campaign.StatusFromDraftToInProgress();
+        await campaigns.Create(campaign, default);
+        var delivery = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "user@example.com", DateTime.UtcNow, LocalName);
+        deliveries.Add(delivery);
+        delivery.SetCapturedForTest("worker-1", DateTime.UtcNow.AddMinutes(2));
+        var journal = new FakeJournal();
+        var sender = new FakeMessageSender();
+        var processor = new DeliveryProcessingService(deliveries, campaigns, (_, _) => sender, journal);
+
+        await processor.ProcessAsync(delivery, default);
+
+        Assert.Single(sender.Requests);
+        Assert.DoesNotContain(journal.Entries, entry => entry.NewStatus is DeliveryStatus.Sent or DeliveryStatus.Failed);
+        Assert.Equal(LocalName, delivery.Operator);
+    }
+}

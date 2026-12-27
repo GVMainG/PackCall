@@ -16,14 +16,14 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
 {
     private readonly IDeliveryRepository _deliveryRepository;
     private readonly ICampaignRepository _campaignRepository;
-    private readonly Func<string, IMessageSender?> _resolveSender;
+    private readonly Func<string, string?, IMessageSender?> _resolveSender;
     private readonly IDeliveryStatusJournal _journal;
     private readonly TimeProvider _time;
 
     public DeliveryProcessingService(
         IDeliveryRepository deliveryRepository,
         ICampaignRepository campaignRepository,
-        Func<string, IMessageSender?> resolveSender,
+        Func<string, string?, IMessageSender?> resolveSender,
         IDeliveryStatusJournal journal,
         TimeProvider? timeProvider = null)
     {
@@ -40,15 +40,16 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     /// </summary>
     /// <returns>Только успешно захваченные доставки.</returns>
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null)
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
+        string? excludeChannel = null)
     {
         PerformanceMetrics.Count(Event.CaptureCalls);
         return MeasuredOperation.Run(Operation.CaptureTotal,
-            () => CaptureCoreAsync(batchSize, workerId, lockDuration, ct, channel), time: _time);
+            () => CaptureCoreAsync(batchSize, workerId, lockDuration, ct, channel, excludeChannel), time: _time);
     }
 
     private async Task<IReadOnlyList<Delivery>> CaptureCoreAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel)
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel, string? excludeChannel)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
@@ -58,7 +59,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         ct.ThrowIfCancellationRequested();
 
         var captured = await MeasuredOperation.Run(Operation.CaptureStorage,
-            () => _deliveryRepository.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, channel), time: _time);
+            () => _deliveryRepository.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, channel, excludeChannel), time: _time);
         CaptureTiming.Record(captured, _time);
         PerformanceMetrics.Count(Event.CaptureRows, value: captured.Count);
         if (captured.Count == 0) PerformanceMetrics.Count(Event.CaptureEmpty);
@@ -128,7 +129,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
 
             if (string.IsNullOrWhiteSpace(delivery.AddressSnapshot))
                 throw new DomainException("Доставка не имеет снимка адреса; отправка запрещена.");
-            var sender = _resolveSender(delivery.Channel)
+            // INV-2: закреплённая пара резолвится без fallback на канальный ключ; legacy NULL — по каналу.
+            var sender = _resolveSender(delivery.Channel, delivery.Operator)
                 ?? throw new ChannelOperatorUnavailableException(delivery.Channel);
             var request = new SendRequest(
                 delivery.Id,

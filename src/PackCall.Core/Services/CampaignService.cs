@@ -11,12 +11,12 @@ public sealed class CampaignService(
     ICampaignRepository campaignRepository,
     IDeliveryRepository deliveryRepository,
     IContactRepository recipientRepository,
-    IChannelOperatorAvailability operators) : ICampaignService
+    IOperatorCatalog catalog) : ICampaignService
 {
     public async Task<Guid> CreateCampaignSnapshotAsync(string name, string messageText,
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct)
     {
-        var (contacts, channelSnapshot) = ValidateSelection(contactIds, channels, ct);
+        var (contacts, channelSnapshot, _) = ValidateSelection(contactIds, channels, null, ct);
         var campaign = CreateFormingCampaign(name, messageText);
         if (!await campaignRepository.CreateWithSnapshotAsync(campaign, contacts, channelSnapshot, ct))
             throw new CampaignContactsNotFoundException();
@@ -24,13 +24,14 @@ public sealed class CampaignService(
     }
 
     public async Task<Campaign> CreateCampaignAsync(string name, string messageText,
-        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct)
+        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct,
+        IReadOnlyList<(string Channel, string Name)>? operators = null)
     {
-        var (contacts, channelSnapshot) = ValidateSelection(contactIds, channels, ct);
+        var (contacts, channelSnapshot, selectedOperators) = ValidateSelection(contactIds, channels, operators, ct);
         var campaign = CreateFormingCampaign(name, messageText);
         try
         {
-            if (await campaignRepository.CreateWithSnapshotAsync(campaign, contacts, channelSnapshot, ct))
+            if (await campaignRepository.CreateWithSnapshotAsync(campaign, contacts, channelSnapshot, ct, selectedOperators))
             {
                 await FormDeliveriesFromSnapshotAsync(campaign.Id, ct);
                 ct.ThrowIfCancellationRequested();
@@ -60,8 +61,9 @@ public sealed class CampaignService(
         throw new CampaignContactsNotFoundException();
     }
 
-    private static (Guid[]? Contacts, List<string> Channels) ValidateSelection(
-        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct)
+    private (Guid[]? Contacts, List<string> Channels, Dictionary<string, string>? Operators) ValidateSelection(
+        IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels,
+        IReadOnlyList<(string Channel, string Name)>? operators, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(channels);
@@ -81,8 +83,37 @@ public sealed class CampaignService(
             channelSnapshot.Add(channel);
         }
 
-        return (selectedContacts, channelSnapshot);
+        Dictionary<string, string>? selectedOperators = null;
+        if (operators is not null)
+        {
+            selectedOperators = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (channel, name) in operators)
+            {
+                if (!channelSnapshot.Contains(channel, StringComparer.Ordinal))
+                    throw new ArgumentException(
+                        $"Оператор '{name}' выбран для канала '{channel}', которого нет в channels.", nameof(operators));
+                if (!catalog.Routes.Any(route => route.Channel == channel && route.Name == name))
+                    throw new ArgumentException($"Неизвестная пара оператора: '{channel}/{name}'.", nameof(operators));
+                if (!selectedOperators.TryAdd(channel, name))
+                    throw new ArgumentException($"Канал '{channel}' выбран в operators более одного раза.", nameof(operators));
+            }
+        }
+
+        // Неоднозначность ловится до создания: черновик без явного выбора не должен скрывать конфликт маршрутов.
+        foreach (var channel in channelSnapshot)
+        {
+            if (selectedOperators is not null && selectedOperators.ContainsKey(channel))
+                continue;
+            var enabled = EnabledOperators(channel);
+            if (enabled.Count > 1)
+                throw new CampaignRouteAmbiguousException(channel, enabled.Select(route => route.Name).ToArray());
+        }
+
+        return (selectedContacts, channelSnapshot, selectedOperators);
     }
+
+    private IReadOnlyList<OperatorRoute> EnabledOperators(string channel) =>
+        catalog.Routes.Where(route => route.Enabled && route.Channel == channel).ToArray();
 
     public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
         deliveryRepository.FormDeliveriesFromSnapshotAsync(campaignId, ct);
@@ -119,17 +150,38 @@ public sealed class CampaignService(
             return campaign;
 
         ct.ThrowIfCancellationRequested();
-        var previousStatus = campaign.Status;
-        if (previousStatus == CampaignStatus.Draft)
+        var toPin = new List<(string Channel, string Operator)>();
+        if (campaign.Status == CampaignStatus.Draft)
         {
-            var channels = await campaignRepository.GetChannelsAsync(campaignId, ct);
-            foreach (var channel in channels)
-                if (!operators.HasOperator(channel))
+            foreach (var (channel, pinned) in await campaignRepository.GetRoutesAsync(campaignId, ct))
+            {
+                if (pinned is not null)
+                {
+                    // INV-2: закреплённый ключ не подменяется альтернативой, даже если она включена.
+                    if (!catalog.Routes.Any(route => route.Enabled && route.Channel == channel && route.Name == pinned))
+                        throw new ChannelOperatorUnavailableException(channel);
+                    continue;
+                }
+                var enabled = EnabledOperators(channel);
+                if (enabled.Count == 0)
                     throw new ChannelOperatorUnavailableException(channel);
+                if (enabled.Count > 1)
+                    throw new CampaignRouteAmbiguousException(channel, enabled.Select(route => route.Name).ToArray());
+                toPin.Add((channel, enabled[0].Name));
+            }
         }
         ct.ThrowIfCancellationRequested();
         campaign.StatusFromDraftToInProgress();
-        return await ActivateCampaignAsync(campaign, previousStatus, ct);
+        if (!await deliveryRepository.HasPendingDeliveriesAsync(campaign.Id, ct))
+            campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
+        // Закрепление ключей и CAS статуса — одна транзакция; проигравший конкурентный старт получает конфликт.
+        if (!await campaignRepository.TryStartAsync(campaign, CampaignStatus.Draft, toPin, ct))
+        {
+            // Конкурентное удаление даёт 404, конкурентный старт — 409 без перезаписи ключей.
+            await GetRequiredCampaignAsync(campaignId, ct);
+            throw new DomainException("Статус кампании изменился другим запросом. Повторите операцию.");
+        }
+        return campaign;
     }
 
     public async Task<Campaign> PauseCampaignAsync(Guid campaignId, CancellationToken ct)

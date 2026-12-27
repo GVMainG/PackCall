@@ -50,6 +50,9 @@ public static class OperatorModules
             await module.RegisterAsync(services, configuration, role, ct);
             enabled.Add(module.Key);
         }
+        // Известные пары — все обнаруженные модули; включённые — прошедшие IsEnabled.
+        foreach (var module in ordered)
+            services.AddOperatorRoute(module.Key, enabled.Contains(module.Key));
         services.AddSingleton(new ConfiguredOperators(enabled));
         return services;
     }

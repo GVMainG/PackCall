@@ -85,6 +85,7 @@ namespace PackCall.Infrastructure
             modelBuilder.Entity<CampaignChannel>(e => {
                 e.ToTable("campaign_channels"); e.HasKey(x => new { x.CampaignId, x.Channel });
                 e.Property(x => x.CampaignId).HasColumnName("campaign_id"); e.Property(x => x.Channel).HasColumnName("channel").HasMaxLength(32);
+                e.Property(x => x.Operator).HasColumnName("operator").HasMaxLength(64);
                 e.HasOne<Campaign>().WithMany().HasForeignKey(x => x.CampaignId);
             });
 
@@ -98,6 +99,7 @@ namespace PackCall.Infrastructure
                 entity.Property(e => e.ContactId).HasColumnName("contact_id").IsRequired();
                 entity.Property(e => e.AddressSnapshot).HasColumnName("address_snapshot").HasMaxLength(255);
                 entity.Property(e => e.Channel).HasColumnName("channel").HasMaxLength(32).IsRequired();
+                entity.Property(e => e.Operator).HasColumnName("operator").HasMaxLength(64);
                 entity.HasOne<CampaignContact>().WithMany().HasForeignKey(e => new { e.CampaignId, e.ContactId });
                 entity.HasOne<CampaignChannel>().WithMany().HasForeignKey(e => new { e.CampaignId, e.Channel });
                 entity.Property(e => e.DeliveryStatus).HasColumnName("delivery_status").IsRequired();

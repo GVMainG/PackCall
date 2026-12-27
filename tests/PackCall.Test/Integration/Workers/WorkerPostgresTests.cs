@@ -34,7 +34,7 @@ public class WorkerPostgresTests : PostgresTestBase
             var processor = new DeliveryProcessingService(
                 services.GetRequiredService<IDeliveryRepository>(),
                 services.GetRequiredService<ICampaignRepository>(),
-                _ => _sender,
+                (_, _) => _sender,
                 new FaultAfterTerminalJournal(services.GetRequiredService<IDeliveryStatusJournal>()));
             var delivery = Assert.Single(await processor.CaptureBatchAsync(1, "worker-A", TimeSpan.FromSeconds(90), default));
             deliveryId = delivery.Id;

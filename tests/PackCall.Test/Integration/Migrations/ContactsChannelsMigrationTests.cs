@@ -54,7 +54,10 @@ public sealed class ContactsChannelsMigrationTests : IAsyncLifetime
         await migrator.MigrateAsync(Candidate);
 
         Assert.Equal(new[] { Initial, Candidate }, await db.Database.GetAppliedMigrationsAsync());
-        var deliveries = await db.Deliveries.OrderBy(d => d.Id).ToArrayAsync();
+        // Проекция без operator: колонка появляется позже проверяемой миграции.
+        var deliveries = await db.Deliveries.OrderBy(d => d.Id)
+            .Select(d => new { d.Id, d.CampaignId, d.ContactId, d.Channel, d.AddressSnapshot, d.DeliveryStatus, d.WorkerId, d.LockExpiresAt })
+            .ToArrayAsync();
         Assert.Equal(2, deliveries.Length);
         var historical = deliveries[0];
         Assert.Equal(Guid.Parse("00000000-0000-0000-0000-000000000005"), historical.Id);
@@ -68,7 +71,8 @@ public sealed class ContactsChannelsMigrationTests : IAsyncLifetime
         Assert.Equal(2, await db.Contacts.CountAsync());
         Assert.Equal("new@example.test", await db.ContactChannels.Where(c => c.ContactId == historical.ContactId).Select(c => c.Address).SingleAsync());
         Assert.Equal(deliveries.Select(d => d.ContactId), await db.CampaignContacts.Where(c => c.CampaignId == historical.CampaignId).OrderBy(c => c.ContactId).Select(c => c.ContactId).ToArrayAsync());
-        var channel = await db.CampaignChannels.SingleAsync();
+        // Проекция без operator: колонка появляется позже проверяемой миграции.
+        var channel = await db.CampaignChannels.Select(row => new { row.CampaignId, row.Channel }).SingleAsync();
         Assert.Equal((historical.CampaignId, "email"), (channel.CampaignId, channel.Channel));
         Assert.Equal(1L, await SqlAsync("SELECT count(*) FROM delivery_status_journal WHERE new_status=1"));
         Assert.Null(await SqlAsync("SELECT to_regclass('recipients')::text"));
@@ -84,7 +88,10 @@ public sealed class ContactsChannelsMigrationTests : IAsyncLifetime
             VALUES (gen_random_uuid(), '00000000-0000-0000-0000-000000000003',
                 '00000000-0000-0000-0000-000000000002', 'telegram', '12345', 0, now(), now());
             """);
-        var repository = new DeliveryRepository(db, new MigrationContextFactory(ConnectionString), new TestOperators(ContactChannel.Email));
+        // Захват читает deliveries.operator: применяем оставшиеся миграции, legacy-строки остаются с NULL.
+        await db.Database.MigrateAsync();
+        var repository = new DeliveryRepository(db, new MigrationContextFactory(ConnectionString),
+            TestCatalog.WithEmail("EmailMockAgnostic"));
         Assert.Empty(await repository.CaptureBatchAsync(10, "test-worker", TimeSpan.FromMinutes(1), CancellationToken.None));
     }
 

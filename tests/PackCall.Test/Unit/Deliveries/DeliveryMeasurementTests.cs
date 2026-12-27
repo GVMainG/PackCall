@@ -188,7 +188,7 @@ public sealed class DeliveryMeasurementTests
         var delivery = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         deliveries.Add(delivery);
         delivery.SetCapturedForTest("worker", DateTime.UtcNow.AddMinutes(2));
-        return new(new(deliveries, campaigns, _ => sender, journal, time), deliveries, sender, journal, delivery, campaigns);
+        return new(new(deliveries, campaigns, (_, _) => sender, journal, time), deliveries, sender, journal, delivery, campaigns);
     }
 
     private sealed record Fixture(DeliveryProcessingService Service, FakeDeliveryRepository Deliveries, FakeMessageSender Sender, FakeJournal Journal, Delivery Delivery, FakeCampaignRepository Campaigns);

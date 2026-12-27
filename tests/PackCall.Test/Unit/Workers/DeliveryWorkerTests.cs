@@ -83,11 +83,16 @@ public class DeliveryWorkerTests
             Assert.Equal(parallelism * batchSize, processor.Captured.Count);
             if (telegramEnabled && parallelism > 1)
             {
-                Assert.Single(processor.Channels, channel => channel == ContactChannel.Telegram);
-                Assert.Equal(parallelism - 1, processor.Channels.Count(channel => channel == ContactChannel.Email));
+                // Полоса 0 изолирует Telegram; остальные полосы берут все прочие каналы через excludeChannel.
+                Assert.Single(processor.Lanes, lane => lane.Channel == ContactChannel.Telegram && lane.ExcludeChannel is null);
+                Assert.Equal(parallelism - 1, processor.Lanes.Count(lane => lane.Channel is null && lane.ExcludeChannel == ContactChannel.Telegram));
             }
             else
-                Assert.All(processor.Channels, channel => Assert.Null(channel));
+                Assert.All(processor.Lanes, lane =>
+                {
+                    Assert.Null(lane.Channel);
+                    Assert.Null(lane.ExcludeChannel);
+                });
 
             processor.ContinueProcessing.TrySetResult();
             await processor.AllProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -126,19 +131,20 @@ public class DeliveryWorkerTests
         public ConcurrentBag<Delivery> Captured { get; } = [];
         public ConcurrentBag<Guid> ProcessedIds { get; } = [];
         public ConcurrentBag<int> RequestedBatchSizes { get; } = [];
-        public ConcurrentBag<string?> Channels { get; } = [];
+        public ConcurrentBag<(string? Channel, string? ExcludeChannel)> Lanes { get; } = [];
         public ConcurrentBag<int> ConcurrentProcessingCounts { get; } = [];
         public TaskCompletionSource AllLanesStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ContinueProcessing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AllProcessed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-            int requestedBatchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null)
+            int requestedBatchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
+            string? excludeChannel = null)
         {
             RequestedBatchSizes.Add(requestedBatchSize);
             var batch = Interlocked.Increment(ref _batches);
             var count = batch <= parallelism ? requestedBatchSize : batch == parallelism + 1 ? 1 : 0;
-            if (batch <= parallelism) Channels.Add(channel);
+            if (batch <= parallelism) Lanes.Add((channel, excludeChannel));
             var deliveries = new List<Delivery>();
             var now = DateTime.UtcNow;
             for (var i = 0; i < count; i++)
@@ -213,7 +219,8 @@ public class DeliveryWorkerTests
         public DeliveryStatus ProcessedStatus { get; private set; }
 
         public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null)
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
+            string? excludeChannel = null)
         {
             RequestedBatchSize = batchSize;
             if (Interlocked.Exchange(ref _captured, 1) != 0)

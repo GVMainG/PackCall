@@ -16,9 +16,9 @@ public class CampaignWorkflowTests
         var recipients = new FakeContactRepository();
         var campaigns = new FakeCampaignRepository(deliveries, recipients);
         recipients.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
-        var service = new CampaignService(campaigns, deliveries, recipients, new TestOperators(ContactChannel.Email));
+        var service = new CampaignService(campaigns, deliveries, recipients, TestCatalog.WithEmail("EmailMockAgnostic"));
         var sender = new FakeMessageSender();
-        var processing = new DeliveryProcessingService(deliveries, campaigns, _ => sender, new FakeJournal());
+        var processing = new DeliveryProcessingService(deliveries, campaigns, (_, _) => sender, new FakeJournal());
         var campaign = await service.CreateCampaignAsync("Рассылка", "Сообщение", null, [ContactChannel.Email], default);
         var id = campaign.Id;
         await service.StartCampaignAsync(id, CancellationToken.None);
@@ -57,10 +57,10 @@ public class CampaignWorkflowTests
         recipients.Items.Add(Contact.Create([(ContactChannel.Email, "first@example.com")], DateTime.UtcNow));
         recipients.Items.Add(Contact.Create([(ContactChannel.Email, "second@example.com")], DateTime.UtcNow));
         ICampaignService campaignService = new CampaignService(campaigns, deliveries, recipients,
-            new TestOperators(ContactChannel.Email));
+            TestCatalog.WithEmail("EmailMockAgnostic"));
         var sender = new FakeMessageSender();
         var journal = new FakeJournal();
-        IDeliveryProcessingService processing = new DeliveryProcessingService(deliveries, campaigns, _ => sender, journal);
+        IDeliveryProcessingService processing = new DeliveryProcessingService(deliveries, campaigns, (_, _) => sender, journal);
 
         var campaign = await campaignService.CreateCampaignAsync("Рассылка", "Сообщение", null, [ContactChannel.Email], default);
         var id = campaign.Id;

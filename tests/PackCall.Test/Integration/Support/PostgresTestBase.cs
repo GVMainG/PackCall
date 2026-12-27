@@ -17,6 +17,7 @@ using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
+using PackCall.Infrastructure.Sending;
 using Serilog;
 using System.Text.Json;
 
@@ -66,6 +67,8 @@ public abstract class PostgresTestBase : IAsyncLifetime
             .AddDeliveryProcessing(new TestOperatorSettings(TestSenderMode.Inprocess, false));
         services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, _sender);
+        // Закреплённый маршрут резолвится по паре без fallback: тот же отправитель под ключом модуля.
+        services.AddKeyedSingleton<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"), _sender);
         services.AddScoped<ICampaignService, CampaignService>();
     }
 
@@ -137,7 +140,7 @@ public abstract class PostgresTestBase : IAsyncLifetime
         await using var scope = _provider!.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<AppDbContext>().Deliveries.AsNoTracking().SingleAsync(d => d.Id == id);
     }
-    private protected static string Snapshot(Delivery d) => JsonSerializer.Serialize(new { d.Id, d.CampaignId, d.ContactId, d.Channel, d.AddressSnapshot, d.CreatedAt, d.DeliveryStatus, d.UpdatedAt, d.CompletedAt, d.WorkerId, d.LockExpiresAt });
+    private protected static string Snapshot(Delivery d) => JsonSerializer.Serialize(new { d.Id, d.CampaignId, d.ContactId, d.Channel, d.Operator, d.AddressSnapshot, d.CreatedAt, d.DeliveryStatus, d.UpdatedAt, d.CompletedAt, d.WorkerId, d.LockExpiresAt });
     private protected async Task<string> Journal(Guid id, NpgsqlConnection? observer = null)
     {
         await using var owned = observer is null ? new NpgsqlConnection(_connectionString) : null;

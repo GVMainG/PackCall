@@ -20,6 +20,11 @@ public static class PackCallOpenApi
             {
                 channel.Enum = ChannelRegistry.Names.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
             }
+            if (context.JsonTypeInfo.Type == typeof(CampaignOperatorRequest) &&
+                schema.Properties?["channel"] is OpenApiSchema operatorChannel)
+            {
+                operatorChannel.Enum = ChannelRegistry.Names.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
+            }
             return Task.CompletedTask;
         });
         options.AddOperationTransformer((operation, context, _) =>

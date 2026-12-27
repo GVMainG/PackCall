@@ -20,7 +20,7 @@ public class DeliveryProcessingServiceTests
     {
         _campaignRepository = new FakeCampaignRepository(_deliveryRepository);
         _service = new DeliveryProcessingService(
-            _deliveryRepository, _campaignRepository, channel => channel == ContactChannel.Email ? _sender : null, _journal);
+            _deliveryRepository, _campaignRepository, (channel, _) => channel == ContactChannel.Email ? _sender : null, _journal);
     }
 
     private Campaign CreateStartedCampaign()
