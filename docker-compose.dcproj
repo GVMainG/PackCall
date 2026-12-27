@@ -4,7 +4,8 @@
     <ProjectVersion>2.1</ProjectVersion>
     <DockerTargetOS>Linux</DockerTargetOS>
     <DockerComposeEnvFilePath>docker-compose.test-http.env</DockerComposeEnvFilePath>
-    <AdditionalComposeFilePaths>docker-compose.test-http.yml</AdditionalComposeFilePaths>
+    <DockerComposeProjectName>packcall-test-vs</DockerComposeProjectName>
+    <AdditionalComposeFilePaths>docker-compose.test.yml;docker-compose.test-http.yml;docker-compose.test-telegram.yml</AdditionalComposeFilePaths>
     <DependencyAwareStart>true</DependencyAwareStart>
     <ProjectGuid>81dded9d-158b-e303-5f62-77a2896d2a5a</ProjectGuid>
   </PropertyGroup>
@@ -13,7 +14,11 @@
       <DependentUpon>docker-compose.yml</DependentUpon>
     </None>
     <None Include="docker-compose.yml" />
+    <None Include="docker-compose.test.yml" />
     <None Include="docker-compose.test-http.yml" />
+    <None Include="docker-compose.test-telegram.yml" />
+    <None Include="docker-compose.prod.yml" />
+    <None Include="docker-compose.prod-telegram.yml" />
     <None Include="docker-compose.env" />
     <None Include="docker-compose.test-http.env" />
     <None Include=".dockerignore" />

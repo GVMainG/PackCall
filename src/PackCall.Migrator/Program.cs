@@ -10,8 +10,8 @@ try
     var builder = Host.CreateApplicationBuilder(args);
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
     var environment = PackCallConfiguration.ParseEnvironment(builder.Configuration);
-    // --confirm-environment=<env>: явное закрепление существующей БД без маркера (AddCommandLine, key=value).
-    var confirmEnvironment = builder.Configuration["confirm-environment"];
+    // --confirm-environment=<env>: явное закрепление существующей БД без маркера только в текущем запуске.
+    var confirmEnvironment = PackCall.Migrator.MigratorArguments.ConfirmEnvironment(args);
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Migrator");
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     using var host = builder.Build();

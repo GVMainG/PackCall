@@ -9,9 +9,9 @@ namespace PackCall.Operators.Telegram.TelegramBot;
 
 public sealed class TelegramBotModule : IOperatorModule
 {
-    private const string EnabledKey = "Operators:telegram-bot:Enabled";
     private static readonly TimeSpan QuotaInterval = TimeSpan.FromMilliseconds(33.5);
     private readonly Func<Uri, CancellationToken, Task<long>> _getMe;
+    private TelegramOperatorSettings? _settings;
 
     public TelegramBotModule() : this(TelegramSender.VerifyBotAsync)
     {
@@ -26,25 +26,81 @@ public sealed class TelegramBotModule : IOperatorModule
 
     public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
 
-    public bool IsEnabled(IConfiguration configuration) => OperatorModules.EnabledFlag(configuration, EnabledKey, legacy: false);
-
     // Политика Telegram: test использует общий ключ 0, prod Worker — проверенный getMe ID бота.
     internal static (long QuotaId, TimeSpan Interval) QuotaPolicy(TelegramOperatorSettings settings,
         (Uri Endpoint, long BotId)? liveBot) =>
         (settings.Endpoint is not null ? 0 : liveBot?.BotId ?? 0, QuotaInterval);
 
-    public async Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
-        OperatorHostRole role, CancellationToken ct)
+    public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment)
     {
-        var settings = TelegramOperatorSettings.Parse(configuration, environment);
-        // Токен через getMe проверяет только Worker; в Api live остаётся availability-маркером.
-        var liveBot = role == OperatorHostRole.Worker
-            ? await settings.ValidateLiveEndpointAsync(configuration, _getMe, ct)
-            : null;
-        var quotaPolicy = QuotaPolicy(settings, liveBot);
-        // Маршрут один раз добавляет оркестратор.
-        services.AddTelegramOperatorCore(settings, liveBot, quotaPolicy);
-        services.AddKeyedTelegramSender(Key, settings, liveBot, quotaPolicy);
+        _settings = null;
+        if (!OperatorConfiguration.EnabledFlag(configuration, Key))
+            return OperatorRouteDescription.Disabled;
+        // Настройки маршрута без токена и getMe; секрет читает только Worker при подготовке.
+        _settings = TelegramOperatorSettings.Parse(configuration, environment);
+        return new OperatorRouteDescription(true, null);
+    }
+
+    public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
+    {
+        var settings = _settings ?? throw new InvalidOperationException("Operator route must be described before Worker registration.");
+        if (settings.Endpoint is not null)
+        {
+            // test: фиктивный путь, внешней подготовки и сетевых вызовов нет.
+            var fakePolicy = QuotaPolicy(settings, liveBot: null);
+            services.AddTelegramOperatorCore(settings, liveBot: null, fakePolicy);
+            services.AddKeyedTelegramSender(Key, settings, liveBot: null, fakePolicy);
+            return Task.CompletedTask;
+        }
+        // prod: getMe выполняется только в подготовке после SchemaGate, до первого захвата.
+        var initializer = new TelegramWorkerInitializer(settings, configuration, _getMe);
+        services.AddKeyedSingleton<IWorkerOperatorInitializer>(Key, initializer);
+        services.AddSingleton<IChannelOperatorAvailability>(provider =>
+            new KeyedChannelOperatorAvailability(provider.GetRequiredService<IServiceProviderIsKeyedService>(),
+                telegramReady: () => initializer.Prepared is not null));
+        services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram,
+            (provider, _) => CreateLiveSender(provider, initializer));
+        services.AddKeyedSingleton<IMessageSender>(Key,
+            (provider, _) => CreateLiveSender(provider, initializer));
+        return Task.CompletedTask;
+    }
+
+    private static TelegramSender CreateLiveSender(IServiceProvider provider, TelegramWorkerInitializer initializer)
+    {
+        var live = initializer.Prepared
+            ?? throw new InvalidOperationException("Telegram operator is not prepared.");
+        var settings = initializer.Settings;
+        var chatId = settings.LiveChatId
+            ?? throw new InvalidOperationException("Telegram operator is not configured for live sending.");
+        var quotaPolicy = QuotaPolicy(settings, live);
+        return new TelegramSender(live.Endpoint, new TelegramQuota(provider.GetRequiredService<ISendQuotaStore>(),
+            quotaPolicy.QuotaId, quotaPolicy.Interval), chatId, provider.GetRequiredService<ILogger<TelegramSender>>());
+    }
+}
+
+internal sealed class TelegramWorkerInitializer(TelegramOperatorSettings settings, IConfiguration configuration,
+    Func<Uri, CancellationToken, Task<long>> getMe) : IWorkerOperatorInitializer
+{
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private (Uri Endpoint, long BotId)? _prepared;
+
+    public TelegramOperatorSettings Settings { get; } = settings;
+    public (Uri Endpoint, long BotId)? Prepared => _prepared;
+
+    public async Task PrepareAsync(CancellationToken ct)
+    {
+        if (_prepared is not null) return;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_prepared is not null) return;
+            _prepared = await Settings.ValidateLiveEndpointAsync(configuration, getMe, ct)
+                ?? throw new InvalidOperationException("Telegram operator is not configured for live sending.");
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 }
 

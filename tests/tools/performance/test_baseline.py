@@ -1,3 +1,4 @@
+import hashlib
 import json
 from argparse import Namespace
 from pathlib import Path
@@ -12,7 +13,7 @@ import session
 from baseline import (EXTERNAL_CORE_METRICS, assess, latency_in_budget, pooled_p95, terminal_counts,
                       throughput, throughput_gate, validate_external, verify_checksums)
 from collectors import CollectionError
-from run import campaign_request, compose_output, verify_privacy
+from run import campaign_request, compose_output, source_sha256, verify_privacy
 from session import atomic, compose_profile, finalize_artifacts
 
 
@@ -312,6 +313,56 @@ def test_privacy_scan_rejects_canary_in_error_artifact(tmp_path, canary):
     with pytest.raises(CollectionError, match="privacy_canary_detected") as failure:
         verify_privacy(tmp_path, b"synthetic-session-token")
     assert canary.decode() not in str(failure.value)
+
+
+def test_compose_profile_selects_email_emulator_from_each_product_root(tmp_path, monkeypatch):
+    cwd = tmp_path / "cwd"
+    (cwd / "tests/Emulators/Email").mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    old_snapshot, new_snapshot = tmp_path / "old-snapshot", tmp_path / "new-snapshot"
+    (old_snapshot / "src/PackCall.TestEmailOperator").mkdir(parents=True)
+    (new_snapshot / "tests/Emulators/Email").mkdir(parents=True)
+    both_snapshot, missing_snapshot = tmp_path / "both-snapshot", tmp_path / "missing-snapshot"
+    (both_snapshot / "src/PackCall.TestEmailOperator").mkdir(parents=True)
+    (both_snapshot / "tests/Emulators/Email").mkdir(parents=True)
+    for layout, product_root, email_context in [
+        ("old", old_snapshot, old_snapshot / "src/PackCall.TestEmailOperator"),
+        ("new", new_snapshot, new_snapshot / "tests/Emulators/Email"),
+        ("both", both_snapshot, both_snapshot / "tests/Emulators/Email"),
+        ("missing", missing_snapshot, missing_snapshot / "src/PackCall.TestEmailOperator"),
+    ]:
+        services = compose_profile("session", tmp_path / "output", 2, product_root=product_root)["services"]
+        assert Path(services["http"]["build"]["context"]) == email_context, layout
+        if layout == "missing":
+            assert not email_context.exists() and email_context.is_relative_to(missing_snapshot)
+        for role, project in [("api", "Api"), ("worker0", "Worker"), ("worker1", "Worker"), ("migrator", "Migrator")]:
+            assert services[role]["build"] == {"context": str(product_root),
+                                                "dockerfile": f"src/PackCall.{project}/Dockerfile"}, (layout, role)
+
+
+def test_source_sha256_covers_new_email_emulator_context_and_ignores_cache(tmp_path):
+    product_root = tmp_path / "snapshot"
+    (product_root / "src/PackCall.Api").mkdir(parents=True)
+    (product_root / "src/PackCall.Api/Program.cs").write_text("api", encoding="utf-8")
+    (product_root / "src/PackCall.TestEmailOperator").mkdir(parents=True)
+    (product_root / "src/PackCall.TestEmailOperator/app.py").write_text("old", encoding="utf-8")
+    expected = hashlib.sha256()
+    for path in sorted((product_root / "src").rglob("*")):
+        if path.is_file():
+            expected.update(str(path.relative_to(product_root)).encode()); expected.update(path.read_bytes())
+    old_layout_digest = source_sha256(product_root)
+    assert old_layout_digest == expected.hexdigest()
+    emulator = product_root / "tests/Emulators/Email"
+    emulator.mkdir(parents=True)
+    (emulator / "app.py").write_text("v1", encoding="utf-8")
+    digest_before = source_sha256(product_root)
+    assert digest_before != old_layout_digest
+    cache = emulator / "__pycache__"
+    cache.mkdir()
+    (cache / "app.cpython-311.pyc").write_bytes(b"cache")
+    assert source_sha256(product_root) == digest_before
+    (emulator / "app.py").write_text("v2", encoding="utf-8")
+    assert source_sha256(product_root) != digest_before
 
 
 def test_off_disables_diagnostics_and_latency_hooks_are_worker_only(tmp_path):

@@ -96,6 +96,9 @@ def cleanup_owned(directory, *, network=False):
 def compose_profile(session_id, output, workers=1, enabled=True, *, product_root=REPO,
                     images=None, latency_probe=None):
     labels = {"packcall.performance.session": session_id}
+    email_context = product_root / "tests/Emulators/Email"
+    if not email_context.is_dir():
+        email_context = product_root / "src/PackCall.TestEmailOperator"
     common = {"PACKCALL_ENVIRONMENT": "test", "TEST_SENDER_MODE": "http", "TEST_SIMULATE_ERRORS": "false",
               "TEST_OPERATOR_URL": "http://http:8000/", "TEST_OPERATOR_TIMEOUT_SECONDS": "5",
               "ConnectionStrings__Postgres": "Host=db;Database=performance;Username=postgres;Password=${PERF_PASSWORD}"}
@@ -104,7 +107,7 @@ def compose_profile(session_id, output, workers=1, enabled=True, *, product_root
     services = {
         "db": {"image": "postgres:18.6-alpine3.24", "labels": labels, "environment": {"POSTGRES_DB": "performance", "POSTGRES_PASSWORD": "${PERF_PASSWORD}"},
                "volumes": ["data:/var/lib/postgresql"], "healthcheck": {"test": ["CMD", "pg_isready", "-U", "postgres", "-d", "performance"], "interval": "1s", "timeout": "3s", "retries": 60}},
-        "http": {"build": {"context": str(product_root / "src/PackCall.TestEmailOperator")}, "labels": labels},
+        "http": {"build": {"context": str(email_context)}, "labels": labels},
     }
     for role, project in [("api", "Api"), ("migrator", "Migrator")] + [("worker" + str(i), "Worker") for i in range(workers)]:
         environment = dict(common)

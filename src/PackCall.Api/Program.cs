@@ -23,7 +23,7 @@ try
 
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     builder.Services.AddCampaignManagement();
-    await builder.Services.AddOperatorModules(builder.Configuration, environment, OperatorHostRole.Api);
+    builder.Services.AddOperatorCatalog(builder.Configuration, environment);
     builder.Services.AddSchemaGate(environment);
     builder.Services.AddPerformanceMeasurement(builder.Configuration, "api");
 

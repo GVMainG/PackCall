@@ -19,7 +19,7 @@ public sealed class DeliveryWorker : BackgroundService
     private readonly ILogger _logger;
     private readonly string _workerId;
     private readonly TimeProvider _timeProvider;
-    private readonly bool _separateTelegram;
+    private readonly IChannelOperatorAvailability? _operators;
 
     public DeliveryWorker(
         IServiceScopeFactory scopeFactory,
@@ -39,7 +39,7 @@ public sealed class DeliveryWorker : BackgroundService
 
         _workerId = identity?.Id ?? WorkerIdentity.CreateId();
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _separateTelegram = _options.Parallelism > 1 && operators?.HasOperator(ContactChannel.Telegram) == true;
+        _operators = operators;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -50,10 +50,12 @@ public sealed class DeliveryWorker : BackgroundService
         // Восстановление идёт отдельно, чтобы возврат просроченных доставок не ждал конца отправки пакета.
         // Parallelism=1 — одна полоса всех каналов; иначе Telegram изолирован в полосе 0,
         // остальные полосы обслуживают все прочие каналы (включая третий) через excludeChannel.
+        // Доступность Telegram читается после подготовки отправителей, а не в конструкторе до гейта.
+        var separateTelegram = _options.Parallelism > 1 && _operators?.HasOperator(ContactChannel.Telegram) == true;
         var processing = Enumerable.Range(0, _options.Parallelism)
             .Select(lane => RunLoopAsync(lane, stoppingToken,
-                channel: _separateTelegram && lane == 0 ? ContactChannel.Telegram : null,
-                excludeChannel: _separateTelegram && lane != 0 ? ContactChannel.Telegram : null));
+                channel: separateTelegram && lane == 0 ? ContactChannel.Telegram : null,
+                excludeChannel: separateTelegram && lane != 0 ? ContactChannel.Telegram : null));
         await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, channel: null)));
     }
 

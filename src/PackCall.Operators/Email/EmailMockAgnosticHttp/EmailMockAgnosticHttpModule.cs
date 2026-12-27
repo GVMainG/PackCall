@@ -9,30 +9,38 @@ namespace PackCall.Operators.Email.EmailMockAgnosticHttp;
 
 public sealed class EmailMockAgnosticHttpModule : IOperatorModule
 {
-    private const string Section = "Operators:EmailMockAgnosticHttp";
-    private OperatorMeasurementProfile? _profile;
+    private Snapshot? _snapshot;
+
+    private readonly record struct Snapshot(TestOperatorSettings Settings, bool LegacyChannelKey);
 
     public OperatorKey Key => new(ContactChannel.Email, "EmailMockAgnosticHttp");
 
     public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
 
-    public bool IsEnabled(IConfiguration configuration) => OperatorModules.EnabledFlag(configuration, Section + ":Enabled",
-        OperatorModules.LegacySenderMode(configuration) == "http");
-
-    public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
-        OperatorHostRole role, CancellationToken ct)
+    public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment)
     {
-        var settings = TestOperatorSettings.Parse(configuration, TestSenderMode.Http, configuration.GetSection(Section));
-        _profile = settings.ToMeasurementProfile();
-        services.AddKeyedSingleton<TestOperatorSettings>(Key, settings);
-        RegisterSender(services, Key, settings);
-        // Переходное сопоставление: канальный ключ — у модуля, выбранного TEST_SENDER_MODE.
-        if (OperatorModules.LegacySenderMode(configuration) == "http")
-            RegisterSender(services, ContactChannel.Email, settings);
-        return Task.CompletedTask;
+        _snapshot = null;
+        var legacyMode = TestOperatorSettings.LegacySenderMode(configuration, environment);
+        if (!OperatorConfiguration.EnabledFlag(configuration, Key, legacyMode == "http"))
+            return OperatorRouteDescription.Disabled;
+        // Неподдерживаемое окружение отклонит оркестратор до разбора среза и регистрации.
+        if (!SupportedEnvironments.Contains(environment))
+            return new OperatorRouteDescription(true, null);
+        var settings = TestOperatorSettings.Parse(configuration, Key, TestSenderMode.Http);
+        _snapshot = new Snapshot(settings, legacyMode == "http");
+        return new OperatorRouteDescription(true, settings.ToMeasurementProfile());
     }
 
-    public OperatorMeasurementProfile? MeasurementProfile(IConfiguration configuration) => _profile;
+    public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
+    {
+        var snapshot = _snapshot ?? throw new InvalidOperationException("Operator route must be described before Worker registration.");
+        services.AddKeyedSingleton<TestOperatorSettings>(Key, snapshot.Settings);
+        RegisterSender(services, Key, snapshot.Settings);
+        // Переходное сопоставление: канальный ключ — у модуля, выбранного TEST_SENDER_MODE.
+        if (snapshot.LegacyChannelKey)
+            RegisterSender(services, ContactChannel.Email, snapshot.Settings);
+        return Task.CompletedTask;
+    }
 
     internal static void RegisterSender(IServiceCollection services, object key, TestOperatorSettings settings) =>
         services.AddKeyedSingleton<IMessageSender>(key, (_, _) => new HttpTestEmailSender(settings));

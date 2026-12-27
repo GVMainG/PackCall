@@ -81,11 +81,30 @@ public sealed class OperatorAssemblyBoundaryTests
         Assert.Null(typeof(TelegramOperatorSettings).GetMethod("Parse", BindingFlags.Public | BindingFlags.Static, [configuration]));
         Assert.NotNull(typeof(TestOperatorSettings).GetMethod("Parse", BindingFlags.Public | BindingFlags.Static,
             [configuration, typeof(PackCall.Core.Hosting.PackCallEnvironment)]));
-        var moduleOverloads = typeof(OperatorModules).GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Where(method => method.Name == nameof(OperatorModules.AddOperatorModules)).ToArray();
-        Assert.Equal(2, moduleOverloads.Length);
-        Assert.All(moduleOverloads, method => Assert.Equal(typeof(PackCall.Core.Hosting.PackCallEnvironment),
-            method.GetParameters()[2].ParameterType));
+        var catalogOverloads = typeof(OperatorModules).GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Where(method => method.Name == nameof(OperatorModules.AddOperatorCatalog)).ToArray();
+        Assert.Equal(2, catalogOverloads.Length);
+        Assert.All(catalogOverloads, method =>
+        {
+            Assert.Equal(typeof(PackCall.Core.Hosting.PackCallEnvironment), method.GetParameters()[2].ParameterType);
+            Assert.Equal(typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection), method.ReturnType);
+        });
+        var workerOverloads = typeof(OperatorModules).GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Where(method => method.Name == nameof(OperatorModules.AddWorkerOperatorsAsync)).ToArray();
+        Assert.Equal(2, workerOverloads.Length);
+        Assert.All(workerOverloads, method =>
+        {
+            Assert.Equal(typeof(PackCall.Core.Hosting.PackCallEnvironment), method.GetParameters()[2].ParameterType);
+            Assert.Equal(typeof(Task<Microsoft.Extensions.DependencyInjection.IServiceCollection>), method.ReturnType);
+        });
+        Assert.DoesNotContain(typeof(OperatorModules).GetMethods(BindingFlags.Public | BindingFlags.Static),
+            method => method.Name == "AddOperatorModules");
+        Assert.Null(typeof(OperatorModules).Assembly.GetType("PackCall.Operators.OperatorHostRole"));
+        Assert.Null(typeof(IOperatorModule).GetMethod("IsEnabled"));
+        Assert.Null(typeof(IOperatorModule).GetMethod("RegisterAsync"));
+        Assert.Null(typeof(IOperatorModule).GetMethod("MeasurementProfile"));
+        Assert.NotNull(typeof(IOperatorModule).GetMethod(nameof(IOperatorModule.DescribeRoute)));
+        Assert.NotNull(typeof(IOperatorModule).GetMethod(nameof(IOperatorModule.RegisterWorkerAsync)));
     }
 
     private static bool ForbiddenDependency(string name) =>

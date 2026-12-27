@@ -1,17 +1,16 @@
-# Рабочий проект: запускать явными -f (override.yml не подмешивается), отдельным именем проекта и томом.
-# Токен получает только Worker; Api — лишь chat ID для availability-маркера, без getMe.
+name: packcall-prod
+
+# Рабочий проект по умолчанию без операторов: реквизиты Telegram не требуются.
+# Live-модуль включает отдельный docker-compose.prod-telegram.yml; токен получает только Worker.
 services:
   packcall.api:
-    environment: &packcall-prod-telegram
+    environment:
       PACKCALL_ENVIRONMENT: prod
-      Operators__telegram-bot__Enabled: "true"
-      TELEGRAM_TEST_CHAT_ID: ${TELEGRAM_TEST_CHAT_ID:?TELEGRAM_TEST_CHAT_ID must be set}
       ASPNETCORE_HTTP_PORTS: 8080
     ports: ["127.0.0.1::8080"]
   packcall.worker:
     environment:
-      <<: *packcall-prod-telegram
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
+      PACKCALL_ENVIRONMENT: prod
   packcall.migrator:
     environment:
       PACKCALL_ENVIRONMENT: prod

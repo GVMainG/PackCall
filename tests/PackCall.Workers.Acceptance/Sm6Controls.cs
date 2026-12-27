@@ -28,6 +28,9 @@ sealed class Sm6Controls
             or "worker-loss" or "recovery" or "stale-result"))
             throw new InvalidOperationException("Unknown SM-6 scenario");
 
+        services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
+        services.RemoveAllKeyed<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"));
+        services.RemoveAllKeyed<IMessageSender>(new OperatorKey(ContactChannel.Email, "EmailMockAgnosticHttp"));
         services.AddSingleton(new Sm6Controls(scenario));
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email,
             (sp, _) => new Sm6Sender(sp.GetRequiredService<Sm6Controls>(), createSender()));

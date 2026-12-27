@@ -1,12 +1,12 @@
-# Тестовый проект: PACKCALL_ENVIRONMENT=test и тестовые Email-переменные только у Api/Worker.
+name: packcall-test
+
+# Тестовый проект: PACKCALL_ENVIRONMENT=test и canonical-настройки локального Email только у Api/Worker.
 services:
   packcall.api:
     environment: &packcall-test-environment
       PACKCALL_ENVIRONMENT: test
-      TEST_SENDER_MODE: ${TEST_SENDER_MODE:?TEST_SENDER_MODE must be set}
-      TEST_SIMULATE_ERRORS: ${TEST_SIMULATE_ERRORS:-false}
-      TEST_OPERATOR_URL: ${TEST_OPERATOR_URL?TEST_OPERATOR_URL must be set (empty allowed for inprocess)}
-      TEST_OPERATOR_TIMEOUT_SECONDS: ${TEST_OPERATOR_TIMEOUT_SECONDS:?TEST_OPERATOR_TIMEOUT_SECONDS must be set}
+      Operators__email__EmailMockAgnostic__Enabled: "true"
+      Operators__email__EmailMockAgnostic__SimulateErrors: ${TEST_SIMULATE_ERRORS:-false}
     # Docker не публикует порты на internal-сети; edge даёт доступ к API с хоста. Api не отправляет доставки (INV-3 про Worker).
     networks: [default, edge]
   packcall.worker:

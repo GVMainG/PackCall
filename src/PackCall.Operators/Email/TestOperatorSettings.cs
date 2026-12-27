@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Hosting;
+using PackCall.Core.Sending;
 
 namespace PackCall.Operators.Email;
 
@@ -19,29 +20,69 @@ public sealed record TestOperatorSettings(TestSenderMode Mode, bool SimulateErro
             "http" => TestSenderMode.Http,
             _ => throw Invalid("TEST_SENDER_MODE")
         };
-        return Parse(configuration, mode);
+        return ParseLegacy(configuration, mode);
     }
 
-    internal static TestOperatorSettings Parse(IConfiguration configuration, TestSenderMode mode,
-        IConfigurationSection? section = null)
+    // Только адаптер Email читает переходные TEST_*; в prod они запрещены, опечатка режима останавливает запуск.
+    internal static string? LegacySenderMode(IConfiguration configuration, PackCallEnvironment environment)
     {
-        var rawBool = section?["SimulateErrors"] ?? configuration["TEST_SIMULATE_ERRORS"];
+        if (environment == PackCallEnvironment.Prod && configuration["TEST_SENDER_MODE"] is not null)
+            throw new PackCallConfigurationException(
+                "TEST_SENDER_MODE: invalid or missing configuration. Test operators email/EmailMockAgnostic " +
+                "and email/EmailMockAgnosticHttp are not supported in prod.");
+        var raw = configuration["TEST_SENDER_MODE"];
+        if (raw is null) return null;
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "inprocess" => "inprocess",
+            "http" => "http",
+            _ => throw Invalid("TEST_SENDER_MODE")
+        };
+    }
+
+    internal static TestOperatorSettings Parse(IConfiguration configuration, OperatorKey key, TestSenderMode mode)
+    {
+        var simulateValue = OperatorConfiguration.GetValue(configuration, key, "SimulateErrors", "TEST_SIMULATE_ERRORS");
+        var simulate = false;
+        if (simulateValue.Value is not null && !bool.TryParse(simulateValue.Value.Trim(), out simulate))
+            throw Invalid(simulateValue.Key);
+        Uri? url = null;
+        var seconds = 5d;
+        if (mode == TestSenderMode.Http)
+        {
+            var urlValue = OperatorConfiguration.GetValue(configuration, key, "Url", "TEST_OPERATOR_URL");
+            if (!Uri.TryCreate(urlValue.Value, UriKind.Absolute, out url)
+                || (url.Scheme != "http" && url.Scheme != "https") || string.IsNullOrEmpty(url.Host)
+                || url.UserInfo.Length != 0 || url.Query.Length != 0 || url.Fragment.Length != 0 || url.AbsolutePath != "/")
+                throw Invalid(urlValue.Key);
+            var timeoutValue = OperatorConfiguration.GetValue(configuration, key, "TimeoutSeconds",
+                "TEST_OPERATOR_TIMEOUT_SECONDS");
+            if (timeoutValue.Value is not null && (!double.TryParse(timeoutValue.Value, NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out seconds)
+                || !double.IsFinite(seconds) || seconds <= 0 || seconds > 30)) throw Invalid(timeoutValue.Key);
+        }
+        return new(mode, simulate, url, // CancelAfter использует целые миллисекунды. Округляем вверх, чтобы положительный тайм-аут не стал нулевым.
+            TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(seconds * 1000))));
+    }
+
+    private static TestOperatorSettings ParseLegacy(IConfiguration configuration, TestSenderMode mode)
+    {
+        var rawBool = configuration["TEST_SIMULATE_ERRORS"];
         var simulate = false;
         if (rawBool is not null && !bool.TryParse(rawBool.Trim(), out simulate)) throw Invalid("TEST_SIMULATE_ERRORS");
         Uri? url = null;
         var seconds = 5d;
         if (mode == TestSenderMode.Http)
         {
-            if (!Uri.TryCreate(section?["Url"] ?? configuration["TEST_OPERATOR_URL"], UriKind.Absolute, out url)
+            if (!Uri.TryCreate(configuration["TEST_OPERATOR_URL"], UriKind.Absolute, out url)
                 || (url.Scheme != "http" && url.Scheme != "https") || string.IsNullOrEmpty(url.Host)
                 || url.UserInfo.Length != 0 || url.Query.Length != 0 || url.Fragment.Length != 0 || url.AbsolutePath != "/")
                 throw Invalid("TEST_OPERATOR_URL");
-            var timeout = section?["TimeoutSeconds"] ?? configuration["TEST_OPERATOR_TIMEOUT_SECONDS"];
+            var timeout = configuration["TEST_OPERATOR_TIMEOUT_SECONDS"];
             if (timeout is not null && (!double.TryParse(timeout, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds)
                 || !double.IsFinite(seconds) || seconds <= 0 || seconds > 30)) throw Invalid("TEST_OPERATOR_TIMEOUT_SECONDS");
         }
-        return new(mode, simulate, url, // CancelAfter использует целые миллисекунды. Округляем вверх, чтобы положительный тайм-аут не стал нулевым.
-            TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(seconds * 1000))));
+        return new(mode, simulate, url, TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(seconds * 1000))));
     }
 
     internal OperatorMeasurementProfile ToMeasurementProfile() =>

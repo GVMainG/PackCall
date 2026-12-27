@@ -46,6 +46,19 @@ def campaign_request(baseline_beta2):
     return payload
 
 
+def source_sha256(product_root):
+    source = hashlib.sha256()
+    for path in sorted((product_root / "src").rglob("*")):
+        if path.is_file() and not {"bin", "obj"}.intersection(path.parts):
+            source.update(str(path.relative_to(product_root)).encode()); source.update(path.read_bytes())
+    emulator = product_root / "tests/Emulators/Email"
+    if emulator.is_dir():
+        for path in sorted(emulator.rglob("*")):
+            if path.is_file() and "__pycache__" not in path.relative_to(product_root).parts:
+                source.update(str(path.relative_to(product_root)).encode()); source.update(path.read_bytes())
+    return source.hexdigest()
+
+
 def verify_privacy(output, secret=None):
     for path in output.rglob("*"):
         if not path.is_file() or path.name == ".byte-budget":
@@ -84,11 +97,7 @@ def run(args, fault=None, *, product_root=REPO, enabled=True, images=None, laten
     manifest["load"].update(deliveries=args.count, message_bytes=64, email_bytes=len("perf000000001@example.invalid"))
     manifest["commit"] = command(["git", "-C", str(product_root), "rev-parse", "HEAD"]).strip()
     manifest["dirty"] = bool(command(["git", "-C", str(product_root), "status", "--porcelain"]).strip())
-    source = hashlib.sha256()
-    for path in sorted((product_root / "src").rglob("*")):
-        if path.is_file() and not {"bin", "obj"}.intersection(path.parts):
-            source.update(str(path.relative_to(product_root)).encode()); source.update(path.read_bytes())
-    manifest["source_sha256"] = source.hexdigest()
+    manifest["source_sha256"] = source_sha256(product_root)
     manifest["tool_versions"] = {"python":sys.version.split()[0], "docker":command(["docker","version","--format","{{.Server.Version}}"]).strip(),
                                  "dotnet_sdk":command(["dotnet","--version"]).strip()}
     driver_instance = str(uuid.uuid4())

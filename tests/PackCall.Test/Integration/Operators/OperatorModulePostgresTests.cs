@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Entities;
+using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
@@ -40,7 +41,7 @@ public class OperatorModulePostgresTests : PostgresTestBase
     private async Task<ServiceProvider> BuildProvider(IConfiguration configuration, Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection().AddStorage(_connectionString).AddDeliveryProcessing();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallConfiguration.ParseEnvironment(configuration));
         configure?.Invoke(services);
         return services.BuildServiceProvider();
     }

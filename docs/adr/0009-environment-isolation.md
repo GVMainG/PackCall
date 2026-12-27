@@ -20,16 +20,20 @@ Telegram. Решение владельца от 20.12.2026: маркер окр
    `TELEGRAM_SEND_MODE` упраздняется: присутствие любого значения (включая `disabled`/`live`)
    запрещает запуск с подсказкой перехода на `PACKCALL_ENVIRONMENT` и
    `Operators:telegram-bot:Enabled`. Переходный `TEST_SENDER_MODE=inprocess|http` сохраняется
-   для тестовых стендов; в prod он запрещён.
+   для прямого запуска хостов и unit-тестов; Compose-профили его не используют, в prod он
+   запрещён.
 2. **Окружение определяет транспорт каждого включённого модуля.** Контракт `IOperatorModule`
    объявляет `SupportedEnvironments`; оркестратор отклоняет включённый модуль вне его окружения
    с именем ключа `channel/name`. Тестовые Email-модули (`EmailMockAgnostic`,
    `EmailMockAgnosticHttp`) разрешены только в test. Telegram разрешён в test и prod: test —
    fake-правила (запрет токена и внешнего URL, путь `botpackcall-fake`), prod — live-правила
    (официальный Bot API, один разрешённый чат, токен). Включение Telegram — только
-   `Operators:telegram-bot:Enabled`, без legacy-fallback. В prod Worker проверяет токен через
-   `getMe` при регистрации модуля, до первого захвата доставок; Api токен не получает и `getMe`
-   не вызывает (availability-маркер).
+   `Operators:telegram:telegram-bot:Enabled` (в Compose — `Operators__telegram__telegram-bot__Enabled`),
+   без legacy-fallback; короткий псевдоним `Operators:telegram-bot:Enabled` сохраняется только для
+   прямого запуска хостов вне Compose. В prod Worker проверяет токен через
+   `getMe` при подготовке отправителей после проверки схемы и маркера БД (`SchemaGate`), до
+   первого захвата доставок и recovery; регистрация зависимостей модуля в DI сетевых вызовов
+   не выполняет. Api токен не получает и `getMe` не вызывает (availability-маркер).
 3. **Окружение БД закрепляется маркером.** Служебная таблица `packcall_environment`
    (`environment` text PK, `bound_at` timestamptz), одна строка; пишет только Migrator.
    Свежая БД (нет применённых миграций) — миграции и маркер автоматически. Существующая БД без
@@ -40,13 +44,30 @@ Telegram. Решение владельца от 20.12.2026: маркер окр
    `PACKCALL_ENVIRONMENT`; отсутствие или несовпадение — немедленный отказ с видимой причиной
    до доступа к очереди (гейт read-only).
 4. **Два изолированных Compose-проекта.** Базовый YAML-якорь отдаёт всем трём хостам только
-   `PACKCALL_ENVIRONMENT` и строку подключения; `TEST_*` переезжают в `docker-compose.test.yml`
-   (Api/Worker). Тестовый проект подключает эмуляторы (`docker-compose.test-telegram.yml`,
-   `docker-compose.test-http.yml`); эмулятор знает только `/botpackcall-fake/sendMessage` и
-   `/healthz`, `getMe` в test не требуется. Рабочий проект — `docker-compose.prod.yml`:
-   `prod`, включённый Telegram, токен только у Worker; запускается явными `-f`
-   (`docker-compose.override.yml` не подмешивается), отдельным именем проекта и томом.
-   `docker-compose.telegram-live.yml` удалён, его роль переехала в prod-проект.
+   `PACKCALL_ENVIRONMENT` и строку подключения. Тестовый проект `packcall-test`
+   (`docker-compose.test.yml`) задаёт test-окружение, internal default и edge только у Api,
+   а canonical-настройки `Operators:email:EmailMockAgnostic` (`Enabled=true`, `SimulateErrors`)
+   передаёт Api/Worker; Migrator получает только `PACKCALL_ENVIRONMENT` из overlay.
+   `docker-compose.test-http.yml` явно включает `Operators:email:EmailMockAgnosticHttp`
+   с открытыми `Url`/`TimeoutSeconds`/`SimulateErrors` и эмулятором
+   `packcall.test-email-operator`, `docker-compose.test-telegram.yml` — canonical Telegram
+   `Enabled=true`, адрес `packcall.test-telegram` и его healthy-зависимость; эмулятор знает
+   только `/botpackcall-fake/sendMessage` и `/healthz`, `getMe` в test не требуется.
+   `TEST_SENDER_MODE` и legacy `TEST_*` в host environment не передаются; при двух включённых
+   Email кампания указывает оператора явно. Visual Studio (`docker-compose.dcproj`) использует
+   env-файл `docker-compose.test-http.env`, имя проекта `packcall-test-vs` и порядок
+   дополнительных файлов `test → test-http → test-telegram`; автоматически добавляемые
+   `docker-compose.override.yml` и `.g.yml` отличаются debug-образами, томами, entrypoint и
+   фиксированным портом, а operator-настройки, сети, healthy-зависимости и loopback-публикация
+   API совпадают с CLI. Рабочий проект `packcall-prod` (`docker-compose.prod.yml`) по умолчанию
+   содержит только prod-окружение, Api на loopback, обычную (не internal) сеть default и
+   отдельный том; операторы выключены, токен и chat ID не требуются. Live Telegram включает
+   отдельный `docker-compose.prod-telegram.yml`: canonical `Enabled=true` и
+   `TELEGRAM_TEST_CHAT_ID` — у Api/Worker, `TELEGRAM_BOT_TOKEN` через обязательную интерполяцию —
+   только у Worker. Без обязательного токена или chat ID включённый Worker завершается до
+   захвата. Рабочий профиль запускается явными `-f` (`docker-compose.override.yml` не
+   подмешивается), отдельным именем проекта и томом. `docker-compose.telegram-live.yml` удалён,
+   его роль переехала в prod-проект с явным telegram-overlay.
 5. **Сетевая изоляция тестовой отправки (решение 4Б ревью эпика, этап 8.7).** Сеть тестового
    Compose-проекта объявлена internal (`networks: default: internal: true` в
    `docker-compose.test.yml`): отправочные сервисы, эмуляторы и harness-контейнеры на
@@ -79,6 +100,12 @@ Telegram. Решение владельца от 20.12.2026: маркер окр
 - Сетевая гарантия действует для тестового Compose-проекта; прямой запуск Worker из IDE
   вне этой гарантии (решение 4Б). Остановка эмулятора и адрес вне сети сами по себе
   блокировку не гарантировали — теперь её обеспечивает internal-сеть.
+- Готовность Worker проверяется hosted-гейтом после `SchemaGate` и до `DeliveryWorker`:
+  для каждой включённой пары в отдельной области DI вызывается необязательный keyed
+  `IWorkerOperatorInitializer.PrepareAsync`, затем материализуется `IMessageSender` по точному
+  ключу пары и требуется ровно один экземпляр. Ноль, дубль или ошибка фабрики/зависимости
+  отклоняют старт до первого захвата и recovery; `ValidateScopes=true` отвергает singleton,
+  захвативший scoped-зависимость.
 
 ## Рассмотренные альтернативы
 

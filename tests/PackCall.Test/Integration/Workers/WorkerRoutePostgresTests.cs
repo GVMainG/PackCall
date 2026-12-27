@@ -156,7 +156,7 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         var sender = new FakeMessageSender();
         var services = new ServiceCollection();
         services.AddStorage(_connectionString).AddDeliveryProcessing();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallConfiguration.ParseEnvironment(configuration));
         services.AddKeyedSingleton<IMessageSender>(LocalKey, sender);
         services.AddScoped<ICampaignService, CampaignService>();
         await using var provider = services.BuildServiceProvider();
@@ -407,7 +407,7 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddStorage(_connectionString).AddCampaignManagement();
-        await builder.Services.AddOperatorModules(configuration, OperatorHostRole.Api);
+        builder.Services.AddOperatorCatalog(configuration, PackCallConfiguration.ParseEnvironment(configuration));
         builder.Services.AddSingleton<ILogger>(Log.Logger);
         builder.Services.AddControllers().AddApplicationPart(typeof(ContactsController).Assembly)
             .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -441,7 +441,7 @@ public class WorkerRoutePostgresTests : PostgresTestBase
 
         var services = new ServiceCollection();
         services.AddStorage(_connectionString).AddDeliveryProcessing();
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallConfiguration.ParseEnvironment(configuration));
         await using var workerProvider = services.BuildServiceProvider();
         await using var scope = workerProvider.CreateAsyncScope();
         var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
@@ -754,7 +754,8 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             ["PACKCALL_ENVIRONMENT"] = "test"
         }).Build();
         // Пробный оператор подключается модулем через явный список, без правок общей регистрации.
-        await services.AddOperatorModules(configuration, OperatorHostRole.Worker, [new ProbeOperatorModule(ProbeKey, probeSender)]);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallConfiguration.ParseEnvironment(configuration),
+            [new ProbeOperatorModule(ProbeKey, probeSender)]);
         services.AddOperatorRoute(LocalKey, enabled: true);
         services.AddKeyedSingleton<IMessageSender>(LocalKey, emailSender);
         services.AddOperatorRoute(TelegramKey, enabled: true);
@@ -823,10 +824,10 @@ public class WorkerRoutePostgresTests : PostgresTestBase
     {
         public OperatorKey Key => key;
         public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
-        public bool IsEnabled(IConfiguration configuration) => true;
+        public OperatorRouteDescription DescribeRoute(IConfiguration configuration, PackCallEnvironment environment) =>
+            new(true, null);
 
-        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
-            OperatorHostRole role, CancellationToken ct)
+        public Task RegisterWorkerAsync(IServiceCollection services, IConfiguration configuration, CancellationToken ct)
         {
             services.AddKeyedSingleton<IMessageSender>(Key, sender);
             return Task.CompletedTask;

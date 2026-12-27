@@ -1,11 +1,14 @@
 import argparse
 import json
 import subprocess
+import sys
 import time
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Emulators" / "Telegram"))
 from emulator import LOST_REPLY, RATE_LIMITED_NO_DELAY, RATE_LIMITED_ONCE, SLOW_REPLY
 
 
@@ -52,6 +55,8 @@ def main():
         campaign = request(api + "/campaigns", {
             "name": case, "messageText": "Local campaign", "selection": "contactIds",
             "contactIds": [contact["id"]], "channels": ["email", "telegram"],
+            "operators": [{"channel": "email", "name": "EmailMockAgnosticHttp"},
+                          {"channel": "telegram", "name": "telegram-bot"}],
         })
         path = api + "/campaigns/" + campaign["id"]
 

@@ -1,8 +1,11 @@
 import http.client
 import json
 import os
+import sys
+from pathlib import Path
 from uuid import uuid4
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Emulators" / "Telegram"))
 from emulator import RATE_LIMITED, RATE_LIMITED_NO_DELAY, SEND_PATH
 
 

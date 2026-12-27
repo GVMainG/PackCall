@@ -24,7 +24,7 @@ public sealed class MeasurementOperatorSettingsTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    // AddOperatorModules нормализует входной порядок сортировкой Ordinal (EmailMockAgnostic всегда раньше
+    // AddWorkerOperatorsAsync нормализует входной порядок сортировкой Ordinal (EmailMockAgnostic всегда раньше
     // EmailMockAgnosticHttp); оба входа проверяют независимость результата от входного порядка и приоритет HTTP-профиля.
     public async Task HttpProfileWinsEffectiveSettingsRegardlessOfInputModuleOrder(bool reversedInput)
     {
@@ -33,7 +33,7 @@ public sealed class MeasurementOperatorSettingsTests : IDisposable
             ? [new EmailMockAgnosticHttpModule(), new EmailMockAgnosticModule()]
             : [new EmailMockAgnosticModule(), new EmailMockAgnosticHttpModule()];
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, PackCallEnvironment.Test, OperatorHostRole.Worker, modules);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Test, modules);
         services.AddPerformanceMeasurement(configuration, "worker", "synthetic-worker");
         var effective = await ReadEffectiveSettingsAsync(services);
         Assert.Equal("http", effective.GetProperty("OperatorMode").GetString());
@@ -55,7 +55,7 @@ public sealed class MeasurementOperatorSettingsTests : IDisposable
     {
         var configuration = Config(localEnabled, httpEnabled, localSimulate, httpSimulate, httpTimeout);
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, PackCallEnvironment.Test, OperatorHostRole.Worker);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Test);
         services.AddPerformanceMeasurement(configuration, "worker", "synthetic-worker");
         var effective = await ReadEffectiveSettingsAsync(services);
         Assert.Equal(expectedMode, effective.GetProperty("OperatorMode").GetString());
@@ -68,7 +68,7 @@ public sealed class MeasurementOperatorSettingsTests : IDisposable
     {
         var configuration = Config(local: true, http: true, localSimulate: "true", httpSimulate: "false", httpTimeout: "7");
         var services = new ServiceCollection();
-        await services.AddOperatorModules(configuration, PackCallEnvironment.Test, OperatorHostRole.Worker);
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Test);
         Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(TestOperatorSettings));
         for (var index = services.Count - 1; index >= 0; index--)
             if (services[index].ServiceType == typeof(TestOperatorSettings))

@@ -1,7 +1,7 @@
 import sys, unittest, json
 from pathlib import Path
 from unittest.mock import patch
-sys.path.insert(0, str(Path("src/PackCall.TestEmailOperator").resolve()))
+sys.path.insert(0, str(Path("tests/Emulators/Email").resolve()))
 import app
 from fastapi.testclient import TestClient
 
