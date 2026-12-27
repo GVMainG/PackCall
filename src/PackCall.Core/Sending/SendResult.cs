@@ -5,8 +5,16 @@ namespace PackCall.Core.Sending;
 /// <param name="Error">Причина ошибки оператора, если вызов завершился ошибкой.</param>
 public sealed record SendResult(bool IsSuccess, string? Error = null)
 {
+    public TimeSpan? RetryAfter { get; private init; }
+
     public static SendResult Success() => new(true);
 
     public static SendResult Failure(string error) =>
         new(false, Error: error);
+
+    public static SendResult RateLimited(TimeSpan retryAfter)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(retryAfter, TimeSpan.Zero);
+        return new(false) { RetryAfter = retryAfter };
+    }
 }

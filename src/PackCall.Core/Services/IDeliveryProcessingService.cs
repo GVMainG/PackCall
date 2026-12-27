@@ -17,13 +17,14 @@ public interface IDeliveryProcessingService
     /// <exception cref="ArgumentOutOfRangeException">Размер пакета или срок закрепления не положителен.</exception>
     /// <exception cref="ArgumentException">Идентификатор воркера не заполнен.</exception>
     Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct);
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null);
 
     /// <summary>Обрабатывает одну доставку из захваченного пакета и проверяет завершение её кампании.</summary>
     /// <remarks>
     /// Подтверждение приёма провайдером переводит доставку в Sent, явная ошибка — в Failed.
     /// Повторная обработка конечной доставки запрещена.
     /// При исключении отправителя доставка остаётся закреплённой до восстановления по сроку.
+    /// Подтверждённое ограничение частоты с retry_after назначает новый срок возврата.
     /// Вызывающий обработчик передаёт только доставку, захваченную им, до истечения закрепления.
     /// При паузе кампании не начинает отправку и освобождает доставку для последующего возобновления.
     /// </remarks>

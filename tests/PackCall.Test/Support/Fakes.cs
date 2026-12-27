@@ -257,7 +257,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     }
 
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct)
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null)
     {
         var now = DateTime.UtcNow;
         var captured = new List<Delivery>();
@@ -265,7 +265,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         {
             if (captured.Count >= batchSize)
                 break;
-            if (delivery.DeliveryStatus != DeliveryStatus.Waiting)
+            if (delivery.DeliveryStatus != DeliveryStatus.Waiting || channel is not null && delivery.Channel != channel)
                 continue;
             if (delivery.Campaign is not null && delivery.Campaign.Status != CampaignStatus.InProgress)
                 continue;
@@ -294,6 +294,17 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
             row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId && row.LockExpiresAt == lockExpiresAt);
         delivery?.SetWaitingForTest(now);
         return Task.FromResult(delivery);
+    }
+
+    public Task<bool> DeferCapturedAsync(
+        Guid deliveryId, string workerId, DateTime lockExpiresAt, TimeSpan retryAfter, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var delivery = _store.SingleOrDefault(row => row.Id == deliveryId &&
+            row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId &&
+            row.LockExpiresAt == lockExpiresAt && lockExpiresAt > now);
+        delivery?.SetCapturedForTest(workerId, now + retryAfter, now);
+        return Task.FromResult(delivery is not null);
     }
 
     public Func<Task<bool>>? CompleteHandler { get; set; }

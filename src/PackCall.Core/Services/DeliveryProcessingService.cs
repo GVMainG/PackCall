@@ -40,15 +40,15 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     /// </summary>
     /// <returns>Только успешно захваченные доставки.</returns>
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct)
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null)
     {
         PerformanceMetrics.Count(Event.CaptureCalls);
         return MeasuredOperation.Run(Operation.CaptureTotal,
-            () => CaptureCoreAsync(batchSize, workerId, lockDuration, ct), time: _time);
+            () => CaptureCoreAsync(batchSize, workerId, lockDuration, ct, channel), time: _time);
     }
 
     private async Task<IReadOnlyList<Delivery>> CaptureCoreAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct)
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
@@ -58,7 +58,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         ct.ThrowIfCancellationRequested();
 
         var captured = await MeasuredOperation.Run(Operation.CaptureStorage,
-            () => _deliveryRepository.CaptureBatchAsync(batchSize, workerId, lockDuration, ct), time: _time);
+            () => _deliveryRepository.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, channel), time: _time);
         CaptureTiming.Record(captured, _time);
         PerformanceMetrics.Count(Event.CaptureRows, value: captured.Count);
         if (captured.Count == 0) PerformanceMetrics.Count(Event.CaptureEmpty);
@@ -141,7 +141,18 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             ct.ThrowIfCancellationRequested();
             var result = await MeasuredOperation.Run(Operation.OperatorCall,
                 () => sender.SendAsync(request, ct),
-                value => value.IsSuccess ? Outcome.Accepted : Outcome.Rejected, Event.OperatorFinished, time: _time);
+                value => value.RetryAfter.HasValue ? Outcome.Deferred : value.IsSuccess ? Outcome.Accepted : Outcome.Rejected,
+                Event.OperatorFinished, time: _time);
+
+            if (result.RetryAfter is { } retryAfter)
+            {
+                // Провайдер уже ответил. Сохраняем срок повтора даже при штатной остановке воркера.
+                using var persistDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var deferred = workerId is not null && lockExpiresAt is { } expiresAt
+                    && await _deliveryRepository.DeferCapturedAsync(delivery.Id, workerId, expiresAt, retryAfter, persistDeadline.Token);
+                outcome = deferred ? Outcome.Deferred : Outcome.StaleResult;
+                return;
+            }
 
             ct.ThrowIfCancellationRequested();
 

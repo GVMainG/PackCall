@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core;
 using PackCall.Core.Entities;
+using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Sending;
@@ -19,11 +20,13 @@ public sealed class DeliveryWorker : BackgroundService
     private readonly ILogger _logger;
     private readonly string _workerId;
     private readonly TimeProvider _timeProvider;
+    private readonly bool _separateTelegram;
 
     public DeliveryWorker(
         IServiceScopeFactory scopeFactory,
         IOptions<DeliveryWorkerOptions> options,
-        ILogger logger, WorkerIdentity? identity = null, TimeProvider? timeProvider = null)
+        ILogger logger, WorkerIdentity? identity = null, TimeProvider? timeProvider = null,
+        IChannelOperatorAvailability? operators = null)
     {
         _scopeFactory = scopeFactory;
         _options = options.Value;
@@ -37,6 +40,7 @@ public sealed class DeliveryWorker : BackgroundService
 
         _workerId = identity?.Id ?? WorkerIdentity.CreateId();
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _separateTelegram = _options.Parallelism > 1 && operators?.HasOperator(ContactChannel.Telegram) == true;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -46,11 +50,12 @@ public sealed class DeliveryWorker : BackgroundService
 
         // Восстановление идёт отдельно, чтобы возврат просроченных доставок не ждал конца отправки пакета.
         var processing = Enumerable.Range(0, _options.Parallelism)
-            .Select(lane => RunLoopAsync(lane, stoppingToken));
-        await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken)));
+            .Select(lane => RunLoopAsync(lane, stoppingToken,
+                !_separateTelegram ? null : lane == 0 ? ContactChannel.Telegram : ContactChannel.Email));
+        await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, channel: null)));
     }
 
-    private async Task RunLoopAsync(int? processingLane, CancellationToken ct)
+    private async Task RunLoopAsync(int? processingLane, CancellationToken ct, string? channel)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -69,7 +74,7 @@ public sealed class DeliveryWorker : BackgroundService
                     continue;
                 }
 
-                var captured = await processor.CaptureBatchAsync(_options.BatchSize, _workerId, _options.LockDuration, ct);
+                var captured = await processor.CaptureBatchAsync(_options.BatchSize, _workerId, _options.LockDuration, ct, channel);
                 if (captured.Count == 0)
                 {
                     await Task.Delay(_options.IdleDelay, ct);

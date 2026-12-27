@@ -21,6 +21,7 @@ python -B tests/acceptance/telegram/mixed.py packcall-telegram-local
 | Обычный синтетический ID | Успех с `message_id` | Две доставки `Sent`, кампания `Completed` |
 | `900001` | `429` с `retry_after=2` | Email `Sent`, Telegram `InProgress` |
 | `900002` | `429` без `retry_after` | Email `Sent`, Telegram `InProgress` |
+| `900005` | Временный `429` с `retry_after=2` | Email `Sent`, Telegram `Sent` после паузы и повтора |
 | `900003` | Успех через шесть секунд, после таймаута | Email `Sent`, Telegram `InProgress` |
 | `900004` | Эмулятор принял запрос и закрыл соединение | Email `Sent`, Telegram `InProgress` |
 
@@ -35,7 +36,9 @@ docker @telegramCompose exec -T packcall.test-telegram python -B /fixture/probe.
 docker @telegramCompose down --volumes
 ```
 
-В `beta.4` `429` оставляет доставку на текущем закреплении до обычного recovery. Worker продолжает обработку остальных доставок в пакете после ошибки оператора. Пауза по `retry_after` действует в тестах модели эмулятора. Общий планировщик квот и повторов описан отдельно. [Технический проект](../../../docs/architecture/channel-delivery-scheduling.md)
+PostgreSQL выдаёт разрешения на отправку одному боту с интервалом 33,5 мс (до 29,85 разрешения/с). Worker одной БД делят одну строку квоты. `fake` использует тестовый ключ `0`, `live` — ID, подтверждённый `getMe`. При двух или более циклах Worker один цикл захватывает доставки Telegram, остальные обрабатывают email. При одном цикле Worker обрабатывает оба канала в общей очереди.
+
+Подтверждённый ответ `429` с положительным целым `retry_after` продлевает общую паузу бота и задаёт самое раннее время повтора доставки. После наступления этого времени очередной проход восстановления возвращает доставку в очередь. При ответе без корректного `retry_after`, потере ответа или таймауте действует исходный срок закрепления. [Технический проект](../../../docs/architecture/channel-delivery-scheduling.md)
 
 Точечный набор .NET для настроек и HTTP-адаптера запускается отдельно от Compose.
 

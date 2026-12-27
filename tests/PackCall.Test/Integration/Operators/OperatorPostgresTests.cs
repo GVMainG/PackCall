@@ -53,7 +53,8 @@ public class OperatorPostgresTests : PostgresTestBase
         Assert.Empty(await emailOnly.CaptureBatchAsync(10, "email-only", lease, default));
 
         var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
-        var telegramDelivery = Assert.Single(await processor.CaptureBatchAsync(10, "both-channels", lease, default));
+        Assert.Empty(await processor.CaptureBatchAsync(10, "email-filter", lease, default, ContactChannel.Email));
+        var telegramDelivery = Assert.Single(await processor.CaptureBatchAsync(10, "both-channels", lease, default, ContactChannel.Telegram));
         Assert.Equal(ContactChannel.Telegram, telegramDelivery.Channel);
         var before = Snapshot(await ReadDelivery(telegramDelivery.Id));
         var journal = await Journal(telegramDelivery.Id);
@@ -182,6 +183,43 @@ public class OperatorPostgresTests : PostgresTestBase
         Assert.Equal(rejected?DeliveryStatus.Failed:DeliveryStatus.Sent,(await ReadDelivery(delivery.Id)).DeliveryStatus);
         Assert.Contains(rejected?"SimulatedOperatorRejected":"AcceptedByProvider",await Journal(delivery.Id));
         Assert.Empty(await service.CaptureBatchAsync(1,"other",TimeSpan.FromSeconds(90),default));
+    }
+
+    [PostgresFact]
+    public async Task ProviderDelaySurvivesFreshScopeAndRetriesSameDelivery()
+    {
+        await CreateStartedCampaignAsync();
+        var delay = TimeSpan.FromSeconds(3);
+        var sender = new FakeMessageSender { Handler = _ => SendResult.RateLimited(delay) };
+        await using var first = _provider!.CreateAsyncScope();
+        var service = WithSender(first.ServiceProvider, sender);
+        var lease = TimeSpan.FromSeconds(90);
+        var original = Assert.Single(await service.CaptureBatchAsync(1, "first", lease, default, ContactChannel.Email));
+
+        await service.ProcessAsync(original, default);
+
+        var deferred = await ReadDelivery(original.Id);
+        Assert.Equal(DeliveryStatus.InProgress, deferred.DeliveryStatus);
+        Assert.True(deferred.LockExpiresAt < original.LockExpiresAt);
+        Assert.InRange(deferred.LockExpiresAt!.Value - deferred.UpdatedAt,
+            delay - TimeSpan.FromMilliseconds(100), delay + TimeSpan.FromMilliseconds(100));
+        var repository = first.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        Assert.False(await repository.DeferCapturedAsync(original.Id, "first", original.LockExpiresAt!.Value, delay, default));
+        Assert.False(await service.CompleteCampaignIfFinishedAsync(original.CampaignId, default));
+
+        await using var next = _provider!.CreateAsyncScope();
+        var retry = WithSender(next.ServiceProvider, sender);
+        Assert.Equal(0, await retry.ReleaseExpiredLocksAsync(default));
+        Assert.Empty(await retry.CaptureBatchAsync(1, "next", lease, default));
+        await Task.Delay(delay);
+        Assert.Equal(1, await retry.ReleaseExpiredLocksAsync(default));
+        Assert.Empty(await retry.CaptureBatchAsync(1, "next", lease, default, ContactChannel.Telegram));
+        var captured = Assert.Single(await retry.CaptureBatchAsync(1, "next", lease, default, ContactChannel.Email));
+        Assert.Equal(original.Id, captured.Id);
+        sender.Handler = _ => SendResult.Success();
+        await retry.ProcessAsync(captured, default);
+        Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(original.Id)).DeliveryStatus);
+        Assert.Equal(new[] { original.Id, original.Id }, sender.Requests.Select(request => request.DeliveryId));
     }
 
     [PostgresFact]

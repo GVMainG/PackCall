@@ -78,6 +78,7 @@ public class TelegramOperatorTests
         var settings = Parse("fake", url, "");
         Assert.Equal(new Uri(endpoint), settings.Endpoint);
         using var provider = new ServiceCollection()
+            .AddStorage("Host=localhost;Database=telegram_registration_test")
             .AddChannelOperators(new(TestSenderMode.Inprocess, false))
             .AddTelegramOperator(settings)
             .BuildServiceProvider();
