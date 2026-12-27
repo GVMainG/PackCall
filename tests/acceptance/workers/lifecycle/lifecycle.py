@@ -1,16 +1,16 @@
 import subprocess as sp,json,time,urllib.request
+from functools import partial
 from pathlib import Path
+
+if __package__:
+ from .support import wait
+else:
+ from support import wait
 out=Path('_bmad-output/implementation-artifacts/story-2-1-worker')
 out.mkdir(parents=True, exist_ok=True)
 def docker(*a): return sp.check_output(['docker',*a],text=True,stderr=sp.DEVNULL).strip()
 def sql(q): return docker('exec','packcall-w21-packcall.db-1','psql','-U','packcall','-d','packcall','-Atc',q)
-def wait(check,seconds=15):
- end=time.monotonic()+seconds
- while time.monotonic()<end:
-  v=check()
-  if v:return v
-  time.sleep(.05)
- raise AssertionError('Timed out')
+wait = partial(wait, interval=.05)
 def http(path,body=None):
  port=docker('port','packcall-w21-packcall.api-1').split(':')[-1]
  req=urllib.request.Request('http://127.0.0.1:'+port+'/api/'+path,data=None if body is None else json.dumps(body).encode(),headers={'Content-Type':'application/json'})

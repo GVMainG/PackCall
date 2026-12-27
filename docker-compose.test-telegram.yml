@@ -1,0 +1,28 @@
+services:
+  packcall.api:
+    environment:
+      TELEGRAM_SEND_MODE: fake
+      TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
+      ASPNETCORE_HTTP_PORTS: 8080
+    ports: ["127.0.0.1::8080"]
+  packcall.worker:
+    environment:
+      TELEGRAM_SEND_MODE: fake
+      TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
+    depends_on:
+      packcall.test-telegram:
+        condition: service_healthy
+  packcall.test-telegram:
+    image: python:3.12.10-slim
+    command: ["python", "-B", "/fixture/emulator.py"]
+    environment:
+      TELEGRAM_MOCK_PROFILE: ${TELEGRAM_MOCK_PROFILE:-free}
+    volumes:
+      - ./tests/acceptance/telegram:/fixture:ro
+    read_only: true
+    user: "10001:10001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 10

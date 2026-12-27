@@ -6,26 +6,21 @@ namespace PackCall.Core.Test;
 [Trait("Module", "Campaigns")]
 public sealed class CampaignStatusTransitionTests
 {
-    private const CampaignStatus Unknown = (CampaignStatus)999;
-
-    public static TheoryData<CampaignStatus, CampaignStatus[]> AllowedTargets => new()
-    {
-        { CampaignStatus.Draft, [CampaignStatus.Forming, CampaignStatus.InProgress] },
-        { CampaignStatus.Forming, [CampaignStatus.Draft] },
-        { CampaignStatus.InProgress, [CampaignStatus.Paused, CampaignStatus.Completed] },
-        { CampaignStatus.Paused, [CampaignStatus.InProgress] },
-        { CampaignStatus.Completed, [] },
-        { CampaignStatus.Failed, [] },
-        { Unknown, [] }
-    };
-
     [Theory]
-    [MemberData(nameof(AllowedTargets))]
-    public void TransitionMatrixMatchesDomainContract(CampaignStatus from, CampaignStatus[] expectedTargets)
+    [Trait("Module", "Deliveries")]
+    [InlineData(CampaignStatus.Draft, CampaignStatus.Forming, CampaignStatus.InProgress)]
+    [InlineData(CampaignStatus.Forming, CampaignStatus.Draft)]
+    [InlineData(CampaignStatus.InProgress, CampaignStatus.Completed, CampaignStatus.Paused)]
+    [InlineData(CampaignStatus.Paused, CampaignStatus.InProgress)]
+    [InlineData(CampaignStatus.Completed)]
+    [InlineData(CampaignStatus.Failed)]
+    [InlineData((CampaignStatus)99)]
+    [InlineData((CampaignStatus)999)]
+    public void TransitionMatrixMatchesDomainContract(CampaignStatus from, params CampaignStatus[] expectedTargets)
     {
-        Assert.Equal(expectedTargets.Order(), CampaignStatusTransitions.GetAllowedTargets(from).Order());
+        Assert.Equal(expectedTargets, CampaignStatusTransitions.GetAllowedTargets(from).ToArray());
 
-        foreach (var to in Enum.GetValues<CampaignStatus>().Append(Unknown))
+        foreach (var to in Enum.GetValues<CampaignStatus>().Append((CampaignStatus)99).Append((CampaignStatus)999))
             Assert.Equal(expectedTargets.Contains(to), CampaignStatusTransitions.CanTransition(from, to));
     }
 }

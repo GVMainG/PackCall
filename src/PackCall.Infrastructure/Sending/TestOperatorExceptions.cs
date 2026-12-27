@@ -2,23 +2,13 @@ using PackCall.Core.Diagnostics;
 
 namespace PackCall.Infrastructure.Sending;
 
-public sealed class TestOperatorValidationException() : Exception("TestOperatorValidation"), IMeasuredFailure
+public abstract class TestOperatorException(string code, Outcome outcome) : Exception(code), IMeasuredFailure
 {
-    public Outcome MeasurementOutcome => Outcome.Validation;
+    public Outcome MeasurementOutcome { get; } = outcome;
 }
-public sealed class TestOperatorProtocolException() : Exception("TestOperatorProtocol"), IMeasuredFailure
-{
-    public Outcome MeasurementOutcome => Outcome.Protocol;
-}
-public sealed class TestOperatorServiceException() : Exception("TestOperatorService"), IMeasuredFailure
-{
-    public Outcome MeasurementOutcome => Outcome.Service;
-}
-public sealed class TestOperatorTransportException() : Exception("TestOperatorTransport"), IMeasuredFailure
-{
-    public Outcome MeasurementOutcome => Outcome.Transport;
-}
-public sealed class TestOperatorTimeoutException() : Exception("TestOperatorTimeout"), IMeasuredFailure
-{
-    public Outcome MeasurementOutcome => Outcome.Timeout;
-}
+
+public sealed class TestOperatorValidationException() : TestOperatorException("TestOperatorValidation", Outcome.Validation);
+public sealed class TestOperatorProtocolException() : TestOperatorException("TestOperatorProtocol", Outcome.Protocol);
+public sealed class TestOperatorServiceException() : TestOperatorException("TestOperatorService", Outcome.Service);
+public sealed class TestOperatorTransportException() : TestOperatorException("TestOperatorTransport", Outcome.Transport);
+public sealed class TestOperatorTimeoutException() : TestOperatorException("TestOperatorTimeout", Outcome.Timeout);

@@ -36,7 +36,8 @@ public class OperatorRegistrationTests : OperatorTestBase
         var delivery=Delivery.Create(campaign.Id,Guid.NewGuid(),"test@example.test",DateTime.UtcNow);deliveries.Add(delivery);
         var services=new ServiceCollection().AddDeliveryProcessing(settings);
         services.AddSingleton<IDeliveryRepository>(deliveries).AddSingleton<ICampaingRepository>(campaigns)
-            .AddSingleton<IDeliveryStatusJournal>(new FakeJournal()).AddSingleton<IOperatorRandom>(new SequenceRandom(0));
+            .AddSingleton<IDeliveryStatusJournal>(new FakeJournal())
+            .AddKeyedSingleton<Func<double>>(ContactChannel.Email, () => 0);
         await using var provider=services.BuildServiceProvider();using var scope=provider.CreateScope();
         var processing=scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
         Assert.Same(processing, scope.ServiceProvider.GetRequiredService<DeliveryProcessingService>());

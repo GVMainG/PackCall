@@ -174,7 +174,7 @@ public class OperatorPostgresTests : PostgresTestBase
             await c.Response.WriteAsync(rejected?"{\"result\":\"rejected\",\"code\":\"SimulatedOperatorRejected\"}":"{\"result\":\"accepted\",\"code\":\"AcceptedByProvider\"}");
         });
         using var adapter = server.Sender(simulateErrors: true);
-        IMessageSender sender=http?adapter:new MockEmailSender(new FixedOperatorRandom(rejected?0:.5), simulateErrors: true);
+        IMessageSender sender=http?adapter:new MockEmailSender(simulateErrors: true, nextDouble: () => rejected ? 0 : .5);
         await using var scope=_provider!.CreateAsyncScope();
         var service=WithSender(scope.ServiceProvider,sender);
         var delivery=Assert.Single(await service.CaptureBatchAsync(1,"operator",TimeSpan.FromSeconds(90),default));
@@ -183,7 +183,6 @@ public class OperatorPostgresTests : PostgresTestBase
         Assert.Contains(rejected?"SimulatedOperatorRejected":"AcceptedByProvider",await Journal(delivery.Id));
         Assert.Empty(await service.CaptureBatchAsync(1,"other",TimeSpan.FromSeconds(90),default));
     }
-    private sealed class FixedOperatorRandom(double value):IOperatorRandom { public double NextDouble()=>value; }
 
     [PostgresFact]
     public async Task LateHttpResponseAfterLeaseLossAndCancellationCannotOverwriteNewOwner()
@@ -207,7 +206,7 @@ public class OperatorPostgresTests : PostgresTestBase
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing);
         Assert.Equal(1,await service.ReleaseExpiredLocksAsync(default));
         var next=Assert.Single(await service.CaptureBatchAsync(1,"new",TimeSpan.FromSeconds(90),default));
-        var actual=WithSender(scope.ServiceProvider,new MockEmailSender(new OperatorRandom(), simulateErrors: false));
+        var actual=WithSender(scope.ServiceProvider,new MockEmailSender(simulateErrors: false));
         await actual.ProcessAsync(next,default);
         var before=Snapshot(await ReadDelivery(old.Id)); var journal=await Journal(old.Id);
         release.TrySetResult(); await Task.Delay(100);

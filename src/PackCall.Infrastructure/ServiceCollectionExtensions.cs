@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using PackCall.Core.Entities;
 using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
@@ -46,11 +47,25 @@ namespace PackCall.Infrastructure
         {
             services.AddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
             if (settings.Mode == Hosting.TestSenderMode.Inprocess)
-                services.AddSingleton<IOperatorRandom, OperatorRandom>()
-                    .AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (provider, _) =>
-                        new MockEmailSender(provider.GetRequiredService<IOperatorRandom>(), settings.SimulateErrors));
+                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (provider, key) =>
+                    new MockEmailSender(settings.SimulateErrors, provider.GetKeyedService<Func<double>>(key)));
             else
                 services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, (_, _) => new HttpTestEmailSender(settings));
+            return services;
+        }
+
+        public static IServiceCollection AddTelegramOperator(this IServiceCollection services, Hosting.TelegramOperatorSettings settings,
+            Uri? verifiedLiveEndpoint = null)
+        {
+            if (settings.LiveChatId is { } chatId && verifiedLiveEndpoint is not null)
+                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (provider, _) =>
+                    new TelegramSender(verifiedLiveEndpoint, chatId, provider.GetRequiredService<ILogger<TelegramSender>>()));
+            else if (settings.Endpoint is { } endpoint)
+                services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram, (_, _) => new TelegramSender(endpoint));
+            else if (settings.LiveChatId is not null)
+                services.AddSingleton<IChannelOperatorAvailability>(provider =>
+                    new KeyedChannelOperatorAvailability(provider.GetRequiredService<IServiceProviderIsKeyedService>(),
+                        telegramLiveConfigured: true));
             return services;
         }
     }

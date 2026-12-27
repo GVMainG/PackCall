@@ -1,18 +1,13 @@
 import subprocess as sp,time,json
+from functools import partial
 from pathlib import Path
 out=Path('_bmad-output/implementation-artifacts/story-2-1-worker')
 out.mkdir(parents=True, exist_ok=True)
 network='packcall-w21_default'; db='packcall-w21-packcall.db-1'; results={}
-from support import docker,HOST_ENV
+from support import docker, HOST_ENV, wait
 
 def sql(q): return docker('exec',db,'psql','-U','packcall','-d','packcall','-Atc',q)
-def wait(check,seconds=15):
- end=time.monotonic()+seconds
- while time.monotonic()<end:
-  v=check()
-  if v:return v
-  time.sleep(.1)
- raise AssertionError('Timed out')
+wait = partial(wait, interval=.1)
 def start(name,app,database='packcall',extra=()):
  docker('rm','-f',name,check=False)
  docker('run','-d','--name',name,'--network',network,'-e',f'ConnectionStrings__Postgres=Host=packcall.db;Database={database};Username=packcall;Password=packcall',*extra,*HOST_ENV,'packcall'+app.lower())

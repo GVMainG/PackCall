@@ -89,7 +89,6 @@ public sealed class Campaign
             return;
         if (Status != CampaignStatus.Draft)
             throw new InvalidStatusTransitionException(nameof(Campaign), Status, CampaignStatus.InProgress);
-        EnsureTransition(CampaignStatus.InProgress);
 
         ArgumentException.ThrowIfNullOrWhiteSpace(Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(MessageText);
@@ -117,7 +116,6 @@ public sealed class Campaign
             return;
         if (Status != CampaignStatus.Paused)
             throw new InvalidStatusTransitionException(nameof(Campaign), Status, CampaignStatus.InProgress);
-        EnsureTransition(CampaignStatus.InProgress);
         Status = CampaignStatus.InProgress;
         UpdatedAt = now;
     }

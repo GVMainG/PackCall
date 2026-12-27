@@ -16,6 +16,7 @@ try
 
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
     var operatorSettings = TestOperatorSettings.Parse(builder.Configuration);
+    var telegramSettings = TelegramOperatorSettings.Parse(builder.Configuration);
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Api");
 
     builder.Services.AddControllers().AddJsonOptions(options =>
@@ -55,6 +56,7 @@ try
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     builder.Services.AddCampaignManagement();
     builder.Services.AddChannelOperators(operatorSettings);
+    builder.Services.AddTelegramOperator(telegramSettings);
     builder.Services.AddSchemaGate();
     builder.Services.AddPerformanceMeasurement(builder.Configuration, operatorSettings, "api");
 
