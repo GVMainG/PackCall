@@ -1,0 +1,32 @@
+# Overlay тестового стенда: эмулятор Unisender Go и включение пары email/UnisenderGo в Api и Worker.
+# Запуск поверх базового файла (базовые 7 сервисов не меняются):
+#   docker compose -p packcall-unisender-local -f docker-compose.test.yml -f docker-compose.test-unisender-go.yml up --build -d --wait
+# В test адаптер ходит только в локальный эмулятор во внутренней сети; ключ и официальный хост запрещены кодом.
+
+services:
+  packcall.api:
+    environment:
+      Operators__email__UnisenderGo__Enabled: "true"
+      Operators__email__UnisenderGo__Url: http://packcall.test-unisender-go:8000
+
+  packcall.worker:
+    environment:
+      Operators__email__UnisenderGo__Enabled: "true"
+      Operators__email__UnisenderGo__Url: http://packcall.test-unisender-go:8000
+    depends_on:
+      packcall.test-unisender-go:
+        condition: service_healthy
+
+  packcall.test-unisender-go:
+    # Эмулятор Unisender Go API: email/send.json, управляемые часы /control/advance и журнал /requests.
+    image: python:3.12.10-slim
+    command: ["python", "-B", "/tests/Emulators/UnisenderGo/emulator.py"]
+    volumes:
+      - ./tests:/tests:ro
+    read_only: true
+    user: "10001:10001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 10

@@ -26,7 +26,8 @@ RUNTIME_IMAGES = {
 }
 PAYLOAD_FILES = (
     "docker-compose.prod.yml", "docker-compose.test.yml", "docker-compose.env",
-    "config/appsettings.packcall.json", "src/PackCall.Ui", "tests/Emulators/Telegram/emulator.py",
+    "docker-compose.prod-unisender-go.yml", "config/appsettings.packcall.json",
+    "src/PackCall.Ui", "tests/Emulators/Telegram/emulator.py",
 )
 
 
