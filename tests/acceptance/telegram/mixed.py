@@ -34,8 +34,10 @@ def wait_for(check, description):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("project", help="Name of the running local Compose project")
-    project = parser.parse_args().project
-    compose_args = ["docker", "compose", "-p", project, "-f", "docker-compose.test.yml"]
+    parser.add_argument("--compose-file", default="docker-compose.test.yml")
+    parser.add_argument("--smoke", action="store_true", help="run only the successful mixed campaign")
+    args = parser.parse_args()
+    compose_args = ["docker", "compose", "-p", args.project, "-f", args.compose_file]
 
     def compose(*args):
         return subprocess.check_output([*compose_args, *args], text=True, encoding="utf-8", timeout=15)
@@ -77,6 +79,8 @@ def main():
 
     wait_for(lambda: request(api + "/channels") == ["email", "telegram"], "API readiness")
     check_campaign("mixed_success", 100000 + uuid4().int % 800000)
+    if args.smoke:
+        return
     check_campaign("mixed_429_retry_after", RATE_LIMITED_ONCE, "TelegramRateLimited", completes_after_retry=True)
     check_campaign("mixed_429_no_retry_after", RATE_LIMITED_NO_DELAY, "TestOperatorProtocolException")
     check_campaign("mixed_lost_reply", LOST_REPLY, "TestOperatorTransportException")

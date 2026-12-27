@@ -2,7 +2,7 @@
 import copy, json, os, pathlib, runpy, subprocess, tempfile, unittest
 from unittest.mock import patch
 
-from test_compose_profiles import test_profile, prod_profile
+from test_compose_profiles import load_test_profile, prod_profile
 
 ROOT=pathlib.Path(__file__).resolve().parents[3]
 PREFLIGHT=ROOT/'tests/acceptance/operators/preflight.py'
@@ -12,7 +12,7 @@ VERIFY=ROOT/'tests/acceptance/workers/coordination/verify.py'
 class HarnessFixes(unittest.TestCase):
     def test_preflight_applicable_configuration(self):
         validate=runpy.run_path(str(PREFLIGHT))['validate']
-        services,networks=test_profile()
+        services,networks=load_test_profile()
         validate(services,networks)
         for key,value in [('Operators__email__EmailMockAgnostic__SimulateErrors','garbage'),('Operators__email__EmailMockAgnosticHttp__Url',''),('Operators__email__EmailMockAgnosticHttp__Url','http://user:secret@operator'),('Operators__email__EmailMockAgnosticHttp__TimeoutSeconds',''),('Operators__email__EmailMockAgnosticHttp__TimeoutSeconds','NaN'),('Operators__email__EmailMockAgnosticHttp__TimeoutSeconds','0'),('Operators__email__EmailMockAgnosticHttp__TimeoutSeconds','31')]:
             candidate=copy.deepcopy(services)

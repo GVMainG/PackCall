@@ -13,7 +13,7 @@ EMAIL_HTTP = 'Operators__email__EmailMockAgnosticHttp__'
 TELEGRAM = 'Operators__telegram__telegram-bot__'
 
 
-def test_profile():
+def load_test_profile():
     """Полный тестовый стенд: 7 сервисов, оба Email и Telegram включены, ui на edge."""
     local = {
         'PACKCALL_ENVIRONMENT': 'test',
@@ -70,7 +70,7 @@ class PreflightTestMatrix(unittest.TestCase):
             validate(services, networks)
 
     def test_full_test_profile_and_invalid_booleans(self):
-        services, networks = test_profile()
+        services, networks = load_test_profile()
         validate(services, networks)
         for host in ('packcall.api', 'packcall.worker'):
             for key, value in ((EMAIL_LOCAL + 'Enabled', 'false'), (EMAIL_LOCAL + 'Enabled', 'garbage'),
@@ -88,7 +88,7 @@ class PreflightTestMatrix(unittest.TestCase):
         validate(candidate, networks)
 
     def test_both_email_settings_and_value_validation(self):
-        services, networks = test_profile()
+        services, networks = load_test_profile()
         validate(services, networks)
         for key, values in ((EMAIL_HTTP + 'Url', ['', 'operator:8000', 'ftp://operator:8000',
                                                    'http://user:secret@operator:8000',
@@ -117,7 +117,7 @@ class PreflightTestMatrix(unittest.TestCase):
             self.assert_rejected(candidate, networks)
 
     def test_emulator_health_dependencies_and_networks(self):
-        services, networks = test_profile()
+        services, networks = load_test_profile()
         for emulator in ('packcall.test-email-operator', 'packcall.test-telegram'):
             candidate = copy.deepcopy(services)
             del candidate['packcall.worker']['depends_on'][emulator]
@@ -154,7 +154,7 @@ class PreflightTestMatrix(unittest.TestCase):
         self.assert_rejected(services, candidate_networks)
 
     def test_test_forbids_legacy_test_settings_and_secrets(self):
-        services, networks = test_profile()
+        services, networks = load_test_profile()
         for host in ('packcall.api', 'packcall.worker', 'packcall.migrator'):
             for key, value in (('TEST_SENDER_MODE', 'http'), ('TEST_SIMULATE_ERRORS', 'false'),
                                ('TEST_OPERATOR_URL', 'http://operator:8000'),
@@ -177,7 +177,7 @@ class PreflightTestMatrix(unittest.TestCase):
         self.assert_rejected(candidate, networks)
 
     def test_telegram_url_and_enabled_required(self):
-        services, networks = test_profile()
+        services, networks = load_test_profile()
         validate(services, networks)
         for value in ('', 'http://api.telegram.org', 'http://packcall.test-telegram:8001',
                       'http://other:8000', 'http://user:secret@packcall.test-telegram:8000',

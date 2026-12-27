@@ -1,20 +1,25 @@
 """Run all .NET tests in Docker against a fresh, migrated PostgreSQL database."""
 
+import argparse
 import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 
 from collectors import CollectionError, command
 from session import REPO, atomic
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="new directory for test results")
+    args = parser.parse_args()
     sid = str(uuid.uuid4())
     network = "packcall-perf-tests-" + sid
     database = network + "-db"
     sdk = network + "-sdk"
-    output = REPO / "artifacts/performance" / sid
+    output = args.output.resolve() if args.output else REPO / "artifacts/performance" / sid
     output.mkdir(parents=True)
     connection = f"Host={database};Database=postgres;Username=postgres;Pooling=false"
     exit_code = 1

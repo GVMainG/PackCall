@@ -25,21 +25,6 @@ _NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 _NOT_EXECUTED = "NotExecuted"
 
 
-def outcomes(root: ET.Element) -> list[str]:
-    return [
-        element.get("outcome") or ""
-        for element in root.findall(".//t:UnitTestResult", _NS)
-    ]
-
-
-def executed_count(root: ET.Element) -> int:
-    return sum(1 for outcome in outcomes(root) if outcome != _NOT_EXECUTED)
-
-
-def skipped_count(root: ET.Element) -> int:
-    return sum(1 for outcome in outcomes(root) if outcome == _NOT_EXECUTED)
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", metavar="TRX")
@@ -56,8 +41,9 @@ def main(argv: list[str]) -> int:
         print(f"error: cannot read TRX {args.report}: {error}", file=sys.stderr)
         return 2
 
-    executed = executed_count(root)
-    skipped = skipped_count(root)
+    results = root.findall(".//t:UnitTestResult", _NS)
+    skipped = sum(1 for result in results if result.get("outcome") == _NOT_EXECUTED)
+    executed = len(results) - skipped
     if executed == 0:
         print(f"FAIL: TRX {args.report} contains no executed tests", file=sys.stderr)
         return 1

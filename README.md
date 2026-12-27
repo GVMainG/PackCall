@@ -331,23 +331,28 @@ $openspec = '.\.tools\openspec\node_modules\.bin\openspec.cmd'
 
 ## Локальные проверки
 
-Перед тегом проведите проверки из чистой копии целевого коммита. Нужны .NET SDK 10,
-Python 3.11+ и Docker Engine.
+Перед тегом проведите проверки из чистой копии целевого коммита. Установите Git,
+.NET SDK 10, Python 3.11 или новее и Docker Engine с Linux-контейнерами.
+Установите зависимости Python один раз в выбранном окружении.
 
 ```bash
-dotnet build PackCall.slnx -c Release
-python scripts/ci/check_utf8_sources.py
-python -m unittest discover -s tests/tools/ci -p "test_*.py" -v
-python scripts/performance/postgres_tests.py
 python -m pip install -r scripts/performance/requirements.txt
-python -m pytest tests/tools/performance -q --junitxml=artifacts/python-offline.xml
-python scripts/ci/check_junit.py --forbid-skipped artifacts/python-offline.xml
-docker build -f src/PackCall.Api/Dockerfile -t packcall-api .
-docker build -f src/PackCall.Worker/Dockerfile -t packcall-worker .
-docker build -f src/PackCall.Migrator/Dockerfile -t packcall-migrator .
-docker build -f tests/Emulators/Email/Dockerfile -t packcall-test-email-operator tests/Emulators/Email
+python scripts/ci/checks.py
 ```
 
-Раннер PostgreSQL создаёт отдельную БД, применяет EF-миграции и запускает все .NET-тесты.
-Он сохраняет TRX в `artifacts/performance/<id>/full.trx` и отклоняет прогон с пропусками.
+Для отдельного шага укажите режим в команде `python scripts/ci/checks.py <режим>`.
+
+| Режим | Что проверяет |
+|---|---|
+| `quick` | UTF-8 и тесты инструментов Python |
+| `build` | Сборка решения .NET в Release |
+| `test` | Миграции и все .NET-тесты с отдельной PostgreSQL в Docker |
+| `images` | Сборка образов API, Worker, Migrator и эмулятора Email |
+| `verify-images --image <образ@sha256:digest>` | Загрузка готового образа по digest и сверка SHA в его метке. Повторите `--image` для каждого образа |
+
+Полный прогон выполняет `quick`, `build`, `test` и `images` по порядку.
+При ошибке или пропуске обязательного теста команда завершится с ненулевым кодом.
+Каталог `artifacts/ci/` содержит результаты каждого прогона. Для конкретного
+нового каталога укажите `--output`. В нём сохраняются `report.json`,
+`python.xml` и `postgres/full.trx` для выполненных проверок.
 Порядок допуска к тегу описан в [правилах выпуска](docs/releases/README.md).
