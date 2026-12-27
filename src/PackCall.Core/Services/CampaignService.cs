@@ -128,6 +128,17 @@ public sealed class CampaignService(
     public async Task<Campaign> UpdateCampaignAsync(Guid campaignId, string name, string messageText, CancellationToken ct)
     {
         var campaign = await GetRequiredCampaignAsync(campaignId, ct);
+        // Переименование не проверяет старый текст заново; статус и обязательные поля проверяет UpdateDetails.
+        if (campaign.Status == CampaignStatus.Draft && messageText != campaign.MessageText &&
+            !string.IsNullOrWhiteSpace(messageText))
+        {
+            var runeCount = messageText.EnumerateRunes().Count();
+            foreach (var channel in await campaignRepository.GetChannelsAsync(campaignId, ct))
+            {
+                if (ChannelRegistry.Resolve(channel).MaxMessageLength is { } limit && runeCount > limit)
+                    throw new ArgumentException($"Для {channel} текст сообщения должен содержать не более {limit} символов.", nameof(messageText));
+            }
+        }
         campaign.UpdateDetails(name, messageText, DateTime.UtcNow);
         ct.ThrowIfCancellationRequested();
         return await campaignRepository.UpdateAsync(campaign, ct);

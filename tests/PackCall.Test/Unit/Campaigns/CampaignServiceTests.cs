@@ -331,8 +331,12 @@ public class CampaignServiceTests
 
         var error = await Assert.ThrowsAsync<CampaignRouteAmbiguousException>(() => CreateCampaignAsync());
 
+        Assert.Equal(ContactChannel.Email, error.Channel);
+        Assert.Equal(["EmailMockAgnostic", "EmailMockAgnosticHttp"], error.Operators);
         Assert.Contains("EmailMockAgnostic", error.Message);
         Assert.Contains("EmailMockAgnosticHttp", error.Message);
+        // Подсказку операции добавляет контроллер, сообщение исключения хранит только имена.
+        Assert.DoesNotContain("Укажите оператора явно", error.Message);
         Assert.Empty((await _service.GetCampaignsAsync(1, 10, default)).Items);
         Assert.Empty(_deliveryRepository.Items);
     }
@@ -344,7 +348,9 @@ public class CampaignServiceTests
         var id = await CreateCampaignAsync();
         _catalog.Items.Add(new OperatorRoute(ContactChannel.Email, "EmailMockAgnosticHttp", true));
 
-        await Assert.ThrowsAsync<CampaignRouteAmbiguousException>(() => _service.StartCampaignAsync(id, default));
+        var error = await Assert.ThrowsAsync<CampaignRouteAmbiguousException>(() => _service.StartCampaignAsync(id, default));
+        Assert.Equal(ContactChannel.Email, error.Channel);
+        Assert.Equal(["EmailMockAgnostic", "EmailMockAgnosticHttp"], error.Operators);
 
         Assert.Equal(CampaignStatus.Draft, (await _service.GetCampaignAsync(id, default))!.Status);
         Assert.Null(Assert.Single(await _campaignRepository.GetRoutesAsync(id, default)).Operator);
@@ -392,6 +398,41 @@ public class CampaignServiceTests
         Assert.Equal(CampaignStatus.Draft, (await service.GetCampaignAsync(id, default))!.Status);
         await Assert.ThrowsAsync<ChannelOperatorUnavailableException>(() => service.StartCampaignAsync(id, default));
         Assert.Equal(CampaignStatus.Draft, (await service.GetCampaignAsync(id, default))!.Status);
+    }
+
+    [Fact]
+    public async Task UpdateCampaign_TextOverTelegramLimit_RejectsBeforeSave()
+    {
+        _deliveryRepository.OnFormSnapshotDeliveries = (_, _) => Task.FromResult(0);
+        var id = (await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Telegram], default)).Id;
+        var updatesBefore = _campaignRepository.UpdateCount;
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.UpdateCampaignAsync(id, "Новое имя", new string('t', 4096) + "😀", default));
+
+        Assert.Equal("messageText", error.ParamName);
+        Assert.Contains("Для telegram текст сообщения должен содержать не более 4096 символов.", error.Message);
+        var stored = (await _service.GetCampaignAsync(id, default))!;
+        Assert.Equal("Текст", stored.MessageText);
+        Assert.Equal("Кампания", stored.Name);
+        Assert.Equal(CampaignStatus.Draft, stored.Status);
+        Assert.Equal(updatesBefore, _campaignRepository.UpdateCount);
+    }
+
+    [Fact]
+    public async Task UpdateCampaign_TextAtTelegramLimitAndNameOnly_KeepsText()
+    {
+        _deliveryRepository.OnFormSnapshotDeliveries = (_, _) => Task.FromResult(0);
+        var id = (await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Telegram], default)).Id;
+        var boundary = new string('t', 4095) + "😀";
+
+        var updated = await _service.UpdateCampaignAsync(id, "Кампания", boundary, default);
+        Assert.Equal(boundary, updated.MessageText);
+
+        var renamed = await _service.UpdateCampaignAsync(id, "Новое имя", updated.MessageText, default);
+        Assert.Equal("Новое имя", renamed.Name);
+        Assert.Equal(boundary, renamed.MessageText);
+        Assert.Equal(boundary, (await _service.GetCampaignAsync(id, default))!.MessageText);
     }
 
     [Fact]
