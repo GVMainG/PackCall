@@ -31,7 +31,7 @@ public class WorkerPostgresTests : PostgresTestBase
             var services = scope.ServiceProvider;
             var processor = new DeliveryProcessingService(
                 services.GetRequiredService<IDeliveryRepository>(),
-                services.GetRequiredService<ICampaingRepository>(),
+                services.GetRequiredService<ICampaignRepository>(),
                 _ => _sender,
                 new FaultAfterTerminalJournal(services.GetRequiredService<IDeliveryStatusJournal>()));
             var delivery = Assert.Single(await processor.CaptureBatchAsync(1, "worker-A", TimeSpan.FromSeconds(90), default));
@@ -39,7 +39,7 @@ public class WorkerPostgresTests : PostgresTestBase
             await Assert.ThrowsAsync<IOException>(() => processor.ProcessAsync(delivery, default));
             await AssertTerminal(delivery, accepted);
 
-            var campaign = await services.GetRequiredService<ICampaingRepository>().Get(id, default);
+            var campaign = await services.GetRequiredService<ICampaignRepository>().GetAsync(id, default);
             Assert.NotNull(campaign);
             Assert.Equal(CampaignStatus.InProgress, campaign.Status);
             Assert.Null(campaign.CompletedAt);
@@ -53,8 +53,8 @@ public class WorkerPostgresTests : PostgresTestBase
 
         await using var recoveryScope = _provider!.CreateAsyncScope();
         var recovery = recoveryScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
-        var campaigns = recoveryScope.ServiceProvider.GetRequiredService<ICampaingRepository>();
-        var before = (await campaigns.Get(id, default))!;
+        var campaigns = recoveryScope.ServiceProvider.GetRequiredService<ICampaignRepository>();
+        var before = (await campaigns.GetAsync(id, default))!;
         Guid? pendingCampaignId = null;
         if (!paused)
         {
@@ -70,7 +70,7 @@ public class WorkerPostgresTests : PostgresTestBase
 
         var dbBeforeRecovery = await DatabaseNow();
         Assert.Equal(0, await recovery.ReleaseExpiredLocksAsync(default));
-        var after = (await campaigns.Get(id, default))!;
+        var after = (await campaigns.GetAsync(id, default))!;
         Assert.Equal(paused ? CampaignStatus.Paused : CampaignStatus.Completed, after.Status);
         Assert.NotNull(before.StartedAt);
         Assert.Equal(before.StartedAt, after.StartedAt);
@@ -87,7 +87,7 @@ public class WorkerPostgresTests : PostgresTestBase
         }
 
         Assert.Equal(0, await recovery.ReleaseExpiredLocksAsync(default));
-        var repeated = (await campaigns.Get(id, default))!;
+        var repeated = (await campaigns.GetAsync(id, default))!;
         Assert.Equal(after.Status, repeated.Status);
         Assert.Equal(after.StartedAt, repeated.StartedAt);
         Assert.Equal(after.CompletedAt, repeated.CompletedAt);
@@ -97,7 +97,7 @@ public class WorkerPostgresTests : PostgresTestBase
         Assert.Single(_sender.Requests);
         if (pendingCampaignId is { } waitingId)
         {
-            var waitingCampaign = (await campaigns.Get(waitingId, default))!;
+            var waitingCampaign = (await campaigns.GetAsync(waitingId, default))!;
             Assert.Equal(CampaignStatus.InProgress, waitingCampaign.Status);
             Assert.Null(waitingCampaign.CompletedAt);
         }
@@ -126,7 +126,7 @@ public class WorkerPostgresTests : PostgresTestBase
         var journalBefore = await Journal(deliveryBefore.Id);
 
         Assert.Equal(0, await processor.ReleaseExpiredLocksAsync(default));
-        var campaign = await scope.ServiceProvider.GetRequiredService<ICampaingRepository>().Get(id, default);
+        var campaign = await scope.ServiceProvider.GetRequiredService<ICampaignRepository>().GetAsync(id, default);
         Assert.NotNull(campaign);
         Assert.Equal(CampaignStatus.InProgress, campaign.Status);
         Assert.Null(campaign.CompletedAt);

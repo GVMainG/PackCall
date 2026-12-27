@@ -11,7 +11,7 @@ namespace PackCall.Core.Journaling;
 /// <param name="NewStatus">Новый статус доставки.</param>
 /// <param name="WorkerId">Идентификатор воркера; заполняется для захвата.</param>
 /// <param name="OccurredAt">Время события в UTC.</param>
-/// <param name="OperatorResult">Результат вызова mock-оператора, если вызов выполнялся.</param>
+/// <param name="OperatorResult">Результат вызова оператора канала, если вызов выполнялся.</param>
 public sealed record StatusChangeEntry(
     Guid CampaignId,
     Guid DeliveryId,

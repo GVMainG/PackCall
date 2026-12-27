@@ -16,7 +16,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task FormsExactlyTheSelectedPairsWithAddresses()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var both = await contacts.CreateAsync(Contact.Create(
             [(ContactChannel.Email, " Both@Example.com "), (ContactChannel.Telegram, " +00042 ")], DateTime.UtcNow), default);
@@ -65,7 +65,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task FormsFromFrozenAllSelectionAndReadsCurrentAddresses()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var contact = await contacts.CreateAsync(Contact.Create(
             [(ContactChannel.Email, "before@example.com"), (ContactChannel.Telegram, "42")], DateTime.UtcNow), default);
@@ -97,7 +97,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task FormationReturnsZeroWhenSelectedAddressWasRemovedBeforeFormation()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var contact = await contacts.CreateAsync(Contact.Create(
             [(ContactChannel.Email, "email@example.com"), (ContactChannel.Telegram, "42")], DateTime.UtcNow), default);
@@ -115,14 +115,14 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task RejectsMissingCampaignAndCampaignOutsideForming()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
         await Assert.ThrowsAsync<KeyNotFoundException>(() => campaigns.FormDeliveriesFromSnapshotAsync(Guid.NewGuid(), default));
 
         var contact = await campaigns.CreateRecipientAsync("email@example.com", default);
         var id = await campaigns.CreateCampaignSnapshotAsync("Draft", "Text", [contact.Id], [ContactChannel.Email], default);
         var campaign = (await campaigns.GetCampaignAsync(id, default))!;
         campaign.StatusFromFormingToDraft();
-        var repository = scope.ServiceProvider.GetRequiredService<ICampaingRepository>();
+        var repository = scope.ServiceProvider.GetRequiredService<ICampaignRepository>();
         Assert.True(await repository.TryUpdateStatusAsync(campaign, CampaignStatus.Forming, default));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => campaigns.FormDeliveriesFromSnapshotAsync(id, default));
@@ -137,7 +137,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
         using var deadline = new CancellationTokenSource(Timeout);
         var ct = deadline.Token;
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
         var contact = await campaigns.CreateRecipientAsync("email@example.com", ct);
         var id = await campaigns.CreateCampaignSnapshotAsync("Locked", "Text", [contact.Id], [ContactChannel.Email], ct);
 
@@ -162,8 +162,8 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
         await using var writer = _provider!.CreateAsyncScope();
         var db = writer.ServiceProvider.GetRequiredService<AppDbContext>();
         await db.Database.OpenConnectionAsync(ct);
-        var repository = writer.ServiceProvider.GetRequiredService<ICampaingRepository>();
-        var campaign = (await repository.Get(id, ct))!;
+        var repository = writer.ServiceProvider.GetRequiredService<ICampaignRepository>();
+        var campaign = (await repository.GetAsync(id, ct))!;
         Assert.Equal(CampaignStatus.Forming, campaign.Status);
         campaign.StatusFromFormingToDraft();
         var transition = repository.TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
@@ -172,7 +172,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
         await transaction.RollbackAsync(ct);
         Assert.Equal(1, await formation);
         Assert.True(await transition);
-        Assert.Equal(CampaignStatus.Draft, (await repository.Get(id, ct))!.Status);
+        Assert.Equal(CampaignStatus.Draft, (await repository.GetAsync(id, ct))!.Status);
         Assert.Equal(DeliveryStatus.Waiting, (await db.Deliveries.AsNoTracking().SingleAsync(ct)).DeliveryStatus);
     }
 
@@ -180,7 +180,7 @@ public sealed class CampaignFormationPostgresTests : PostgresTestBase
     public async Task DuplicatePairLeavesThePreviouslyStoredDeliverySetIntact()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var first = await campaigns.CreateRecipientAsync("first@example.com", default);
         var second = await contacts.CreateAsync(Contact.Create(

@@ -8,16 +8,7 @@ public sealed class InvalidStatusTransitionException : DomainException
     public InvalidStatusTransitionException(string entityName, object previousStatus, object targetStatus)
         : base(BuildMessage(entityName, previousStatus, targetStatus))
     {
-        EntityName = entityName;
-        PreviousStatus = previousStatus;
-        TargetStatus = targetStatus;
     }
-
-    public string EntityName { get; }
-
-    public object PreviousStatus { get; }
-
-    public object TargetStatus { get; }
 
     private static string BuildMessage(string entityName, object previousStatus, object targetStatus)
     {

@@ -2,9 +2,9 @@ using PackCall.Core.Entities;
 
 namespace PackCall.Core.Repositorys
 {
-    public interface ICampaingRepository
+    public interface ICampaignRepository
     {
-        Task<Campaign?> Get(Guid id, CancellationToken ct);
+        Task<Campaign?> GetAsync(Guid id, CancellationToken ct);
         Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct);
         Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct);
         /// <summary>
@@ -14,7 +14,7 @@ namespace PackCall.Core.Repositorys
         /// <summary>Атомарно сохраняет кампанию и снимок. Возвращает false, если выбранный контакт отсутствует.</summary>
         Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
             IReadOnlyList<string> channels, CancellationToken ct);
-        Task<Campaign> Update(Campaign campaign, CancellationToken ct);
+        Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct);
         /// <summary>Сохраняет только статус и даты, если статус в БД всё ещё равен ожидаемому.</summary>
         Task<bool> TryUpdateStatusAsync(Campaign campaign, CampaignStatus expectedStatus, CancellationToken ct);
         Task<int> CompleteFinishedCampaignsAsync(CancellationToken ct);

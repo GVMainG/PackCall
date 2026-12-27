@@ -115,7 +115,7 @@ public sealed class DeliveryMeasurementTests
     {
         using var collector = Collector();
         var fixture = await Create(true);
-        var first = Assert.IsType<Campaign>(await fixture.Campaigns.Get(fixture.Delivery.CampaignId, default));
+        var first = Assert.IsType<Campaign>(await fixture.Campaigns.GetAsync(fixture.Delivery.CampaignId, default));
         fixture.Delivery.StatusFromInProgressToSent(DateTime.UtcNow);
         var second = Campaign.Create("second", "synthetic");
         second.StatusFromDraftToInProgress();
@@ -136,7 +136,7 @@ public sealed class DeliveryMeasurementTests
     {
         using var collector = Collector();
         var fixture = await Create(true);
-        var campaign = Assert.IsType<Campaign>(await fixture.Campaigns.Get(fixture.Delivery.CampaignId, default));
+        var campaign = Assert.IsType<Campaign>(await fixture.Campaigns.GetAsync(fixture.Delivery.CampaignId, default));
         campaign.StatusFromInProgressToPaused(DateTime.UtcNow);
         if (missingOwner) fixture.Delivery.SetCapturedForTest(null!, DateTime.UtcNow.AddMinutes(1));
         await fixture.Service.ProcessAsync(fixture.Delivery, default);
@@ -185,7 +185,7 @@ public sealed class DeliveryMeasurementTests
         var campaign = Campaign.Create("synthetic", "synthetic");
         campaign.StatusFromDraftToInProgress();
         await campaigns.Create(campaign, default);
-        var delivery = Delivery.Create(campaign.Id, Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
+        var delivery = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         deliveries.Add(delivery);
         delivery.SetCapturedForTest("worker", DateTime.UtcNow.AddMinutes(2));
         return new(new(deliveries, campaigns, _ => sender, journal, time), deliveries, sender, journal, delivery, campaigns);

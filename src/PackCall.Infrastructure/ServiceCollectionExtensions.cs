@@ -23,7 +23,7 @@ namespace PackCall.Infrastructure
         }
 
         private static IServiceCollection AddRepositories(this IServiceCollection services) => services
-            .AddScoped<ICampaingRepository, CampaignRepository>()
+            .AddScoped<ICampaignRepository, CampaignRepository>()
             .AddScoped<IContactRepository, ContactRepository>()
             .AddScoped<IDeliveryRepository, DeliveryRepository>();
 
@@ -35,7 +35,7 @@ namespace PackCall.Infrastructure
             .AddChannelOperators(settings)
             .AddScoped<DeliveryProcessingService>(provider => new DeliveryProcessingService(
                 provider.GetRequiredService<IDeliveryRepository>(),
-                provider.GetRequiredService<ICampaingRepository>(),
+                provider.GetRequiredService<ICampaignRepository>(),
                 channel => provider.GetKeyedService<IMessageSender>(channel),
                 provider.GetRequiredService<IDeliveryStatusJournal>(),
                 provider.GetService<TimeProvider>()))

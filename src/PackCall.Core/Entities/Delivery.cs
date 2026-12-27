@@ -38,47 +38,6 @@ public sealed class Delivery
 
     private Delivery() { }
 
-    /// <summary>
-    /// Создаёт доставку для одного получателя кампании со статусом "Ожидает".
-    /// </summary>
-    /// <param name="campaignId">Идентификатор кампании.</param>
-    /// <param name="recipientId">Идентификатор получателя.</param>
-    /// <param name="recipientEmail">Адрес получателя, сохраняемый как снимок.</param>
-    /// <param name="now">Дата и время создания.</param>
-    /// <param name="deliveryId">Существующий идентификатор при копировании для сохранения; иначе создаётся новый.</param>
-    public static Delivery Create(Guid campaignId, Guid recipientId, string recipientEmail, DateTime now, Guid? deliveryId = null)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(recipientEmail);
-        if (deliveryId == Guid.Empty)
-            throw new ArgumentException("Идентификатор доставки не может быть пустым.", nameof(deliveryId));
-
-        return new Delivery
-        {
-            Id = deliveryId ?? Guid.NewGuid(),
-            CampaignId = campaignId,
-            ContactId = recipientId,
-            // Изменения контакта после формирования кампании не меняют адрес этой доставки.
-            AddressSnapshot = recipientEmail.Trim().ToLowerInvariant(),
-            DeliveryStatus = DeliveryStatus.Waiting,
-            CreatedAt = now,
-            UpdatedAt = now
-        };
-    }
-
-    /// <summary>Создаёт доставку с привязкой к кампании и существующему получателю.</summary>
-    public static Delivery Create(Campaign campaign, Contact recipient, DateTime now)
-    {
-        ArgumentNullException.ThrowIfNull(campaign);
-        ArgumentNullException.ThrowIfNull(recipient);
-        if (recipient.Id == Guid.Empty)
-            throw new ArgumentException("Получатель должен иметь идентификатор.", nameof(recipient));
-
-        var delivery = Create(campaign.Id, recipient.Id, recipient.Email, now);
-        delivery.Campaign = campaign;
-        delivery.Contact = recipient;
-        return delivery;
-    }
-
     #region Смена статусов
 
     /// <summary>

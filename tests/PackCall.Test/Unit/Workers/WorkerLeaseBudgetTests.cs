@@ -118,7 +118,7 @@ public class WorkerLeaseBudgetTests
             }
             for (var i = 0; i < 2; i++)
             {
-                var d = Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", expiry.AddSeconds(-10));
+                var d = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", expiry.AddSeconds(-10));
                 d.SetCapturedForTest(owner, expiry, expiry.AddSeconds(-10));
                 Batch.Add(d);
             }

@@ -27,7 +27,7 @@ public sealed class DeliveryWorkerWarningTests
         var sink = new CaptureSink();
         using var services = new ServiceCollection().BuildServiceProvider();
         using var worker = CreateWorker(services, sink);
-        var row = Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
+        var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         row.SetCapturedForTest("other", DateTime.UtcNow.AddMinutes(1));
 
         await Invoke(worker, new Processor(), new LeaseClock(), row, CancellationToken.None);
@@ -42,7 +42,7 @@ public sealed class DeliveryWorkerWarningTests
         var sink = new CaptureSink();
         using var services = new ServiceCollection().BuildServiceProvider();
         using var worker = CreateWorker(services, sink);
-        var row = Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
+        var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         row.SetCapturedForTest("worker", DateTime.UtcNow.AddMinutes(-1));
 
         await Invoke(worker, new Processor(), new LeaseClock(), row, CancellationToken.None);
@@ -57,7 +57,7 @@ public sealed class DeliveryWorkerWarningTests
         var sink = new CaptureSink();
         using var services = new ServiceCollection().BuildServiceProvider();
         using var worker = CreateWorker(services, sink);
-        var row = Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
+        var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         row.SetCapturedForTest("worker", DateTime.UtcNow.AddSeconds(5.2));
 
         await Invoke(worker, new Processor { WaitForCancellation = true }, new LeaseClock(), row, CancellationToken.None);

@@ -24,7 +24,7 @@ public sealed class WorkerMeasurementTests
         using var logger = new LoggerConfiguration().CreateLogger();
         using var worker = new DeliveryWorker(services.GetRequiredService<IServiceScopeFactory>(),
             Options.Create(new DeliveryWorkerOptions()), logger, new WorkerIdentity("worker"), clock);
-        var rows = Enumerable.Range(0, 3).Select(_ => Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow)).ToArray();
+        var rows = Enumerable.Range(0, 3).Select(_ => DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow)).ToArray();
         foreach (var row in rows) row.SetCapturedForTest("worker", DateTime.UtcNow.AddMinutes(1));
         CaptureTiming.Record(rows, clock);
         clock.Ticks += 100; // capture journal
@@ -51,7 +51,7 @@ public sealed class WorkerMeasurementTests
         using var logger = new LoggerConfiguration().CreateLogger();
         using var worker = new DeliveryWorker(services.GetRequiredService<IServiceScopeFactory>(),
             Options.Create(new DeliveryWorkerOptions()), logger, new WorkerIdentity("worker"), clock);
-        var row = Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
+        var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         row.SetCapturedForTest(invalidOwner ? "other" : "worker", DateTime.UtcNow.AddMinutes(-1));
         var processor = new Processor(clock);
         await Invoke(worker, processor, new LeaseClock(), row);
@@ -74,7 +74,7 @@ public sealed class WorkerMeasurementTests
         using var logger = new LoggerConfiguration().CreateLogger();
         using var worker = new DeliveryWorker(services.GetRequiredService<IServiceScopeFactory>(),
             Options.Create(new DeliveryWorkerOptions()), logger, new WorkerIdentity("worker"), clock);
-        var row = Delivery.Create(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
+        var row = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "synthetic@example.invalid", DateTime.UtcNow);
         row.SetCapturedForTest("worker", DateTime.UtcNow.AddSeconds(5.2));
         using var cancellation = new CancellationTokenSource();
         if (host) cancellation.Cancel();

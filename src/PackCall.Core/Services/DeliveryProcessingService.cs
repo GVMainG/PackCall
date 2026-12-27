@@ -15,14 +15,14 @@ namespace PackCall.Core.Services;
 public sealed class DeliveryProcessingService : IDeliveryProcessingService
 {
     private readonly IDeliveryRepository _deliveryRepository;
-    private readonly ICampaingRepository _campaignRepository;
+    private readonly ICampaignRepository _campaignRepository;
     private readonly Func<string, IMessageSender?> _resolveSender;
     private readonly IDeliveryStatusJournal _journal;
     private readonly TimeProvider _time;
 
     public DeliveryProcessingService(
         IDeliveryRepository deliveryRepository,
-        ICampaingRepository campaignRepository,
+        ICampaignRepository campaignRepository,
         Func<string, IMessageSender?> resolveSender,
         IDeliveryStatusJournal journal,
         TimeProvider? timeProvider = null)
@@ -103,7 +103,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             var workerId = delivery.WorkerId;
             var lockExpiresAt = delivery.LockExpiresAt;
             var campaignId = delivery.CampaignId;
-            var campaign = await _campaignRepository.Get(campaignId, ct)
+            var campaign = await _campaignRepository.GetAsync(campaignId, ct)
                 ?? throw new KeyNotFoundException($"Кампания {campaignId} не найдена.");
             if (campaign.Status == CampaignStatus.Paused)
             {
@@ -244,7 +244,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     {
         ct.ThrowIfCancellationRequested();
 
-        var campaign = await _campaignRepository.Get(campaignId, ct);
+        var campaign = await _campaignRepository.GetAsync(campaignId, ct);
         if (campaign is null || campaign.Status != CampaignStatus.InProgress)
             return false;
 

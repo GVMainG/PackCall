@@ -100,7 +100,7 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
         AssertFormation(zero, 1, ["telegram"], 0, 1);
 
         var legacy = Campaign.Create("Legacy", "Text");
-        var repository = writer.ServiceProvider.GetRequiredService<ICampaingRepository>();
+        var repository = writer.ServiceProvider.GetRequiredService<ICampaignRepository>();
         var writerDb = writer.ServiceProvider.GetRequiredService<AppDbContext>();
         writerDb.Campaigns.Add(legacy);
         await writerDb.SaveChangesAsync(ct);
@@ -125,7 +125,7 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
         await using var app = await StartApiAsync();
         using var client = CreateClient(app);
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
         var contact = await campaigns.CreateRecipientAsync("email@example.com", ct);
         var id = await campaigns.CreateCampaignSnapshotAsync("Snapshot", "Text", [contact.Id], ["email"], ct);
 

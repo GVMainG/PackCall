@@ -20,7 +20,7 @@ namespace PackCall.Core.Test;
 public class OperatorPostgresTests : PostgresTestBase
 {
     private DeliveryProcessingService WithSender(IServiceProvider provider, IMessageSender sender) =>
-        new(provider.GetRequiredService<IDeliveryRepository>(), provider.GetRequiredService<ICampaingRepository>(),
+        new(provider.GetRequiredService<IDeliveryRepository>(), provider.GetRequiredService<ICampaignRepository>(),
             channel => channel == ContactChannel.Email ? sender : null, provider.GetRequiredService<IDeliveryStatusJournal>());
 
     [PostgresFact]

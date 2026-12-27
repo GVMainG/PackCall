@@ -6,7 +6,7 @@ using PackCall.Core.Sending;
 
 namespace PackCall.Core.Test;
 
-internal sealed class FakeCampaignRepository : ICampaingRepository
+internal sealed class FakeCampaignRepository : ICampaignRepository
 {
     private readonly Dictionary<Guid, Campaign> _store = new();
     private readonly Dictionary<Guid, CampaignStatus> _statuses = new();
@@ -22,14 +22,13 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
             deliveries.OnFormSnapshotDeliveries = FormEmailDeliveriesAsync;
     }
 
-    public int CreateCount { get; private set; }
     public int UpdateCount { get; private set; }
     public Action? OnGet { get; set; }
     public Action? AfterCreate { get; set; }
     public Action? OnTryUpdateStatus { get; set; }
     public Action<Campaign, Guid[]?, IReadOnlyList<string>>? OnCreateSnapshot { get; set; }
 
-    public Task<Campaign?> Get(Guid id, CancellationToken ct)
+    public Task<Campaign?> GetAsync(Guid id, CancellationToken ct)
     {
         OnGet?.Invoke();
         return Task.FromResult(_store.GetValueOrDefault(id));
@@ -40,7 +39,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
 
     public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
     {
-        var campaign = await Get(id, ct);
+        var campaign = await GetAsync(id, ct);
         if (campaign is null)
             return null;
 
@@ -67,7 +66,6 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         _statuses[campaign.Id] = campaign.Status;
         foreach (var delivery in campaign.Deliveries)
             _deliveries?.Add(delivery);
-        CreateCount++;
         AfterCreate?.Invoke();
         return Task.FromResult(campaign);
     }
@@ -98,7 +96,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
 
         var campaign = _store[campaignId];
         var deliveries = contacts.Where(contact => contact.Channels.Any(channel => channel.Channel == ContactChannel.Email))
-            .Select(contact => Delivery.Create(campaign, contact, DateTime.UtcNow)).ToArray();
+            .Select(contact => DeliveryTestData.CreateDelivery(campaign, contact, DateTime.UtcNow)).ToArray();
         foreach (var delivery in deliveries)
             _deliveries!.Add(delivery);
         return Task.FromResult(deliveries.Length);
@@ -107,7 +105,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
     public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
         TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
 
-    public Task<Campaign> Update(Campaign campaign, CancellationToken ct)
+    public Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct)
     {
         if (!_store.ContainsKey(campaign.Id))
             throw new KeyNotFoundException($"Кампания {campaign.Id} не найдена.");
@@ -122,7 +120,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
         OnTryUpdateStatus?.Invoke();
         if (!_statuses.TryGetValue(campaign.Id, out var status) || status != expectedStatus)
             return false;
-        await Update(campaign, ct);
+        await UpdateAsync(campaign, ct);
         return true;
     }
 
@@ -137,7 +135,7 @@ internal sealed class FakeCampaignRepository : ICampaingRepository
                     delivery.DeliveryStatus is DeliveryStatus.Waiting or DeliveryStatus.InProgress))
                 continue;
             campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
-            await Update(campaign, ct);
+            await UpdateAsync(campaign, ct);
             completed++;
         }
         return completed;
