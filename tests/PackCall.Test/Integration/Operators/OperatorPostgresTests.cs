@@ -21,6 +21,9 @@ namespace PackCall.Core.Test;
 [Trait("Module", "Operators")]
 public class OperatorPostgresTests : PostgresTestBase
 {
+    private static readonly OperatorKey EmailKey = new(ContactChannel.Email, "EmailMockAgnostic");
+    private static readonly OperatorKey TelegramKey = new(ContactChannel.Telegram, "telegram-bot");
+
     private DeliveryProcessingService WithSender(IServiceProvider provider, IMessageSender sender) =>
         new(provider.GetRequiredService<IDeliveryRepository>(), provider.GetRequiredService<ICampaignRepository>(),
             (channel, _) => channel == ContactChannel.Email ? sender : null, provider.GetRequiredService<IDeliveryStatusJournal>());
@@ -60,8 +63,10 @@ public class OperatorPostgresTests : PostgresTestBase
         Assert.Empty(await emailOnly.CaptureBatchAsync(10, "email-only", lease, default));
 
         var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
-        Assert.Empty(await processor.CaptureBatchAsync(10, "email-filter", lease, default, ContactChannel.Email));
-        var telegramDelivery = Assert.Single(await processor.CaptureBatchAsync(10, "both-channels", lease, default, ContactChannel.Telegram));
+        Assert.Empty(await processor.CaptureBatchAsync(10, "email-filter", lease, default,
+            new HashSet<OperatorKey> { EmailKey }));
+        var telegramDelivery = Assert.Single(await processor.CaptureBatchAsync(10, "both-channels", lease, default,
+            new HashSet<OperatorKey> { TelegramKey }));
         Assert.Equal(ContactChannel.Telegram, telegramDelivery.Channel);
         var before = Snapshot(await ReadDelivery(telegramDelivery.Id));
         var journal = await Journal(telegramDelivery.Id);
@@ -202,7 +207,8 @@ public class OperatorPostgresTests : PostgresTestBase
         await using var first = _provider!.CreateAsyncScope();
         var service = WithSender(first.ServiceProvider, sender);
         var lease = TimeSpan.FromSeconds(90);
-        var original = Assert.Single(await service.CaptureBatchAsync(1, "first", lease, default, ContactChannel.Email));
+        var original = Assert.Single(await service.CaptureBatchAsync(1, "first", lease, default,
+            new HashSet<OperatorKey> { EmailKey }));
 
         await service.ProcessAsync(original, default);
 
@@ -221,8 +227,9 @@ public class OperatorPostgresTests : PostgresTestBase
         Assert.Empty(await retry.CaptureBatchAsync(1, "next", lease, default));
         await Task.Delay(delay);
         Assert.Equal(1, await retry.ReleaseExpiredLocksAsync(default));
-        Assert.Empty(await retry.CaptureBatchAsync(1, "next", lease, default, ContactChannel.Telegram));
-        var captured = Assert.Single(await retry.CaptureBatchAsync(1, "next", lease, default, ContactChannel.Email));
+        Assert.Empty(await retry.CaptureBatchAsync(1, "next", lease, default, new HashSet<OperatorKey> { TelegramKey }));
+        var captured = Assert.Single(await retry.CaptureBatchAsync(1, "next", lease, default,
+            new HashSet<OperatorKey> { EmailKey }));
         Assert.Equal(original.Id, captured.Id);
         sender.Handler = _ => SendResult.Success();
         await retry.ProcessAsync(captured, default);

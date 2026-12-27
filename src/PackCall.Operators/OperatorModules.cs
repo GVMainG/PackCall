@@ -94,7 +94,7 @@ public static class OperatorModules
         services.TryAddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
         // Известные пары — все обнаруженные модули; включённые — те, у кого DescribeRoute вернул Enabled.
         foreach (var (module, route) in described)
-            services.AddOperatorRoute(module.Key, route.Enabled);
+            services.AddOperatorRoute(module.Key, route.Enabled, requiresIsolation: route.RequiresIsolation);
         var enabled = described.Where(entry => entry.Route.Enabled).Select(entry => entry.Module.Key).ToList();
         var profiles = described.Where(entry => entry.Route.Enabled)
             .Select(entry => entry.Route.MeasurementProfile).OfType<OperatorMeasurementProfile>().ToList();

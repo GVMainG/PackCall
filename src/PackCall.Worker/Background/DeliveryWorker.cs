@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using PackCall.Core.Diagnostics;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Hosting;
@@ -20,12 +21,13 @@ public sealed class DeliveryWorker : BackgroundService
     private readonly string _workerId;
     private readonly TimeProvider _timeProvider;
     private readonly IChannelOperatorAvailability? _operators;
+    private readonly IOperatorCatalog? _catalog;
 
     public DeliveryWorker(
         IServiceScopeFactory scopeFactory,
         IOptions<DeliveryWorkerOptions> options,
         ILogger logger, WorkerIdentity? identity = null, TimeProvider? timeProvider = null,
-        IChannelOperatorAvailability? operators = null)
+        IChannelOperatorAvailability? operators = null, IOperatorCatalog? catalog = null)
     {
         _scopeFactory = scopeFactory;
         _options = options.Value;
@@ -40,6 +42,7 @@ public sealed class DeliveryWorker : BackgroundService
         _workerId = identity?.Id ?? WorkerIdentity.CreateId();
         _timeProvider = timeProvider ?? TimeProvider.System;
         _operators = operators;
+        _catalog = catalog;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -48,48 +51,142 @@ public sealed class DeliveryWorker : BackgroundService
             _workerId, _options.Parallelism, _options.BatchSize);
 
         // Восстановление идёт отдельно, чтобы возврат просроченных доставок не ждал конца отправки пакета.
-        // Parallelism=1 — одна полоса всех каналов; иначе Telegram изолирован в полосе 0,
-        // остальные полосы обслуживают все прочие каналы (включая третий) через excludeChannel.
-        // Доступность Telegram читается после подготовки отправителей, а не в конструкторе до гейта.
-        var separateTelegram = _options.Parallelism > 1 && _operators?.HasOperator(ContactChannel.Telegram) == true;
-        var processing = Enumerable.Range(0, _options.Parallelism)
-            .Select(lane => RunLoopAsync(lane, stoppingToken,
-                channel: separateTelegram && lane == 0 ? ContactChannel.Telegram : null,
-                excludeChannel: separateTelegram && lane != 0 ? ContactChannel.Telegram : null));
-        await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, channel: null)));
+        // Готовые группы фиксируются один раз на запуск: каталог, фактическая готовность пар и признак изоляции маршрута.
+        var lanes = BuildLaneGroups();
+        var processing = lanes.Select((groups, lane) => RunLoopAsync(lane, stoppingToken, groups));
+        await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, [])));
     }
 
-    private async Task RunLoopAsync(int? processingLane, CancellationToken ct, string? channel, string? excludeChannel = null)
+    private IReadOnlyList<IReadOnlySet<OperatorKey>?>[] BuildLaneGroups()
     {
-        while (!ct.IsCancellationRequested)
+        var parallelism = _options.Parallelism;
+        // Без каталога и доступности сохраняется legacy-режим: null означает все включённые пары.
+        // Доступность без каталога не позволяет проверить готовность и изоляцию пар — запуск отклоняется.
+        if (_catalog is null)
         {
-            try
+            if (_operators is not null)
+                throw new InvalidOperationException(
+                    "IOperatorCatalog is required when IChannelOperatorAvailability is provided.");
+            return Enumerable.Range(0, parallelism)
+                .Select(_ => (IReadOnlyList<IReadOnlySet<OperatorKey>?>)[null]).ToArray();
+        }
+
+        var ready = _catalog.Routes.Where(route => route.Enabled)
+            .Select(route => (Key: new OperatorKey(route.Channel, route.Name), route.RequiresIsolation))
+            .Where(route => _operators?.IsReady(route.Key) == true)
+            .GroupBy(route => route.Key)
+            .Select(group => (group.Key, RequiresIsolation: group.Any(route => route.RequiresIsolation)))
+            .ToArray();
+        var shared = ready.Where(route => !route.RequiresIsolation).Select(route => route.Key).ToFrozenSet();
+        var isolated = ready.Where(route => route.RequiresIsolation).Select(route => route.Key)
+            .OrderBy(key => key.Channel, StringComparer.Ordinal)
+            .ThenBy(key => key.Name, StringComparer.Ordinal).ToArray();
+        var empty = Array.Empty<OperatorKey>().ToFrozenSet();
+        if (parallelism == 1)
+            return [[shared.Concat(isolated).ToFrozenSet()]];
+
+        var lanes = Enumerable.Range(0, parallelism)
+            .Select(_ => new List<IReadOnlySet<OperatorKey>?>()).ToArray();
+        if (shared.Count > 0)
+        {
+            // Общий набор сохраняет хотя бы последний цикл; остальные циклы при нехватке делят изолированные группы по модулю.
+            var isolatedLanes = parallelism - 1;
+            for (var lane = 0; lane < isolatedLanes; lane++)
             {
-                // Свой scope на итерацию даёт каждой параллельной задаче отдельный DbContext.
-                await using var scope = _scopeFactory.CreateAsyncScope();
-                var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
-                if (processingLane is null)
+                if (isolated.Length >= isolatedLanes)
                 {
+                    for (var index = lane; index < isolated.Length; index += isolatedLanes)
+                        lanes[lane].Add(Singleton(isolated[index]));
+                }
+                else if (lane < isolated.Length)
+                    lanes[lane].Add(Singleton(isolated[lane]));
+                else
+                    lanes[lane].Add(shared);
+            }
+            lanes[parallelism - 1].Add(shared);
+        }
+        else
+        {
+            for (var lane = 0; lane < parallelism; lane++)
+            {
+                for (var index = lane; index < isolated.Length; index += parallelism)
+                    lanes[lane].Add(Singleton(isolated[index]));
+                if (lanes[lane].Count == 0)
+                    lanes[lane].Add(empty);
+            }
+        }
+        return [.. lanes.Select(groups => (IReadOnlyList<IReadOnlySet<OperatorKey>?>)groups)];
+    }
+
+    private static IReadOnlySet<OperatorKey> Singleton(OperatorKey key) => new HashSet<OperatorKey> { key };
+
+    private async Task RunLoopAsync(int? processingLane, CancellationToken ct,
+        IReadOnlyList<IReadOnlySet<OperatorKey>?> groups)
+    {
+        if (processingLane is null)
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await using var scope = _scopeFactory.CreateAsyncScope();
+                    var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
                     var released = await processor.ReleaseExpiredLocksAsync(ct);
                     if (released > 0)
                         _logger.Information("Возвращено просроченных доставок: {Count}", released);
 
                     await Task.Delay(_options.RecoveryInterval, ct);
-                    continue;
                 }
-
-                var captured = await processor.CaptureBatchAsync(_options.BatchSize, _workerId, _options.LockDuration, ct, channel, excludeChannel);
-                if (captured.Count == 0)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
+                    break;
+                }
+                catch (Exception exception)
+                {
+                    _logger.Error(exception, "Ошибка прохода recovery: возврат просроченных доставок и сверка кампаний");
+                    try
+                    {
+                        await Task.Delay(_options.ErrorDelay, ct);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                }
+            }
+            return;
+        }
+
+        var laneNumber = processingLane.Value;
+        var cursor = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var capturedAny = false;
+                for (var visited = 0; visited < groups.Count; visited++)
+                {
+                    var allowed = groups[cursor];
+                    cursor = (cursor + 1) % groups.Count;
+                    // Своя область DI на попытку захвата и обработки: пустая группа сразу уступает следующей.
+                    await using var scope = _scopeFactory.CreateAsyncScope();
+                    var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+                    var captured = await processor.CaptureBatchAsync(
+                        _options.BatchSize, _workerId, _options.LockDuration, ct, allowed);
+                    if (captured.Count == 0)
+                        continue;
+
+                    var leaseClock = scope.ServiceProvider.GetRequiredService<ILeaseClock>();
+                    foreach (var delivery in captured)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        await ProcessCapturedAsync(processor, leaseClock, delivery, ct);
+                    }
+                    capturedAny = true;
+                    break;
+                }
+                if (!capturedAny)
                     await Task.Delay(_options.IdleDelay, ct);
-                    continue;
-                }
-
-                foreach (var delivery in captured)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    await ProcessCapturedAsync(processor, scope.ServiceProvider.GetRequiredService<ILeaseClock>(), delivery, ct);
-                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -97,12 +194,8 @@ public sealed class DeliveryWorker : BackgroundService
             }
             catch (Exception exception)
             {
-                if (processingLane is { } lane)
-                    _logger.Error(exception, "Ошибка обработки доставок. WorkerId={WorkerId}, Lane={Lane}",
-                        _workerId, lane);
-                else
-                    _logger.Error(exception, "Ошибка прохода recovery: возврат просроченных доставок и сверка кампаний");
-
+                _logger.Error(exception, "Ошибка обработки доставок. WorkerId={WorkerId}, Lane={Lane}",
+                    _workerId, laneNumber);
                 try
                 {
                     await Task.Delay(_options.ErrorDelay, ct);

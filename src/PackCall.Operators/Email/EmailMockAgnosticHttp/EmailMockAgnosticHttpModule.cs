@@ -38,7 +38,10 @@ public sealed class EmailMockAgnosticHttpModule : IOperatorModule
         RegisterSender(services, Key, snapshot.Settings);
         // Переходное сопоставление: канальный ключ — у модуля, выбранного TEST_SENDER_MODE.
         if (snapshot.LegacyChannelKey)
+        {
             RegisterSender(services, ContactChannel.Email, snapshot.Settings);
+            services.AddLegacyChannelOwner(Key);
+        }
         return Task.CompletedTask;
     }
 

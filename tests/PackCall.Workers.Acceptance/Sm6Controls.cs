@@ -90,12 +90,12 @@ sealed class Sm6Controls
 sealed class CaptureBarrier(DeliveryProcessingService inner, Sm6Controls controls) : IDeliveryProcessingService
 {
     public async Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int batchSize, string workerId, TimeSpan lockDuration,
-        CancellationToken ct, string? channel = null, string? excludeChannel = null)
+        CancellationToken ct, IReadOnlySet<OperatorKey>? allowed = null)
     {
         if (!controls.CanCapture)
             return [];
 
-        var captured = await inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, channel, excludeChannel);
+        var captured = await inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, allowed);
         controls.RecordCapture(captured);
         return captured;
     }

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using PackCall.Core.Entities;
+using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Worker.Background;
@@ -100,7 +101,7 @@ public class WorkerLeaseBudgetTests
         public List<Delivery> Batch { get; } = [];
         public TaskCompletionSource NextCapture { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(int size, string owner, TimeSpan duration, CancellationToken ct,
-            string? channel = null, string? excludeChannel = null)
+            IReadOnlySet<OperatorKey>? allowed = null)
         {
             if (Interlocked.Increment(ref _capture) > 1)
             {

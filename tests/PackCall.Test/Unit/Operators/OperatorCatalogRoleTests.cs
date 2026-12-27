@@ -98,7 +98,7 @@ public sealed class OperatorCatalogRoleTests
             new("email", "EmailMockAgnostic", true),
             new("email", "EmailMockAgnosticHttp", true),
             new("email", "Preview", false),
-            new("telegram", "telegram-bot", true)
+            new("telegram", "telegram-bot", true, true)
         ];
         var apiRoutes = api.GetRequiredService<IOperatorCatalog>().Routes;
         var workerRoutes = worker.GetRequiredService<IOperatorCatalog>().Routes;
@@ -128,7 +128,7 @@ public sealed class OperatorCatalogRoleTests
         [
             new("email", "EmailMockAgnostic", false),
             new("email", "EmailMockAgnosticHttp", false),
-            new("telegram", "telegram-bot", false)
+            new("telegram", "telegram-bot", false, true)
         ];
 
         Assert.Equal(expectedRoutes, api.GetRequiredService<IOperatorCatalog>().Routes);
@@ -382,7 +382,7 @@ public sealed class OperatorCatalogRoleTests
         [
             new("email", "EmailMockAgnostic", true),
             new("email", "EmailMockAgnosticHttp", true),
-            new("telegram", "telegram-bot", true)
+            new("telegram", "telegram-bot", true, true)
         ];
         Assert.Equal(expectedRoutes, api.GetRequiredService<IOperatorCatalog>().Routes);
         Assert.Equal(new[] { LocalKey, HttpKey, TelegramKey }, api.GetRequiredService<ConfiguredOperators>().Keys);
@@ -413,7 +413,7 @@ public sealed class OperatorCatalogRoleTests
         [
             new("email", "EmailMockAgnostic", false),
             new("email", "EmailMockAgnosticHttp", false),
-            new("telegram", "telegram-bot", true)
+            new("telegram", "telegram-bot", true, true)
         ];
         Assert.Equal(expectedRoutes, api.GetRequiredService<IOperatorCatalog>().Routes);
         AssertNoSenderDescriptors(apiServices);
@@ -512,7 +512,9 @@ public sealed class OperatorCatalogRoleTests
         Assert.Equal(0, Volatile.Read(ref getMeCalls));
         await using var provider = services.BuildServiceProvider();
         Assert.Equal(new[] { TelegramKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
-        Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        var availability = provider.GetRequiredService<IChannelOperatorAvailability>();
+        Assert.True(availability.HasOperator(ContactChannel.Telegram));
+        Assert.False(availability.IsReady(TelegramKey));
         var notPrepared = Assert.Throws<InvalidOperationException>(() =>
             provider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
         Assert.Contains("not prepared", notPrepared.Message);
@@ -524,7 +526,8 @@ public sealed class OperatorCatalogRoleTests
         Assert.Equal(1, Volatile.Read(ref getMeCalls));
         Assert.Equal(2, senderCountBeforeGetMe);
         Assert.True(catalogPublishedBeforeGetMe);
-        Assert.True(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        Assert.True(availability.HasOperator(ContactChannel.Telegram));
+        Assert.True(availability.IsReady(TelegramKey));
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
         Assert.IsType<TelegramSender>(provider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
         Assert.Equal(1, Volatile.Read(ref getMeCalls));
@@ -543,11 +546,13 @@ public sealed class OperatorCatalogRoleTests
         await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Prod, [module]);
         await using var provider = services.BuildServiceProvider();
         Assert.Equal(new[] { TelegramKey }, provider.GetRequiredService<ConfiguredOperators>().Keys);
-        Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        var availability = provider.GetRequiredService<IChannelOperatorAvailability>();
+        Assert.True(availability.HasOperator(ContactChannel.Telegram));
+        Assert.False(availability.IsReady(TelegramKey));
         var initializer = Assert.Single(provider.GetKeyedServices<IWorkerOperatorInitializer>(TelegramKey));
         var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => initializer.PrepareAsync(default));
         Assert.Equal("TelegramGetMeFailed", error.Message);
-        Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
+        Assert.False(availability.IsReady(TelegramKey));
         Assert.Throws<InvalidOperationException>(() => provider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
     }
 

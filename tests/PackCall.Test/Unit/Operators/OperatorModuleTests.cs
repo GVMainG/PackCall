@@ -276,7 +276,7 @@ public class OperatorModuleTests
         [
             new("email", "EmailMockAgnostic", false),
             new("email", "EmailMockAgnosticHttp", false),
-            new("telegram", "telegram-bot", true)
+            new("telegram", "telegram-bot", true, true)
         ];
         Assert.Equal(expectedRoutes, provider.GetRequiredService<IOperatorCatalog>().Routes);
         Assert.Empty(provider.GetServices<IMessageSender>());
@@ -300,7 +300,7 @@ public class OperatorModuleTests
             [
                 new("email", "EmailMockAgnostic", true),
                 new("email", "EmailMockAgnosticHttp", false),
-                new("telegram", "telegram-bot", true)
+                new("telegram", "telegram-bot", true, true)
             ];
             Assert.Equal(expectedRoutes, api.GetRequiredService<IOperatorCatalog>().Routes);
             Assert.Empty(api.GetServices<IMessageSender>());
@@ -425,6 +425,7 @@ public class OperatorModuleTests
             r => r.Channel == ContactChannel.Telegram);
         Assert.Equal("telegram-bot", route.Name);
         Assert.True(route.Enabled);
+        Assert.True(route.RequiresIsolation);
 
         // Обёрточный путь: запись маршрута добавляет только обёртка; оба ключа резолвятся.
         var wrapper = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test")
@@ -437,8 +438,72 @@ public class OperatorModuleTests
             r => r.Channel == ContactChannel.Telegram);
         Assert.Equal("telegram-bot", wrapperRoute.Name);
         Assert.True(wrapperRoute.Enabled);
+        Assert.True(wrapperRoute.RequiresIsolation);
         Assert.IsType<TelegramSender>(wrapperProvider.GetRequiredKeyedService<IMessageSender>(ContactChannel.Telegram));
         Assert.IsType<TelegramSender>(wrapperProvider.GetRequiredKeyedService<IMessageSender>(TelegramKey));
+    }
+
+    [Fact]
+    public async Task LegacyChannelOwnerIsPublishedOnlyByModuleThatRegisteredChannelKey()
+    {
+        var localServices = new ServiceCollection();
+        await AddWorker(localServices, Config());
+        await using var local = localServices.BuildServiceProvider();
+        Assert.Equal(LocalKey, local.GetRequiredService<IOperatorCatalog>().LegacyOwner(ContactChannel.Email));
+
+        var httpConfiguration = Config(
+            ("TEST_SENDER_MODE", "http"),
+            ("Operators:EmailMockAgnostic:Enabled", "true"),
+            ("Operators:EmailMockAgnosticHttp:Enabled", "true"),
+            ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:8000"));
+        var httpServices = new ServiceCollection();
+        await AddWorker(httpServices, httpConfiguration);
+        await using var http = httpServices.BuildServiceProvider();
+        Assert.Equal(HttpKey, http.GetRequiredService<IOperatorCatalog>().LegacyOwner(ContactChannel.Email));
+
+        // Оба Email включены, но переходный режим не задан: канальный ключ никем не зарегистрирован.
+        var noModeConfiguration = Config(
+            ("TEST_SENDER_MODE", null),
+            ("Operators:EmailMockAgnostic:Enabled", "true"),
+            ("Operators:EmailMockAgnosticHttp:Enabled", "true"),
+            ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:8000"));
+        var noModeServices = new ServiceCollection();
+        await AddWorker(noModeServices, noModeConfiguration);
+        await using var noMode = noModeServices.BuildServiceProvider();
+        Assert.Null(noMode.GetRequiredService<IOperatorCatalog>().LegacyOwner(ContactChannel.Email));
+
+        var telegramConfiguration = Config(
+            ("TEST_SENDER_MODE", null),
+            ("Operators:telegram-bot:Enabled", "true"),
+            ("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081"));
+        var telegramServices = new ServiceCollection();
+        await AddWorker(telegramServices, telegramConfiguration);
+        await using var telegram = telegramServices.BuildServiceProvider();
+        Assert.Equal(TelegramKey, telegram.GetRequiredService<IOperatorCatalog>().LegacyOwner(ContactChannel.Telegram));
+        Assert.Null(telegram.GetRequiredService<IOperatorCatalog>().LegacyOwner(ContactChannel.Email));
+
+        // API строит только каталог и не регистрирует отправителей Worker.
+        var apiServices = new ServiceCollection().AddOperatorCatalog(BothEmailsAndFakeTelegram(), PackCallEnvironment.Test);
+        await using var api = apiServices.BuildServiceProvider();
+        var apiCatalog = api.GetRequiredService<IOperatorCatalog>();
+        Assert.Null(apiCatalog.LegacyOwner(ContactChannel.Email));
+        Assert.Null(apiCatalog.LegacyOwner(ContactChannel.Telegram));
+    }
+
+    [Fact]
+    public void AmbiguousLegacyChannelOwnerFailsConfiguration()
+    {
+        var services = new ServiceCollection();
+        services.AddOperatorRoute(LocalKey, enabled: true, legacyChannelKey: true);
+        services.AddOperatorRoute(HttpKey, enabled: true, legacyChannelKey: true);
+        using var provider = services.BuildServiceProvider();
+
+        var error = Assert.Throws<PackCallConfigurationException>(
+            () => provider.GetRequiredService<IOperatorCatalog>());
+
+        Assert.Contains(ContactChannel.Email, error.Message);
+        Assert.Contains(LocalKey.ToString(), error.Message);
+        Assert.Contains(HttpKey.ToString(), error.Message);
     }
 
     [Fact]

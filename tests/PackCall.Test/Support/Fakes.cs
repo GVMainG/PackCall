@@ -279,11 +279,14 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
 
     public IReadOnlyList<Delivery> Items => _store;
 
-    /// <summary>Каталог доступных пар: без него захват фильтрует только по каналу (legacy-поведение фейка).</summary>
+    /// <summary>Каталог доступных пар: без него захват не фильтрует по маршрутам (legacy-поведение фейка).</summary>
     public TestCatalog? Catalog { get; set; }
 
     /// <summary>Доступность канальных ключей для legacy NULL; null — ни один ключ не зарегистрирован (зеркало IChannelOperatorAvailability).</summary>
     public Func<string, bool>? HasChannelOperator { get; set; }
+
+    /// <summary>Готовность пары-владельца канального ключа для legacy NULL.</summary>
+    public Func<OperatorKey, bool>? IsOperatorReady { get; set; }
 
     public Func<Guid, CancellationToken, Task<int>>? OnFormSnapshotDeliveries { get; set; }
 
@@ -324,26 +327,29 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     }
 
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
-        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, string? channel = null,
-        string? excludeChannel = null)
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+        IReadOnlySet<OperatorKey>? allowed = null)
     {
         var now = DateTime.UtcNow;
         var routes = Catalog?.Routes.Where(route => route.Enabled &&
-            (channel is null || route.Channel == channel) &&
-            (excludeChannel is null || route.Channel != excludeChannel)).ToArray();
+            (allowed is null || allowed.Contains(new OperatorKey(route.Channel, route.Name)))).ToArray();
         var captured = new List<Delivery>();
         foreach (var delivery in _store)
         {
             if (captured.Count >= batchSize)
                 break;
-            if (delivery.DeliveryStatus != DeliveryStatus.Waiting || channel is not null && delivery.Channel != channel)
+            if (delivery.DeliveryStatus != DeliveryStatus.Waiting)
                 continue;
-            if (excludeChannel is not null && delivery.Channel == excludeChannel)
-                continue;
-            if (routes is not null && !routes.Any(route => route.Channel == delivery.Channel &&
+            if (Catalog is not null && (routes!.Length == 0 || !routes.Any(route => route.Channel == delivery.Channel &&
                     (delivery.Operator is null
-                        ? HasChannelOperator?.Invoke(delivery.Channel) == true
-                        : route.Name == delivery.Operator)))
+                        ? Catalog.LegacyOwner(delivery.Channel) is { } owner
+                          && route.Name == owner.Name
+                          && HasChannelOperator?.Invoke(delivery.Channel) == true
+                          && IsOperatorReady?.Invoke(owner) == true
+                        : route.Name == delivery.Operator))))
+                continue;
+            if (Catalog is null && allowed is not null &&
+                (delivery.Operator is null || !allowed.Contains(new OperatorKey(delivery.Channel, delivery.Operator))))
                 continue;
             if (delivery.Campaign is not null && delivery.Campaign.Status != CampaignStatus.InProgress)
                 continue;
@@ -428,16 +434,35 @@ internal sealed class FakeJournal : IDeliveryStatusJournal
     }
 }
 
-internal sealed class TestOperators(params string[] channels) : IChannelOperatorAvailability
+internal sealed class TestOperators : IChannelOperatorAvailability
 {
-    public bool HasOperator(string channel) => channels.Contains(channel);
+    private readonly HashSet<string>? _channels;
+    private readonly HashSet<OperatorKey>? _pairs;
+
+    public TestOperators(params string[] channels) => _channels = [.. channels];
+    private TestOperators(HashSet<OperatorKey> pairs) => _pairs = pairs;
+
+    public static TestOperators ForPairs(params OperatorKey[] keys) => new(new HashSet<OperatorKey>(keys));
+
+    public bool HasOperator(string channel) => _pairs is null
+        ? _channels!.Contains(channel)
+        : _pairs.Any(key => key.Channel == channel);
+
+    public bool IsReady(OperatorKey key) => _pairs is null
+        ? _channels!.Contains(key.Channel)
+        : _pairs.Contains(key);
 }
 
 // Каталог пар для unit-тестов: Items изменяется, имитируя смену настроек между операциями.
-internal sealed class TestCatalog(params OperatorRoute[] routes) : IOperatorCatalog
+internal sealed class TestCatalog : IOperatorCatalog
 {
-    public List<OperatorRoute> Items { get; } = [.. routes];
+    public TestCatalog(params OperatorRoute[] routes) => Items = [.. routes];
+
+    public List<OperatorRoute> Items { get; }
+    public Dictionary<string, OperatorKey> LegacyOwners { get; } = new(StringComparer.Ordinal);
     public IReadOnlyList<OperatorRoute> Routes => Items;
+    public OperatorKey? LegacyOwner(string channel) =>
+        LegacyOwners.TryGetValue(channel, out var owner) ? owner : null;
 
     public static TestCatalog WithEmail(params string[] names) =>
         new(names.Select(name => new OperatorRoute(ContactChannel.Email, name, true)).ToArray());

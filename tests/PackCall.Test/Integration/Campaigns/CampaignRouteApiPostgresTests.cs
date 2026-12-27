@@ -152,7 +152,8 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
     [PostgresFact]
     public async Task AmbiguousRoutes_RejectCreationAndStartWithoutDeliveries()
     {
-        await using var app = await StartRouteApiAsync(BothEmails);
+        // Исторический режим оставляет выбор новой кампании неоднозначным.
+        await using var app = await StartRouteApiAsync([.. BothEmails, ("TEST_SENDER_MODE", "http")]);
         using var client = CreateClient(app);
         await CreateEmailContactAsync();
         await using var scope = _provider!.CreateAsyncScope();
@@ -207,6 +208,9 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
         var stored = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id);
         Assert.Equal(CampaignStatus.Draft, stored.Status);
         Assert.Null(stored.StartedAt);
+        var delivery = await db.Deliveries.AsNoTracking().SingleAsync(row => row.CampaignId == id);
+        Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus);
+        Assert.Null(delivery.Operator);
     }
 
     [PostgresFact]

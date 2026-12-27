@@ -286,7 +286,7 @@ public class TelegramQuotaTests
         Assert.Null(provider.GetKeyedService<IMessageSender>(ContactChannel.Telegram));
         Assert.Null(provider.GetKeyedService<IMessageSender>(TelegramKey));
         Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Telegram));
-        Assert.Equal(new[] { new OperatorRoute(ContactChannel.Telegram, "telegram-bot", true) },
+        Assert.Equal(new[] { new OperatorRoute(ContactChannel.Telegram, "telegram-bot", true, true) },
             provider.GetRequiredService<IOperatorCatalog>().Routes);
     }
 
