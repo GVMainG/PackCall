@@ -11,7 +11,6 @@ using PackCall.Infrastructure;
 
 namespace PackCall.Core.Test;
 
-// Регрессия E08-REQ-04: лимиты сохранённых каналов применяются и при PATCH текста черновика.
 [Collection("ChannelRegistry")]
 [Trait("Category", "Integration")]
 [Trait("Module", "Campaigns")]
@@ -38,16 +37,18 @@ public sealed class CampaignEditApiPostgresTests : PostgresTestBase
         var snapshotBefore = deliveriesBefore.Select(Snapshot).Order().ToArray();
         var channelsBefore = await db.CampaignChannels.Where(row => row.CampaignId == id).Select(row => row.Channel).ToListAsync();
         var contactsBefore = await db.CampaignContacts.Where(row => row.CampaignId == id).Select(row => row.ContactId).ToListAsync();
+        var updatedAt = await db.Campaigns.Where(row => row.Id == id).Select(row => row.UpdatedAt).SingleAsync();
 
         using var rejected = await client.PatchAsJsonAsync($"/api/campaigns/{id}",
             new { name = "Отклонённое имя", messageText = new string('t', 4096) + "😀" });
-        await AssertLimitProblemAsync(rejected, "telegram", 4096);
+        await AssertTextProblemAsync(rejected, "4096 символов");
 
         var details = await client.GetFromJsonAsync<JsonElement>($"/api/campaigns/{id}");
         var campaign = details.GetProperty("campaign");
         Assert.Equal("Telegram draft", campaign.GetProperty("name").GetString());
         Assert.Equal(boundary, campaign.GetProperty("messageText").GetString());
         Assert.Equal("Draft", campaign.GetProperty("status").GetString());
+        Assert.Equal(updatedAt, await db.Campaigns.Where(row => row.Id == id).Select(row => row.UpdatedAt).SingleAsync());
         Assert.Equal(["telegram"], details.GetProperty("formation").GetProperty("channels")
             .EnumerateArray().Select(channel => channel.GetString()!).ToArray());
         // INV-1: отклонённый PATCH не меняет снимок выборки и адреса доставок.
@@ -63,15 +64,22 @@ public sealed class CampaignEditApiPostgresTests : PostgresTestBase
         Assert.Equal(boundary, body.GetProperty("messageText").GetString());
     }
 
-    [PostgresFact]
-    public async Task PatchNameOnlyKeepsLegacyTelegramTextOverLimit()
+    [PostgresTheory]
+    [InlineData("Старый текст")]
+    [InlineData(" \t")]
+    public async Task PatchNameOnlyKeepsLegacyTextWithoutCallingChannel(string legacyText)
     {
+        var format = new FormatChannel();
+        using var registration = ChannelRegistry.Register(format);
         await using var app = await StartApiAsync();
         using var client = CreateClient(app);
-        var id = await CreateDraftAsync(client, "Telegram draft", "Текст", ["telegram"]);
-        var legacyText = new string('t', 4096) + "😀";
         await using var scope = _provider!.CreateAsyncScope();
+        var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+        await contacts.CreateAsync(Contact.Create([(format.Name, "42")], DateTime.UtcNow), default);
+        var id = await CreateDraftAsync(client, "Черновик", "[text] Текст", [format.Name]);
+        Assert.Equal(1, format.ValidationCount);
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var delivery = await db.Deliveries.AsNoTracking().SingleAsync();
         Assert.Equal(1, await db.Campaigns.Where(row => row.Id == id)
             .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.MessageText, legacyText)));
 
@@ -82,6 +90,10 @@ public sealed class CampaignEditApiPostgresTests : PostgresTestBase
         Assert.Equal("Новое имя", campaign.GetProperty("name").GetString());
         Assert.Equal(legacyText, campaign.GetProperty("messageText").GetString());
         Assert.Equal("Draft", campaign.GetProperty("status").GetString());
+        Assert.Equal(1, format.ValidationCount);
+        Assert.Equal(Snapshot(delivery), Snapshot(await db.Deliveries.AsNoTracking().SingleAsync()));
+        Assert.Equal(format.Name, await db.CampaignChannels.Select(row => row.Channel).SingleAsync());
+        Assert.Equal(delivery.ContactId, await db.CampaignContacts.Select(row => row.ContactId).SingleAsync());
     }
 
     [PostgresFact]
@@ -106,61 +118,113 @@ public sealed class CampaignEditApiPostgresTests : PostgresTestBase
     }
 
     [PostgresFact]
-    public async Task PatchChecksThirdChannelLimitAloneAndMixedWithEmail()
+    public async Task PostAndPatchCheckStandaloneChannelFormat()
     {
-        using var registration = ChannelRegistry.Register(new LimitedChannel());
+        var format = new FormatChannel();
+        using var registration = ChannelRegistry.Register(format);
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        using var invalidCreate = await client.PostAsJsonAsync("/api/campaigns",
+            new { name = "Draft", messageText = "text", selection = "all", channels = new[] { format.Name } });
+        await AssertTextProblemAsync(invalidCreate, FormatChannel.InvalidMessage, "MessageText");
+        await AssertEmptyCampaigns(db);
+
+        var id = await CreateDraftAsync(client, "Draft", "[text] Original", [format.Name]);
+        using var invalidEdit = await client.PatchAsJsonAsync($"/api/campaigns/{id}", new { messageText = "invalid" });
+        await AssertTextProblemAsync(invalidEdit, FormatChannel.InvalidMessage);
+        Assert.Equal("[text] Original", await db.Campaigns.Where(row => row.Id == id).Select(row => row.MessageText).SingleAsync());
+
+        using var validEdit = await client.PatchAsJsonAsync($"/api/campaigns/{id}", new { messageText = "[text] Replacement" });
+        Assert.Equal(HttpStatusCode.OK, validEdit.StatusCode);
+        Assert.Equal("[text] Replacement", await db.Campaigns.Where(row => row.Id == id).Select(row => row.MessageText).SingleAsync());
+        Assert.Equal(4, format.ValidationCount);
+    }
+
+    [PostgresFact]
+    public async Task PostAndPatchCheckChannelFormatAndKeepDeliveryRoutes()
+    {
+        var format = new FormatChannel();
+        using var registration = ChannelRegistry.Register(format);
         await using var app = await StartApiAsync();
         using var client = CreateClient(app);
         await using var scope = _provider!.CreateAsyncScope();
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
-        await contacts.CreateAsync(Contact.Create([("limited", "42"), (ContactChannel.Email, "user@example.com")], DateTime.UtcNow), default);
+        var contact = await contacts.CreateAsync(Contact.Create(
+            [(format.Name, "42"), (ContactChannel.Email, "user@example.com")], DateTime.UtcNow), default);
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var channels = new[] { ContactChannel.Email, format.Name, format.Name };
+        var operators = new[] { new { channel = ContactChannel.Email, name = "EmailMockAgnostic" } };
+        using var invalidCreate = await client.PostAsJsonAsync("/api/campaigns",
+            new { name = "Mixed draft", messageText = "text", selection = "all", channels, operators });
+        await AssertTextProblemAsync(invalidCreate, FormatChannel.InvalidMessage, "MessageText");
+        Assert.Equal(1, format.ValidationCount);
+        await AssertEmptyCampaigns(db);
 
-        string[][] channelSets = [["limited"], ["email", "limited"]];
-        foreach (var channels in channelSets)
-        {
-            using var invalidCreate = await client.PostAsJsonAsync("/api/campaigns",
-                new { name = "Limited draft", messageText = "abcde", selection = "all", channels });
-            await AssertLimitProblemAsync(invalidCreate, "limited", 4, "MessageText");
-        }
-        await AssertEmptyCampaigns(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+        using var created = await client.PostAsJsonAsync("/api/campaigns",
+            new { name = "Mixed draft", messageText = "[text] Original", selection = "all", channels, operators });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(2, format.ValidationCount);
+        var before = await ReadDeliveriesAsync();
+        var email = Assert.Single(before, row => row.Channel == ContactChannel.Email);
+        Assert.Equal("EmailMockAgnostic", email.Operator);
+        Assert.Equal("user@example.com", email.AddressSnapshot);
+        Assert.Equal("42", Assert.Single(before, row => row.Channel == format.Name).AddressSnapshot);
+        Assert.Equal(2, before.Length);
+        Assert.All(before, row => Assert.Equal(contact.Id, row.ContactId));
+        var routes = scope.ServiceProvider.GetRequiredService<ICampaignRepository>();
+        var pinned = await routes.GetRoutesAsync(id, default);
+        Assert.Contains((ContactChannel.Email, "EmailMockAgnostic"), pinned);
 
-        var limitedId = await CreateDraftAsync(client, "Limited draft", "text", ["limited"]);
-        using var atLimit = await client.PatchAsJsonAsync($"/api/campaigns/{limitedId}", new { messageText = "abcd" });
-        Assert.Equal(HttpStatusCode.OK, atLimit.StatusCode);
-        using var overLimit = await client.PatchAsJsonAsync($"/api/campaigns/{limitedId}", new { messageText = "abcde" });
-        await AssertLimitProblemAsync(overLimit, "limited", 4);
-        Assert.Equal("abcd", (await client.GetFromJsonAsync<JsonElement>($"/api/campaigns/{limitedId}"))
-            .GetProperty("campaign").GetProperty("messageText").GetString());
+        var saved = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id);
+        using var invalidEdit = await client.PatchAsJsonAsync($"/api/campaigns/{id}",
+            new { name = "Rejected", messageText = "different text" });
+        await AssertTextProblemAsync(invalidEdit, FormatChannel.InvalidMessage);
+        Assert.Equal(3, format.ValidationCount);
+        var after = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id);
+        Assert.Equal((saved.Name, saved.MessageText, saved.UpdatedAt), (after.Name, after.MessageText, after.UpdatedAt));
+        Assert.Equal(before.Select(Snapshot), (await ReadDeliveriesAsync()).Select(Snapshot));
 
-        var mixedId = await CreateDraftAsync(client, "Mixed draft", "abcd", ["email", "limited"]);
-        using var mixedOver = await client.PatchAsJsonAsync($"/api/campaigns/{mixedId}", new { messageText = "abcde" });
-        await AssertLimitProblemAsync(mixedOver, "limited", 4);
-        Assert.Equal("abcd", (await client.GetFromJsonAsync<JsonElement>($"/api/campaigns/{mixedId}"))
-            .GetProperty("campaign").GetProperty("messageText").GetString());
-        using var mixedAtLimit = await client.PatchAsJsonAsync($"/api/campaigns/{mixedId}", new { messageText = "ab😀c" });
-        Assert.Equal(HttpStatusCode.OK, mixedAtLimit.StatusCode);
+        using var changed = await client.PatchAsJsonAsync($"/api/campaigns/{id}",
+            new { messageText = "[text] " + new string('t', 4096) + "😀" });
+        Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        Assert.Equal(4, format.ValidationCount);
+        Assert.Equal(before.Select(Snapshot), (await ReadDeliveriesAsync()).Select(Snapshot));
+        Assert.Equal(pinned, await routes.GetRoutesAsync(id, default));
 
-        var emailId = await CreateDraftAsync(client, "Email draft", "text", [ContactChannel.Email]);
-        using var emailLong = await client.PatchAsJsonAsync($"/api/campaigns/{emailId}", new { messageText = new string('t', 4097) });
-        Assert.Equal(HttpStatusCode.OK, emailLong.StatusCode);
-        Assert.Equal(new string('t', 4097), (await emailLong.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("messageText").GetString());
+        using var renamed = await client.PatchAsJsonAsync($"/api/campaigns/{id}", new { name = "Renamed" });
+        Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);
+        Assert.Equal(4, format.ValidationCount);
+        Assert.Equal(before.Select(Snapshot), (await ReadDeliveriesAsync()).Select(Snapshot));
+        Assert.Equal(pinned, await routes.GetRoutesAsync(id, default));
+
+        Task<Delivery[]> ReadDeliveriesAsync() => db.Deliveries.AsNoTracking()
+            .Where(row => row.CampaignId == id).OrderBy(row => row.Channel).ToArrayAsync();
     }
 
     [PostgresFact]
-    public async Task CreateStillRejectsTelegramTextOverLimit()
+    public async Task PatchEmailAcceptsLongTextAndRejectsWhitespaceAndNullCharacter()
     {
         await using var app = await StartApiAsync();
         using var client = CreateClient(app);
-        using var response = await client.PostAsJsonAsync("/api/campaigns",
-            new { name = "Create regression", messageText = new string('t', 4097), selection = "all", channels = new[] { "telegram" } });
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
-        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
-        var reasons = string.Join(" ", problem.GetProperty("errors").EnumerateObject()
-            .SelectMany(field => field.Value.EnumerateArray()).Select(message => message.GetString()));
-        Assert.Contains("4096 символов", reasons);
+        var id = await CreateDraftAsync(client, "Email draft", "text", [ContactChannel.Email]);
+        var messageText = new string('t', 4096) + "😀";
+        using var accepted = await client.PatchAsJsonAsync($"/api/campaigns/{id}", new { messageText });
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Equal(messageText, (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("messageText").GetString());
+
+        var invalid = new[] { (Text: " \t", Reason: "Укажите текст"), (Text: "te\0xt", Reason: "нулевой символ") };
+        foreach (var (text, reason) in invalid)
+        {
+            using var rejected = await client.PatchAsJsonAsync($"/api/campaigns/{id}", new { messageText = text });
+            await AssertTextProblemAsync(rejected, reason);
+        }
         await using var scope = _provider!.CreateAsyncScope();
-        await AssertEmptyCampaigns(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(messageText, await db.Campaigns.Where(row => row.Id == id).Select(row => row.MessageText).SingleAsync());
     }
 
     private static async Task<Guid> CreateDraftAsync(HttpClient client, string name, string messageText, string[] channels)
@@ -171,25 +235,30 @@ public sealed class CampaignEditApiPostgresTests : PostgresTestBase
         return (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
     }
 
-    private static async Task AssertLimitProblemAsync(
-        HttpResponseMessage response, string channel, int limit, string field = "messageText")
+    private static async Task AssertTextProblemAsync(
+        HttpResponseMessage response, string reason, string field = "messageText")
     {
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
         var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(400, problem.GetProperty("status").GetInt32());
-        // ArgumentException.Message добавляет суффикс имени параметра: сверяем базовое сообщение create как подстроку.
-        var messages = string.Join(" ", problem.GetProperty("errors").GetProperty(field)
-            .EnumerateArray().Select(message => message.GetString()));
-        Assert.Contains($"Для {channel} текст сообщения должен содержать не более {limit} символов.", messages);
+        var error = Assert.Single(problem.GetProperty("errors").EnumerateObject());
+        Assert.Equal(field, error.Name);
+        Assert.Contains(reason, Assert.Single(error.Value.EnumerateArray()).GetString());
     }
 }
 
-// Пробный третий канал с собственным лимитом 4: общий ProbeChannel лимита не имеет.
-internal sealed class LimitedChannel : IChannel
+internal sealed class FormatChannel : IChannel
 {
-    public string Name => "limited";
-    public int? MaxMessageLength => 4;
+    public const string InvalidMessage = "Сообщение должно начинаться с [text].";
+    public string Name => "formatted";
+    public int ValidationCount { get; private set; }
+
+    public string? ValidateMessage(string text)
+    {
+        ValidationCount++;
+        return text.StartsWith("[text]", StringComparison.Ordinal) ? null : InvalidMessage;
+    }
 
     public string NormalizeAddress(string? address)
     {

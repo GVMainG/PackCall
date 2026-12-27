@@ -43,17 +43,35 @@ public sealed class ContactsApiPostgresTests : PostgresTestBase
         var other = (await second.Content.ReadFromJsonAsync<ContactResponse>())!;
         Assert.Equal(new[] { new ContactChannelResponse("email", "user@example.com"),
             new ContactChannelResponse("telegram", "-9223372036854775808") }, other.Channels.ToArray());
-        var firstPage = (await client.GetFromJsonAsync<PageResponse<ContactResponse>>("/api/contacts?pageSize=1"))!;
+
+        using var third = await client.PostAsJsonAsync("/api/recipients", new { email = "legacy@example.com" });
+        Assert.Equal(HttpStatusCode.Created, third.StatusCode);
+        var legacy = (await third.Content.ReadFromJsonAsync<RecipientResponse>())!;
+        var all = (await client.GetFromJsonAsync<PageResponse<ContactResponse>>("/api/contacts"))!;
+        Assert.Equal((3, 1), (all.TotalCount, all.TotalPages));
+        Assert.Equal(new[] { created.Id, other.Id, legacy.Id }.Order(), all.Items.Select(contact => contact.Id));
         var secondPage = (await client.GetFromJsonAsync<PageResponse<ContactResponse>>(
             "/api/contacts?pageNumber=2&pageSize=1"))!;
-        Assert.Equal((2, 2), (secondPage.TotalCount, secondPage.TotalPages));
-        Assert.Equal(new[] { created.Id, other.Id }.Order(),
-            new[] { Assert.Single(firstPage.Items).Id, Assert.Single(secondPage.Items).Id });
+        Assert.Equal((3, 3), (secondPage.TotalCount, secondPage.TotalPages));
+        Assert.Equal(all.Items[1].Id, Assert.Single(secondPage.Items).Id);
 
-        var emailPage = (await client.GetFromJsonAsync<PageResponse<RecipientResponse>>("/api/recipients?pageSize=1"))!;
-        Assert.Equal(1, emailPage.TotalCount);
-        var emailRecipient = Assert.Single(emailPage.Items);
-        Assert.Equal((other.Id, "user@example.com"), (emailRecipient.Id, emailRecipient.Email));
+        var expectedRecipients = new[] { (other.Id, "user@example.com"), (legacy.Id, "legacy@example.com") }
+            .OrderBy(item => item.Id).ToArray();
+        for (var index = 0; index < expectedRecipients.Length; index++)
+        {
+            var emailPage = (await client.GetFromJsonAsync<PageResponse<RecipientResponse>>(
+                $"/api/recipients?pageNumber={index + 1}&pageSize=1"))!;
+            Assert.Equal((2, 2), (emailPage.TotalCount, emailPage.TotalPages));
+            var recipient = Assert.Single(emailPage.Items);
+            Assert.Equal(expectedRecipients[index], (recipient.Id, recipient.Email));
+        }
+
+        var mixedRecipient = (await client.GetFromJsonAsync<RecipientResponse>($"/api/recipients/{other.Id}"))!;
+        Assert.Equal((other.Id, "user@example.com"), (mixedRecipient.Id, mixedRecipient.Email));
+        using var telegramRecipient = await client.GetAsync($"/api/recipients/{created.Id}");
+        Assert.Equal(HttpStatusCode.NotFound, telegramRecipient.StatusCode);
+        using var overflow = await client.GetAsync("/api/recipients?pageNumber=2147483647&pageSize=100");
+        Assert.Equal(HttpStatusCode.BadRequest, overflow.StatusCode);
     }
 
     [PostgresFact]
@@ -99,7 +117,8 @@ public sealed class ContactsApiPostgresTests : PostgresTestBase
         var stored = await client.GetFromJsonAsync<ContactResponse>(path);
         Assert.Equal(new ContactChannelResponse("telegram", "-42"), Assert.Single(stored!.Channels));
         var delivery = await ReadDelivery(original.Id);
-        Assert.Equal(original.Channel, delivery.Channel);
+        Assert.Equal(("email", "EmailMockAgnostic", "user0@example.com"),
+            (delivery.Channel, delivery.Operator, delivery.AddressSnapshot));
         Assert.Equal(Snapshot(original), Snapshot(delivery));
     }
 

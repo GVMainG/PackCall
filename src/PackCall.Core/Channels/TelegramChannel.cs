@@ -7,7 +7,13 @@ namespace PackCall.Core.Channels;
 public sealed class TelegramChannel : IChannel
 {
     public string Name => ContactChannel.Telegram;
-    public int? MaxMessageLength => 4096;
+    public string? ValidateMessage(string text)
+    {
+        const int limit = 4096;
+        return text.EnumerateRunes().Count() > limit
+            ? $"Для {Name} текст сообщения должен содержать не более {limit} символов."
+            : null;
+    }
 
     public string NormalizeAddress(string? address)
     {

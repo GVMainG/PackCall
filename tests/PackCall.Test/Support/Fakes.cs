@@ -116,7 +116,18 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
         TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
 
-    public Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct)
+    public Task<bool> TryUpdateDraftDetailsAsync(Campaign campaign, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!_statuses.TryGetValue(campaign.Id, out var status) || status != CampaignStatus.Draft)
+            return Task.FromResult(false);
+
+        _store[campaign.Id].UpdateDetails(campaign.Name, campaign.MessageText, campaign.UpdatedAt!.Value);
+        UpdateCount++;
+        return Task.FromResult(true);
+    }
+
+    private Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct)
     {
         if (!_store.ContainsKey(campaign.Id))
             throw new KeyNotFoundException($"Кампания {campaign.Id} не найдена.");
@@ -212,12 +223,20 @@ internal sealed class FakeContactRepository : IContactRepository
 {
     public List<Contact> Items { get; } = new();
 
-    public Task<Contact?> GetContactAsync(Guid id, CancellationToken ct) => GetAsync(id, ct);
+    public Task<Contact?> GetContactAsync(Guid id, CancellationToken ct, string? channel = null) =>
+        Task.FromResult(ReadContacts(channel).SingleOrDefault(contact => contact.Id == id));
 
-    public Task<PageResult<Contact>> GetContactsAsync(int pageNumber, int pageSize, CancellationToken ct) =>
-        Task.FromResult(new PageResult<Contact>(
-            Items.OrderBy(contact => contact.Id).Skip((int)Math.Min((pageNumber - 1L) * pageSize, Items.Count))
-                .Take(pageSize).ToList(), Items.Count));
+    public Task<PageResult<Contact>> GetContactsAsync(
+        int pageNumber, int pageSize, CancellationToken ct, string? channel = null)
+    {
+        var contacts = ReadContacts(channel).OrderBy(contact => contact.Id).ToList();
+        var offset = (int)Math.Min((pageNumber - 1L) * pageSize, contacts.Count);
+        return Task.FromResult(new PageResult<Contact>(contacts.Skip(offset).Take(pageSize).ToList(), contacts.Count));
+    }
+
+    private IEnumerable<Contact> ReadContacts(string? channel) => channel is null
+        ? Items
+        : Items.Where(contact => contact.Channels.Any(address => address.Channel == channel));
 
     public Task<Contact> CreateAsync(Contact recipient, CancellationToken ct)
     {
@@ -248,14 +267,6 @@ internal sealed class FakeContactRepository : IContactRepository
         if (existing.Select(c => (c.Channel, c.Address)).Intersect(addresses.Select(c => (c.Channel, c.Address))).Any())
             throw new ContactAddressConflictException();
     }
-
-    public Task<Contact?> GetAsync(Guid id, CancellationToken ct) =>
-        Task.FromResult(Items.FirstOrDefault(recipient => recipient.Id == id));
-
-    public Task<PageResult<Contact>> GetPageAsync(int pageNumber, int pageSize, CancellationToken ct) =>
-        Task.FromResult(new PageResult<Contact>(
-            Items.OrderBy(recipient => recipient.Id).Skip((pageNumber - 1) * pageSize).Take(pageSize).ToList(),
-            Items.Count));
 }
 
 internal sealed class FakeDeliveryRepository : IDeliveryRepository

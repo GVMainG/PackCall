@@ -18,6 +18,7 @@ public sealed class CampaignStartRollbackPostgresTests : PostgresTestBase
 {
     private const string EmailOperator = "EmailMockAgnostic";
     private const string TelegramOperator = "telegram-bot";
+    private const string ExistingDeliveryOperator = "previous-telegram";
     private const string RejectBackfill =
         "ALTER TABLE deliveries ADD CONSTRAINT reject_start_backfill CHECK (operator IS NULL)";
 
@@ -128,8 +129,31 @@ public sealed class CampaignStartRollbackPostgresTests : PostgresTestBase
             start, CampaignStatus.Draft, [(ContactChannel.Email, EmailOperator)], request.Token));
         Assert.Equal(request.Token, error.CancellationToken);
 
-        await AssertRolledBackAsync(db, transaction, id, before);
-        await AssertCanRetryAsync(db, repository, id);
+        if (transaction is null)
+        {
+            await AssertRolledBackAsync(db, transaction, id, before);
+        }
+        else
+        {
+            Assert.Equal(before, await ReadSnapshotAsync(db, id));
+            Assert.Equal(1, await db.Campaigns.Where(campaign => campaign.Id == id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(campaign => campaign.MessageText, "Owner change after cancellation")));
+            var ownerSnapshot = await ReadSnapshotAsync(db, id);
+            await transaction.CommitAsync();
+            await using var observer = CreateContext();
+            var owner = await observer.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id);
+            Assert.Equal(("Owner change", "Owner change after cancellation"), (owner.Name, owner.MessageText));
+            Assert.Equal(ownerSnapshot, await ReadSnapshotAsync(observer, id));
+        }
+
+        Assert.Equal(1, await db.Deliveries.Where(row => row.CampaignId == id && row.Channel == ContactChannel.Telegram)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Operator, ExistingDeliveryOperator)));
+        await AssertCanRetryAsync(db, repository, id, ExistingDeliveryOperator);
+        var afterRetry = await ReadSnapshotAsync(db, id);
+        await using var scope = _provider!.CreateAsyncScope();
+        var repeated = await GetCampaignService(scope).StartCampaignAsync(id, default);
+        Assert.Equal(CampaignStatus.InProgress, repeated.Status);
+        Assert.Equal(afterRetry, await ReadSnapshotAsync(db, id));
     }
 
     private async Task<Guid> CreateDraftAsync()
@@ -194,19 +218,22 @@ public sealed class CampaignStartRollbackPostgresTests : PostgresTestBase
         Assert.Equal(before, await ReadSnapshotAsync(observer, id));
     }
 
-    private static async Task AssertCanRetryAsync(AppDbContext db, CampaignRepository repository, Guid id)
+    private static async Task AssertCanRetryAsync(AppDbContext db, CampaignRepository repository, Guid id,
+        string telegramDeliveryOperator = TelegramOperator)
     {
         var retry = await ReadForStartAsync(db, id);
         Assert.True(await repository.TryStartAsync(retry, CampaignStatus.Draft, [(ContactChannel.Email, EmailOperator)], default));
         var stored = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id);
         Assert.Equal(CampaignStatus.InProgress, stored.Status);
         Assert.NotNull(stored.StartedAt);
+        Assert.Equal([(ContactChannel.Email, EmailOperator), (ContactChannel.Telegram, TelegramOperator)],
+            await repository.GetRoutesAsync(id, default));
         var deliveries = await db.Deliveries.AsNoTracking().Where(row => row.CampaignId == id)
             .OrderBy(row => row.Channel).ToArrayAsync();
         Assert.Collection(deliveries,
             email => Assert.Equal((ContactChannel.Email, EmailOperator, "before@example.com"),
                 (email.Channel, email.Operator, email.AddressSnapshot)),
-            telegram => Assert.Equal((ContactChannel.Telegram, TelegramOperator, "12345"),
+            telegram => Assert.Equal((ContactChannel.Telegram, telegramDeliveryOperator, "12345"),
                 (telegram.Channel, telegram.Operator, telegram.AddressSnapshot)));
     }
 

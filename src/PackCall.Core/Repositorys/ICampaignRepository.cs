@@ -17,7 +17,7 @@ namespace PackCall.Core.Repositorys
         Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
             IReadOnlyList<string> channels, CancellationToken ct,
             IReadOnlyDictionary<string, string>? operators = null);
-        Task<Campaign> UpdateAsync(Campaign campaign, CancellationToken ct);
+        Task<bool> TryUpdateDraftDetailsAsync(Campaign campaign, CancellationToken ct);
         /// <summary>Сохраняет только статус и даты, если статус в БД всё ещё равен ожидаемому.</summary>
         Task<bool> TryUpdateStatusAsync(Campaign campaign, CampaignStatus expectedStatus, CancellationToken ct);
         /// <summary>

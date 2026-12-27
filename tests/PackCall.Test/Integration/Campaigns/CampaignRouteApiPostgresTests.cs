@@ -45,6 +45,13 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
         ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:12345")
     ];
 
+    private static readonly (string Key, string? Value)[] MixedOperators =
+    [
+        .. BothEmails,
+        ("Operators:telegram-bot:Enabled", "true"),
+        ("TELEGRAM_API_BASE_URL", "http://localhost:12345")
+    ];
+
     [PostgresFact]
     public async Task TwoCampaigns_WithDifferentEmailOperators_StoreDifferentKeys()
     {
@@ -70,8 +77,7 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
     [PostgresFact]
     public async Task MixedCampaign_StartPreservesExplicitEmailAndPinsTelegram()
     {
-        await using var app = await StartRouteApiAsync(
-            [.. BothEmails, ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_API_BASE_URL", "http://localhost:12345")]);
+        await using var app = await StartRouteApiAsync(MixedOperators);
         using var client = CreateClient(app);
         await CreateEmailContactAsync();
         await using var scope = _provider!.CreateAsyncScope();
@@ -233,6 +239,136 @@ public sealed class CampaignRouteApiPostgresTests : PostgresTestBase
         var delivery = await db.Deliveries.AsNoTracking().SingleAsync(row => row.CampaignId == id, ct);
         Assert.Equal(("EmailMockAgnostic", "user@example.com"), (delivery.Operator, delivery.AddressSnapshot));
     }
+
+    [PostgresTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConcurrentStartAndPatch_PreservesSnapshotAndReturnsCommittedDetails(bool startFirst)
+    {
+        await using var app = await StartRouteApiAsync(MixedOperators);
+        using var client = CreateClient(app);
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var repository = scope.ServiceProvider.GetRequiredService<ICampaignRepository>();
+        var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+        var contact = await contacts.CreateAsync(Contact.Create(
+            [(ContactChannel.Email, "mixed@example.com"), (ContactChannel.Telegram, "12345")], DateTime.UtcNow), default);
+        var id = await CreateCampaignAsync(client,
+            new[] { new { channel = "email", name = "EmailMockAgnosticHttp" } }, ["email", "telegram"]);
+        await contacts.ReplaceAddressesAsync(contact.Id,
+            [(ContactChannel.Email, "after@example.com"), (ContactChannel.Telegram, "67890")], default);
+
+        using var deadline = new CancellationTokenSource(Timeout);
+        var ct = deadline.Token;
+        var draft = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id, ct);
+        var expectedDeliveries = await ReadRaceDeliveriesAsync(db, id, ct);
+        Assert.Collection(expectedDeliveries,
+            email => Assert.Equal((contact.Id, "email", "EmailMockAgnosticHttp", "mixed@example.com", DeliveryStatus.Waiting),
+                (email.ContactId, email.Channel, email.Operator, email.AddressSnapshot, email.DeliveryStatus)),
+            telegram => Assert.Equal((contact.Id, "telegram", null, "12345", DeliveryStatus.Waiting),
+                (telegram.ContactId, telegram.Channel, telegram.Operator, telegram.AddressSnapshot, telegram.DeliveryStatus)));
+        expectedDeliveries[1].SetOperatorForTest("telegram-bot");
+        const string editedName = "Edited route";
+        const string editedText = "Edited text";
+
+        Campaign? startedByWinner = null;
+        IReadOnlyList<(string Channel, string? Operator)> startedRoutes = [];
+        Guid[] startedContacts = [];
+        string[] startedDeliveries = [];
+        HttpResponseMessage response;
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            var winnerPid = ((NpgsqlConnection)db.Database.GetDbConnection()).ProcessID;
+            Task<HttpResponseMessage> competing;
+            if (startFirst)
+            {
+                await campaigns.StartCampaignAsync(id, ct);
+                startedByWinner = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id, ct);
+                startedRoutes = await repository.GetRoutesAsync(id, ct);
+                startedContacts = await ReadContactIdsAsync();
+                startedDeliveries = (await ReadRaceDeliveriesAsync(db, id, ct)).Select(Snapshot).ToArray();
+                competing = client.PatchAsJsonAsync($"/api/campaigns/{id}", new { name = editedName, messageText = editedText }, ct);
+            }
+            else
+            {
+                await campaigns.UpdateCampaignAsync(id, editedName, editedText, ct);
+                competing = client.PostAsync($"/api/campaigns/{id}/start", null, ct);
+            }
+
+            await WaitForBlockedRequest(winnerPid, competing, ct);
+            await transaction.CommitAsync(ct);
+            response = await competing;
+        }
+
+        using (response)
+        {
+            Assert.Equal(startFirst ? HttpStatusCode.Conflict : HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+            if (startFirst)
+            {
+                Assert.Equal(409, body.GetProperty("status").GetInt32());
+            }
+            else
+            {
+                Assert.Equal("InProgress", body.GetProperty("status").GetString());
+                Assert.Equal(editedName, body.GetProperty("name").GetString());
+                Assert.Equal(editedText, body.GetProperty("messageText").GetString());
+            }
+        }
+
+        var stored = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id, ct);
+        Assert.Equal(CampaignStatus.InProgress, stored.Status);
+        Assert.NotNull(stored.StartedAt);
+        Assert.Equal(draft.CreatedAt, stored.CreatedAt);
+        Assert.Null(stored.CompletedAt);
+        Assert.Equal(startFirst ? draft.Name : editedName, stored.Name);
+        Assert.Equal(startFirst ? draft.MessageText : editedText, stored.MessageText);
+        var storedRoutes = await repository.GetRoutesAsync(id, ct);
+        var storedContacts = await ReadContactIdsAsync();
+        var storedDeliveries = (await ReadRaceDeliveriesAsync(db, id, ct)).Select(Snapshot).ToArray();
+        if (startedByWinner is not null)
+        {
+            Assert.Equal(JsonSerializer.Serialize(startedByWinner), JsonSerializer.Serialize(stored));
+            Assert.Equal(startedRoutes, storedRoutes);
+            Assert.Equal(startedContacts, storedContacts);
+            Assert.Equal(startedDeliveries, storedDeliveries);
+        }
+
+        Assert.Equal([("email", "EmailMockAgnosticHttp"), ("telegram", "telegram-bot")], storedRoutes);
+        Assert.Equal([contact.Id], storedContacts);
+        Assert.Equal(expectedDeliveries.Select(Snapshot), storedDeliveries);
+
+        Task<Guid[]> ReadContactIdsAsync() => db.CampaignContacts.AsNoTracking()
+            .Where(row => row.CampaignId == id).Select(row => row.ContactId).Order().ToArrayAsync(ct);
+    }
+
+    [PostgresFact]
+    public async Task ConcurrentDeleteAndPatch_DeleteWinsAndPatchGetsNotFound()
+    {
+        await using var app = await StartRouteApiAsync(LocalEmail);
+        using var client = CreateClient(app);
+        var id = await CreateCampaignAsync(client);
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        using var deadline = new CancellationTokenSource(Timeout);
+        var ct = deadline.Token;
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var winnerPid = ((NpgsqlConnection)db.Database.GetDbConnection()).ProcessID;
+        Assert.True(await campaigns.DeleteCampaignAsync(id, ct));
+        var competing = client.PatchAsJsonAsync($"/api/campaigns/{id}", new { name = "Deleted route" }, ct);
+        await WaitForBlockedRequest(winnerPid, competing, ct);
+        await transaction.CommitAsync(ct);
+
+        using var response = await competing;
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.False(await db.Campaigns.AsNoTracking().AnyAsync(row => row.Id == id, ct));
+    }
+
+    private static Task<Delivery[]> ReadRaceDeliveriesAsync(AppDbContext db, Guid id, CancellationToken ct) =>
+        db.Deliveries.AsNoTracking().Where(row => row.CampaignId == id).OrderBy(row => row.Channel).ToArrayAsync(ct);
 
     // Регрессия AB-BA deadlock: конкурентные старт незакреплённого черновика и удаление без барьера.
     [PostgresFact]

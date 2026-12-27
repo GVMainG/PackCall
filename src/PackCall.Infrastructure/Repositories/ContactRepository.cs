@@ -73,39 +73,29 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         _ => false
     };
 
-    public Task<Contact?> GetContactAsync(Guid id, CancellationToken ct) =>
-        dbContext.Contacts.AsNoTracking().Include(contact => contact.Channels)
+    public Task<Contact?> GetContactAsync(Guid id, CancellationToken ct, string? channel = null) =>
+        ReadContacts(channel).Include(contact => contact.Channels)
             .SingleOrDefaultAsync(contact => contact.Id == id, ct);
 
-    public async Task<PageResult<Contact>> GetContactsAsync(int pageNumber, int pageSize, CancellationToken ct)
+    public async Task<PageResult<Contact>> GetContactsAsync(
+        int pageNumber, int pageSize, CancellationToken ct, string? channel = null)
     {
-        var query = dbContext.Contacts.AsNoTracking();
+        var query = ReadContacts(channel);
         var totalCount = await query.CountAsync(ct);
         var offset = (pageNumber - 1L) * pageSize;
         if (offset >= totalCount)
             return new PageResult<Contact>([], totalCount);
 
-        var items = await ReadPageItemsAsync(query, (int)offset, pageSize, ct);
+        var items = await query.Include(contact => contact.Channels)
+            .OrderBy(contact => contact.Id).Skip((int)offset).Take(pageSize).ToListAsync(ct);
         return new PageResult<Contact>(items, totalCount);
     }
 
-    public Task<Contact?> GetAsync(Guid id, CancellationToken ct) =>
-        EmailContacts().Include(contact => contact.Channels).SingleOrDefaultAsync(recipient => recipient.Id == id, ct);
-
-    public async Task<PageResult<Contact>> GetPageAsync(int pageNumber, int pageSize, CancellationToken ct)
+    private IQueryable<Contact> ReadContacts(string? channel)
     {
-        var skip = Pagination.GetOffset(pageNumber, pageSize);
-        var query = EmailContacts();
-        var totalCount = await query.CountAsync(ct);
-        var items = await ReadPageItemsAsync(query, skip, pageSize, ct);
-        return new PageResult<Contact>(items, totalCount);
+        var contacts = dbContext.Contacts.AsNoTracking();
+        return channel is null
+            ? contacts
+            : contacts.Where(contact => contact.Channels.Any(address => address.Channel == channel));
     }
-
-    private static Task<List<Contact>> ReadPageItemsAsync(
-        IQueryable<Contact> contacts, int offset, int count, CancellationToken ct) =>
-        contacts.Include(contact => contact.Channels)
-            .OrderBy(contact => contact.Id).Skip(offset).Take(count).ToListAsync(ct);
-
-    private IQueryable<Contact> EmailContacts() =>
-        dbContext.Contacts.AsNoTracking().Where(contact => contact.Channels.Any(channel => channel.Channel == ContactChannel.Email));
 }

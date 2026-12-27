@@ -559,7 +559,7 @@ public class OperatorModuleTests
     private sealed class NamedChannel(string name) : IChannel
     {
         public string Name => name;
-        public int? MaxMessageLength => null;
+        public string? ValidateMessage(string text) => null;
         public string NormalizeAddress(string? address) => address ?? "";
     }
 }

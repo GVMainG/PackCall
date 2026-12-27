@@ -401,13 +401,41 @@ public class CampaignServiceTests
     }
 
     [Fact]
+    public async Task CreateCampaign_InvalidTextRejectsBeforeCallingRepository()
+    {
+        _campaignRepository.OnCreateSnapshot = (_, _, _) => Assert.Fail("Проверка текста должна предшествовать записи.");
+
+        var error = await Assert.ThrowsAsync<CampaignMessageValidationException>(() =>
+            _service.CreateCampaignAsync("Кампания", new string('t', 4096) + "😀", null, [ContactChannel.Telegram], default));
+
+        Assert.Equal("messageText", error.ParamName);
+        Assert.Contains("4096 символов", error.Reason);
+    }
+
+    [Theory]
+    [InlineData(" \t")]
+    [InlineData("te\0xt")]
+    public async Task UpdateCampaign_InvalidTextRejectsEvenWithoutSavedChannels(string messageText)
+    {
+        var campaign = await _campaignRepository.Create(Campaign.Create("Кампания", "Текст"), default);
+
+        var error = await Assert.ThrowsAsync<CampaignMessageValidationException>(() =>
+            _service.UpdateCampaignAsync(campaign.Id, "Новое имя", messageText, default));
+
+        Assert.Equal("messageText", error.ParamName);
+        Assert.Equal("Кампания", campaign.Name);
+        Assert.Equal("Текст", campaign.MessageText);
+        Assert.Equal(0, _campaignRepository.UpdateCount);
+    }
+
+    [Fact]
     public async Task UpdateCampaign_TextOverTelegramLimit_RejectsBeforeSave()
     {
         _deliveryRepository.OnFormSnapshotDeliveries = (_, _) => Task.FromResult(0);
         var id = (await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Telegram], default)).Id;
         var updatesBefore = _campaignRepository.UpdateCount;
 
-        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+        var error = await Assert.ThrowsAsync<CampaignMessageValidationException>(() =>
             _service.UpdateCampaignAsync(id, "Новое имя", new string('t', 4096) + "😀", default));
 
         Assert.Equal("messageText", error.ParamName);

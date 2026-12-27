@@ -17,6 +17,7 @@ public sealed class CampaignService(
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct)
     {
         var (contacts, channelSnapshot, _) = ValidateSelection(contactIds, channels, null, ct);
+        ValidateMessage(messageText, channelSnapshot);
         var campaign = CreateFormingCampaign(name, messageText);
         if (!await campaignRepository.CreateWithSnapshotAsync(campaign, contacts, channelSnapshot, ct))
             throw new CampaignContactsNotFoundException();
@@ -28,6 +29,7 @@ public sealed class CampaignService(
         IReadOnlyList<(string Channel, string Name)>? operators = null)
     {
         var (contacts, channelSnapshot, selectedOperators) = ValidateSelection(contactIds, channels, operators, ct);
+        ValidateMessage(messageText, channelSnapshot);
         var campaign = CreateFormingCampaign(name, messageText);
         try
         {
@@ -111,6 +113,27 @@ public sealed class CampaignService(
         return (selectedContacts, channelSnapshot, selectedOperators);
     }
 
+    private static void ValidateMessage(string messageText, IReadOnlyList<string> channels)
+    {
+        if (!ChannelStorageText.IsValid(messageText, int.MaxValue))
+        {
+            if (string.IsNullOrWhiteSpace(messageText))
+                throw new CampaignMessageValidationException("Укажите текст сообщения.");
+            if (messageText.Contains('\0'))
+                throw new CampaignMessageValidationException("Текст сообщения содержит нулевой символ.");
+            throw new CampaignMessageValidationException("Текст сообщения содержит некорректные символы Unicode.");
+        }
+
+        string? firstFailure = null;
+        foreach (var channel in channels)
+        {
+            var failure = ChannelRegistry.Resolve(channel).ValidateMessage(messageText);
+            firstFailure ??= failure;
+        }
+        if (firstFailure is not null)
+            throw new CampaignMessageValidationException(firstFailure);
+    }
+
     private string? ResolveImplicitOperator(string channel)
     {
         var names = catalog.Routes.Where(route => route.Enabled && route.Channel == channel)
@@ -136,20 +159,16 @@ public sealed class CampaignService(
     public async Task<Campaign> UpdateCampaignAsync(Guid campaignId, string name, string messageText, CancellationToken ct)
     {
         var campaign = await GetRequiredCampaignAsync(campaignId, ct);
-        // Переименование не проверяет старый текст заново; статус и обязательные поля проверяет UpdateDetails.
-        if (campaign.Status == CampaignStatus.Draft && messageText != campaign.MessageText &&
-            !string.IsNullOrWhiteSpace(messageText))
-        {
-            var runeCount = messageText.EnumerateRunes().Count();
-            foreach (var channel in await campaignRepository.GetChannelsAsync(campaignId, ct))
-            {
-                if (ChannelRegistry.Resolve(channel).MaxMessageLength is { } limit && runeCount > limit)
-                    throw new ArgumentException($"Для {channel} текст сообщения должен содержать не более {limit} символов.", nameof(messageText));
-            }
-        }
+        if (campaign.Status == CampaignStatus.Draft && messageText != campaign.MessageText)
+            ValidateMessage(messageText, await campaignRepository.GetChannelsAsync(campaignId, ct));
+
         campaign.UpdateDetails(name, messageText, DateTime.UtcNow);
         ct.ThrowIfCancellationRequested();
-        return await campaignRepository.UpdateAsync(campaign, ct);
+        if (await campaignRepository.TryUpdateDraftDetailsAsync(campaign, ct))
+            return campaign;
+
+        await GetRequiredCampaignAsync(campaignId, ct);
+        throw new DomainException("Статус кампании изменился другим запросом. Повторите операцию.");
     }
 
     public async Task<bool> DeleteCampaignAsync(Guid campaignId, CancellationToken ct)
@@ -268,7 +287,7 @@ public sealed class CampaignService(
     public Task<Contact?> GetRecipientAsync(Guid recipientId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return recipientRepository.GetAsync(recipientId, ct);
+        return recipientRepository.GetContactAsync(recipientId, ct, ContactChannel.Email);
     }
 
     public async Task<Contact> CreateRecipientAsync(string email, CancellationToken ct)
@@ -299,7 +318,8 @@ public sealed class CampaignService(
         ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
         ct.ThrowIfCancellationRequested();
-        return recipientRepository.GetPageAsync(pageNumber, pageSize, ct);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((pageNumber - 1L) * pageSize, int.MaxValue, nameof(pageNumber));
+        return recipientRepository.GetContactsAsync(pageNumber, pageSize, ct, ContactChannel.Email);
     }
 
     public Task<PageResult<Campaign>> GetCampaignsAsync(int pageNumber, int pageSize, CancellationToken ct)

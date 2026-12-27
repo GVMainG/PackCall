@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
 using PackCall.Core.Repositorys;
@@ -8,10 +9,74 @@ using PackCall.Infrastructure;
 
 namespace PackCall.Core.Test;
 
+[Collection("ChannelRegistry")]
 [Trait("Category", "Integration")]
 [Trait("Module", "Campaigns")]
 public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
 {
+    [PostgresTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CoreCreationChecksMessageRulesBeforeWriting(bool snapshotOnly)
+    {
+        var format = new FormatChannel();
+        using var registration = ChannelRegistry.Register(format);
+        await using var scope = _provider!.CreateAsyncScope();
+        var campaigns = GetCampaignService(scope);
+        var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+        var contact = await contacts.CreateAsync(Contact.Create(
+            [(ContactChannel.Telegram, "42"), (ContactChannel.Email, "user@example.com"), (format.Name, "probe")],
+            DateTime.UtcNow), default);
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var telegramBoundary = new string('t', 4095) + "😀";
+        var overBoundary = telegramBoundary + "t";
+        var invalid = new (string Text, string[] Channels, string Reason)[]
+        {
+            (overBoundary, [ContactChannel.Telegram], "4096 символов"),
+            (" \t", [ContactChannel.Email], "Укажите текст"),
+            ("te\0xt", [ContactChannel.Email], "нулевой символ"),
+            ("text" + new string('\uD800', 1), [ContactChannel.Email], "некорректные символы Unicode"),
+            ("text", [format.Name, ContactChannel.Email, format.Name], FormatChannel.InvalidMessage)
+        };
+        foreach (var (messageText, channels, reason) in invalid)
+        {
+            var error = await Assert.ThrowsAsync<CampaignMessageValidationException>(() => CreateAsync(messageText, channels));
+            Assert.Equal("messageText", error.ParamName);
+            Assert.Contains(reason, error.Reason);
+            await AssertEmptyCampaigns(db);
+        }
+        Assert.Equal(1, format.ValidationCount);
+
+        var valid = new (string Text, string[] Channels)[]
+        {
+            (telegramBoundary, [ContactChannel.Telegram]),
+            (overBoundary, [ContactChannel.Email]),
+            ("[text] " + overBoundary, [format.Name, ContactChannel.Email, format.Name])
+        };
+        foreach (var (messageText, channels) in valid)
+        {
+            var id = await CreateAsync(messageText, channels);
+            var campaign = await db.Campaigns.AsNoTracking().SingleAsync(row => row.Id == id);
+            Assert.Equal(messageText, campaign.MessageText);
+            Assert.Equal(snapshotOnly ? CampaignStatus.Forming : CampaignStatus.Draft, campaign.Status);
+            Assert.Equal(contact.Id, await db.CampaignContacts.Where(row => row.CampaignId == id)
+                .Select(row => row.ContactId).SingleAsync());
+            var expectedChannels = channels.Distinct().Order(StringComparer.Ordinal).ToArray();
+            var storedChannels = await db.CampaignChannels.Where(row => row.CampaignId == id).Select(row => row.Channel).ToArrayAsync();
+            Assert.Equal(expectedChannels, storedChannels.Order(StringComparer.Ordinal));
+            var deliveries = await db.Deliveries.AsNoTracking().Where(row => row.CampaignId == id).ToArrayAsync();
+            Assert.Equal(snapshotOnly ? [] : expectedChannels, deliveries.Select(row => row.Channel).Order(StringComparer.Ordinal));
+            Assert.All(deliveries, row => Assert.Equal(contact.Id, row.ContactId));
+        }
+        Assert.Equal(2, format.ValidationCount);
+
+        async Task<Guid> CreateAsync(string messageText, string[] channels) =>
+            snapshotOnly
+                ? await campaigns.CreateCampaignSnapshotAsync("Test", messageText, [contact.Id], channels, default)
+                : (await campaigns.CreateCampaignAsync("Test", messageText, [contact.Id], channels, default)).Id;
+    }
+
     [PostgresFact]
     public async Task AllContactsSnapshotSurvivesNewContactAndAddressReplacement()
     {

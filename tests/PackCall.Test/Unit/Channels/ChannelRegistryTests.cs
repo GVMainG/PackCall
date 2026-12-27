@@ -40,6 +40,38 @@ public sealed class ChannelRegistryTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData(" \t")]
+    [InlineData("probe\0channel")]
+    [InlineData("123456789012345678901234567890123")]
+    public void RegisterRejectsInvalidNameWithoutChangingRegistry(string name)
+    {
+        var original = ChannelRegistry.Names;
+        Assert.Throws<InvalidOperationException>(() => ChannelRegistry.Register(new ProbeChannel(name)));
+        Assert.Equal(original, ChannelRegistry.Names);
+    }
+
+    [Fact]
+    public void RegisterCountsUnicodeScalars()
+    {
+        var name = new string('x', 31) + "🚀";
+        var probe = new ProbeChannel(name);
+        using var registration = ChannelRegistry.Register(probe);
+
+        Assert.Same(probe, ChannelRegistry.Resolve(name));
+        Assert.Throws<InvalidOperationException>(() => ChannelRegistry.Register(new ProbeChannel(name + "x")));
+    }
+
+    [Fact]
+    public void RegisterRejectsMalformedUtf16WithoutChangingRegistry()
+    {
+        var original = ChannelRegistry.Names;
+        var name = new string('\uD800', 1);
+        Assert.Throws<InvalidOperationException>(() => ChannelRegistry.Register(new ProbeChannel(name)));
+        Assert.Equal(original, ChannelRegistry.Names);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void StaleRegistrationDoesNotRemoveReRegisteredChannel(bool reuseInstance)
@@ -73,9 +105,12 @@ public sealed class ChannelRegistryTests
         Assert.Throws<ContactValidationException>(() => new TelegramChannel().NormalizeAddress(address));
 
     [Fact]
-    public void MessageLimitsArePerChannel()
+    public void MessageRulesArePerChannel()
     {
-        Assert.Null(new EmailChannel().MaxMessageLength);
-        Assert.Equal(4096, new TelegramChannel().MaxMessageLength);
+        var boundary = new string('t', 4095) + "😀";
+        var telegram = new TelegramChannel();
+        Assert.Null(telegram.ValidateMessage(boundary));
+        Assert.Contains("4096 символов", telegram.ValidateMessage(boundary + "t"));
+        Assert.Null(new EmailChannel().ValidateMessage(boundary + "t"));
     }
 }

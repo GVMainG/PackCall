@@ -29,10 +29,7 @@ public static class ChannelRegistry
     {
         lock (Gate)
         {
-            var name = channel.Name;
-            if (!Discovered().TryAdd(name, channel))
-                throw new InvalidOperationException($"Канал '{name}' уже зарегистрирован.");
-            return new Registration(name);
+            return new Registration(Add(Discovered(), channel));
         }
     }
 
@@ -47,12 +44,20 @@ public static class ChannelRegistry
             if (type.IsAbstract || type.IsInterface || !typeof(IChannel).IsAssignableFrom(type) ||
                 type.GetConstructor(Type.EmptyTypes) is null)
                 continue;
-            var channel = (IChannel)Activator.CreateInstance(type)!;
-            if (!discovered.TryAdd(channel.Name, channel))
-                throw new InvalidOperationException($"Канал '{channel.Name}' уже зарегистрирован.");
+            Add(discovered, (IChannel)Activator.CreateInstance(type)!);
         }
         _channels = discovered;
         return discovered;
+    }
+
+    private static string Add(Dictionary<string, IChannel> channels, IChannel channel)
+    {
+        var name = channel.Name;
+        if (!ChannelStorageText.IsValid(name, 32))
+            throw new InvalidOperationException("Имя канала должно содержать от 1 до 32 корректных символов Unicode, включая непробельный символ. U+0000 запрещён.");
+        if (!channels.TryAdd(name, channel))
+            throw new InvalidOperationException($"Канал '{name}' уже зарегистрирован.");
+        return name;
     }
 
     private sealed class Registration(string? name) : IDisposable

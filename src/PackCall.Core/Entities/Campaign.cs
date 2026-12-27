@@ -43,7 +43,8 @@ public sealed class Campaign
             throw new InvalidOperationException("Редактировать можно только кампанию в статусе черновика.");
 
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        ArgumentException.ThrowIfNullOrWhiteSpace(messageText);
+        if (messageText != MessageText)
+            ArgumentException.ThrowIfNullOrWhiteSpace(messageText);
 
         Name = name;
         MessageText = messageText;
