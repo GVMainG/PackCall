@@ -2,7 +2,7 @@ import subprocess as sp,json
 from pathlib import Path
 out=Path('_bmad-output/implementation-artifacts/story-2-1-worker')
 out.mkdir(parents=True, exist_ok=True)
-args=['docker','compose','-p','packcall-w21-failure','-f','docker-compose.yml','-f',str(Path(__file__).parent/'compose.failure.yml'),'up','-d']
+args=['docker','compose','-p','packcall-w21-failure','-f','docker-compose.test.yml','-f',str(Path(__file__).parent/'compose.failure.yml'),'up','-d']
 r=sp.run(args,capture_output=True,text=True,encoding='utf-8');assert r.returncode!=0
 states={}
 for app in ['api','worker','migrator']:

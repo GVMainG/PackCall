@@ -3,24 +3,19 @@
   <PropertyGroup Label="Globals">
     <ProjectVersion>2.1</ProjectVersion>
     <DockerTargetOS>Linux</DockerTargetOS>
-    <DockerComposeEnvFilePath>docker-compose.test-http.env</DockerComposeEnvFilePath>
+    <DockerComposeBaseFilePath>docker-compose.test.yml</DockerComposeBaseFilePath>
+    <DockerComposeEnvFilePath>docker-compose.env</DockerComposeEnvFilePath>
     <DockerComposeProjectName>packcall-test-vs</DockerComposeProjectName>
-    <AdditionalComposeFilePaths>docker-compose.test.yml;docker-compose.test-http.yml;docker-compose.test-telegram.yml</AdditionalComposeFilePaths>
     <DependencyAwareStart>true</DependencyAwareStart>
     <ProjectGuid>81dded9d-158b-e303-5f62-77a2896d2a5a</ProjectGuid>
   </PropertyGroup>
   <ItemGroup>
     <None Include="docker-compose.override.yml">
-      <DependentUpon>docker-compose.yml</DependentUpon>
+      <DependentUpon>docker-compose.test.yml</DependentUpon>
     </None>
-    <None Include="docker-compose.yml" />
     <None Include="docker-compose.test.yml" />
-    <None Include="docker-compose.test-http.yml" />
-    <None Include="docker-compose.test-telegram.yml" />
     <None Include="docker-compose.prod.yml" />
-    <None Include="docker-compose.prod-telegram.yml" />
     <None Include="docker-compose.env" />
-    <None Include="docker-compose.test-http.env" />
     <None Include=".dockerignore" />
   </ItemGroup>
 </Project>

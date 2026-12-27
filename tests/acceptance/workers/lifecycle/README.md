@@ -1,6 +1,6 @@
 # Приёмка Worker 2.1
 
-Запускать из корня PackCall в Windows/PowerShell. Требуются Python 3.11+ (только стандартная библиотека), .NET SDK с поддержкой net10.0, Docker Desktop с Linux containers и Docker Compose v2. Нужны доступ к NuGet/registry и свободный localhost:55432. Сценарии выполняются последовательно.
+Запускать из корня PackCall в Windows/PowerShell. Требуются Python 3.11+ (только стандартная библиотека), .NET SDK с поддержкой net10.0, Docker Desktop с Linux containers и Docker Compose v2. Нужны доступ к NuGet/registry и свободный localhost:55432. Тестовый файл публикует стабильные порты 8080 (API) и 8081 (панель): освободите их или задайте `PACKCALL_API_PORT=0`/`PACKCALL_UI_PORT=0`. Сценарии выполняются последовательно.
 
 Используются только отдельные проекты/контейнеры `packcall-w21`, `packcall-w21-failure`, `packcall-w21-testdb`, `w21-*`. Не подключайте рабочие данные: lifecycle очищает campaigns/deliveries/journal тестового стенда; startup пересоздаёт только тестовые БД w21empty/w21await и временно меняет migration history в тестовой БД. Стандартные Compose credentials должны оставаться тестовыми значениями packcall.
 
@@ -22,8 +22,8 @@ TEST_OPERATOR_TIMEOUT_SECONDS=5
 
 ```powershell
 docker run -d --name packcall-w21-testdb -e POSTGRES_PASSWORD=w21test -p 127.0.0.1:55432:5432 postgres:18.6-alpine3.24
-docker compose -p packcall-w21 -f docker-compose.yml -f docker-compose.test.yml -f tests/acceptance/workers/lifecycle/compose.acceptance.yml up --build -d
-docker compose -p packcall-w21 -f docker-compose.yml -f docker-compose.test.yml stop packcall.worker
+docker compose -p packcall-w21 -f docker-compose.test.yml -f tests/acceptance/workers/lifecycle/compose.acceptance.yml up --build -d
+docker compose -p packcall-w21 -f docker-compose.test.yml stop packcall.worker
 # Для lifecycle нужно ровно 1000 синтетических контактов с email в свежей БД:
 Get-Content -Raw scripts/performance/sql/seed.sql | docker exec -i packcall-w21-packcall.db-1 psql -U packcall -d packcall -v ON_ERROR_STOP=1 -v count=1000
 python tests/acceptance/workers/lifecycle/configuration.py

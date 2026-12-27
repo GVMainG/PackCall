@@ -1,4 +1,3 @@
-services:
-  packcall.api:
-    ports:
-      - "127.0.0.1::8080"
+# Приёмочный overlay lifecycle: порт API уже опубликован в docker-compose.test.yml
+# (стабильный 8080 или PACKCALL_API_PORT=0); дополнительных публикаций не добавляет.
+services: {}

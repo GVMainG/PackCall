@@ -1,11 +1,11 @@
+# Служебный файл отладки Visual Studio: не файл развёртывания.
+# CLI-запуск test/prod выполняется явными -f без этого файла; стабильный порт API уже в docker-compose.test.yml.
 services:
   packcall.api:
     environment:
+      # Development включает Swagger/OpenAPI при отладке из Visual Studio.
       ASPNETCORE_ENVIRONMENT: Development
-      ASPNETCORE_HTTP_PORTS: 8080
-    ports:
-      - "8080:8080"
-
   packcall.db:
+    # Прямой доступ к БД с хоста для отладки.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"

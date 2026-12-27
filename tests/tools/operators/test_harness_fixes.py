@@ -2,6 +2,8 @@
 import copy, json, os, pathlib, runpy, subprocess, tempfile, unittest
 from unittest.mock import patch
 
+from test_compose_profiles import test_profile, prod_profile
+
 ROOT=pathlib.Path(__file__).resolve().parents[3]
 PREFLIGHT=ROOT/'tests/acceptance/operators/preflight.py'
 MAIN=ROOT/'tests/acceptance/operators/run.py'
@@ -10,19 +12,7 @@ VERIFY=ROOT/'tests/acceptance/workers/coordination/verify.py'
 class HarnessFixes(unittest.TestCase):
     def test_preflight_applicable_configuration(self):
         validate=runpy.run_path(str(PREFLIGHT))['validate']
-        values=dict(PACKCALL_ENVIRONMENT='test',
-                    Operators__email__EmailMockAgnostic__Enabled='true',
-                    Operators__email__EmailMockAgnostic__SimulateErrors='false',
-                    Operators__email__EmailMockAgnosticHttp__Enabled='true',
-                    Operators__email__EmailMockAgnosticHttp__SimulateErrors='false',
-                    Operators__email__EmailMockAgnosticHttp__Url='http://packcall.test-email-operator:8000',
-                    Operators__email__EmailMockAgnosticHttp__TimeoutSeconds='5')
-        services={name:dict(environment=copy.deepcopy(values)) for name in ['packcall.api','packcall.worker']}
-        services['packcall.migrator']=dict(environment=dict(PACKCALL_ENVIRONMENT='test'))
-        services['packcall.api'].update(ports=[{'host_ip':'127.0.0.1','target':8080}],networks={'default':None,'edge':None})
-        services['packcall.worker'].update(networks={'default':None},depends_on={'packcall.test-email-operator':{'condition':'service_healthy'}})
-        services['packcall.test-email-operator']={'networks':{'default':None}}
-        networks={'default':{'internal':True},'edge':{'internal':False}}
+        services,networks=test_profile()
         validate(services,networks)
         for key,value in [('Operators__email__EmailMockAgnostic__SimulateErrors','garbage'),('Operators__email__EmailMockAgnosticHttp__Url',''),('Operators__email__EmailMockAgnosticHttp__Url','http://user:secret@operator'),('Operators__email__EmailMockAgnosticHttp__TimeoutSeconds',''),('Operators__email__EmailMockAgnosticHttp__TimeoutSeconds','NaN'),('Operators__email__EmailMockAgnosticHttp__TimeoutSeconds','0'),('Operators__email__EmailMockAgnosticHttp__TimeoutSeconds','31')]:
             candidate=copy.deepcopy(services)
@@ -41,19 +31,17 @@ class HarnessFixes(unittest.TestCase):
 
     def test_preflight_prod_configuration(self):
         validate=runpy.run_path(str(PREFLIGHT))['validate']
-        prod={'PACKCALL_ENVIRONMENT':'prod','Operators__telegram__telegram-bot__Enabled':'true','TELEGRAM_TEST_CHAT_ID':'12345'}
-        services={'packcall.api':dict(environment=dict(prod),ports=[{'host_ip':'127.0.0.1','target':8080}]),
-                  'packcall.worker':dict(environment=dict(prod,TELEGRAM_BOT_TOKEN='123:marker')),
-                  'packcall.migrator':dict(environment=dict(PACKCALL_ENVIRONMENT='prod'))}
-        validate(services)
+        services,networks=prod_profile(enabled=True)
+        validate(services,networks)
+        validate(prod_profile()[0],prod_profile()[1])
         candidate=copy.deepcopy(services);candidate['packcall.api']['environment']['TELEGRAM_BOT_TOKEN']='123:marker'
-        with self.assertRaises(ValueError):validate(candidate)
+        with self.assertRaises(ValueError):validate(candidate,networks)
         candidate=copy.deepcopy(services);candidate['packcall.worker']['environment']['TEST_SENDER_MODE']='inprocess'
-        with self.assertRaises(ValueError):validate(candidate)
+        with self.assertRaises(ValueError):validate(candidate,networks)
         candidate=copy.deepcopy(services);candidate['packcall.migrator']['environment']['PACKCALL_ENVIRONMENT']='test'
-        with self.assertRaises(ValueError):validate(candidate)
+        with self.assertRaises(ValueError):validate(candidate,networks)
         candidate=copy.deepcopy(services);candidate['packcall.worker']['environment']['Operators__telegram__telegram-bot__Enabled']='false'
-        with self.assertRaises(ValueError):validate(candidate)
+        with self.assertRaises(ValueError):validate(candidate,networks)
 
     def test_failed_attempt_replaces_latest_and_persists_error(self):
         with tempfile.TemporaryDirectory() as directory, patch('subprocess.run',return_value=subprocess.CompletedProcess([],1,'','controlled failure')):

@@ -21,6 +21,9 @@ GET {{baseUrl}}/api/campaigns?pageNumber=1&pageSize=20
 ### Каналы, поддерживаемые моделью
 GET {{baseUrl}}/api/channels
 
+### Включённые операторы (пары канал/имя)
+GET {{baseUrl}}/api/operators
+
 ### Кампания со статистикой
 GET {{baseUrl}}/api/campaigns/{{campaignId}}
 

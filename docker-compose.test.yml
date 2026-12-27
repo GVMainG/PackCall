@@ -1,25 +1,143 @@
 name: packcall-test
 
-# Тестовый проект: PACKCALL_ENVIRONMENT=test и canonical-настройки локального Email только у Api/Worker.
+# Полный тестовый стенд PackCall: БД, миграции, API, Worker, оба эмулятора и веб-панель.
+# Самодостаточный файл: docker compose -f docker-compose.test.yml up -d --build (env-файл не нужен).
+# Окружение зашито (PACKCALL_ENVIRONMENT=test); реальный токен и внешний Bot API в test запрещены кодом.
+# Сетевая изоляция ADR 0009: default internal, edge только у Api и Ui; отправочные сервисы без внешнего маршрута.
+
+# Общие настройки Api и Worker: окружение, строка подключения и canonical-секции операторов.
+x-packcall-test-environment: &test-environment
+  # Окружение хоста: только test (страж PackCallEnvironment останавливает запуск при другом значении).
+  PACKCALL_ENVIRONMENT: test
+  # Строка подключения к БД проекта; POSTGRES_DB/USER/PASSWORD — реквизиты (по умолчанию packcall).
+  ConnectionStrings__Postgres: &test-connection-string Host=packcall.db;Port=5432;Database=${POSTGRES_DB:-packcall};Username=${POSTGRES_USER:-packcall};Password=${POSTGRES_PASSWORD:-packcall}
+  # Локальный Email-оператор: Enabled — true/false; SimulateErrors — true/false (имитация отказов доставок).
+  Operators__email__EmailMockAgnostic__Enabled: "true"
+  Operators__email__EmailMockAgnostic__SimulateErrors: ${TEST_SIMULATE_ERRORS:-false}
+  # HTTP Email-оператор: Url — адрес эмулятора; TimeoutSeconds — число секунд (0 < значение <= 30).
+  Operators__email__EmailMockAgnosticHttp__Enabled: "true"
+  Operators__email__EmailMockAgnosticHttp__SimulateErrors: ${TEST_SIMULATE_ERRORS:-false}
+  Operators__email__EmailMockAgnosticHttp__Url: ${TEST_OPERATOR_URL:-http://packcall.test-email-operator:8000}
+  Operators__email__EmailMockAgnosticHttp__TimeoutSeconds: ${TEST_OPERATOR_TIMEOUT_SECONDS:-5}
+  # Telegram fake: Enabled — true; адрес эмулятора фиксирован, реальный Bot API и токен в test запрещены.
+  Operators__telegram__telegram-bot__Enabled: "true"
+  TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
+
 services:
   packcall.api:
-    environment: &packcall-test-environment
-      PACKCALL_ENVIRONMENT: test
-      Operators__email__EmailMockAgnostic__Enabled: "true"
-      Operators__email__EmailMockAgnostic__SimulateErrors: ${TEST_SIMULATE_ERRORS:-false}
-    # Docker не публикует порты на internal-сети; edge даёт доступ к API с хоста. Api не отправляет доставки (INV-3 про Worker).
+    # DOCKER_REGISTRY — необязательный префикс реестра образов; пустое значение = локальные имена.
+    image: ${DOCKER_REGISTRY:-}packcallapi
+    build:
+      context: .
+      dockerfile: src/PackCall.Api/Dockerfile
+    environment:
+      <<: *test-environment
+      # HTTP-порт API внутри контейнера (фиксированный).
+      ASPNETCORE_HTTP_PORTS: 8080
+    # Стабильный loopback-порт API: PACKCALL_API_PORT — число (по умолчанию 8080); 0 = случайный свободный порт.
+    ports: ["127.0.0.1:${PACKCALL_API_PORT:-8080}:8080"]
+    # Docker не публикует порты на internal-сети; edge даёт доступ с хоста. Api доставки не отправляет (INV-3 про Worker).
     networks: [default, edge]
+    depends_on:
+      packcall.migrator:
+        condition: service_completed_successfully
+    stop_grace_period: 40s
+
   packcall.worker:
-    environment:
-      <<: *packcall-test-environment
+    image: ${DOCKER_REGISTRY:-}packcallworker
+    build:
+      context: .
+      dockerfile: src/PackCall.Worker/Dockerfile
+    environment: *test-environment
+    depends_on:
+      packcall.migrator:
+        condition: service_completed_successfully
+      packcall.test-email-operator:
+        condition: service_healthy
+      packcall.test-telegram:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 40s
+
   packcall.migrator:
+    image: ${DOCKER_REGISTRY:-}packcallmigrator
+    build:
+      context: .
+      dockerfile: src/PackCall.Migrator/Dockerfile
+    # Migrator получает только окружение и строку подключения: настройки операторов ему не передаются.
     environment:
       PACKCALL_ENVIRONMENT: test
+      ConnectionStrings__Postgres: *test-connection-string
+    depends_on:
+      packcall.db:
+        condition: service_healthy
+    restart: "no"
 
-# Сетевая изоляция test-отправки (решение 4Б, ADR 0009): у отправочных сервисов нет внешнего маршрута.
-# Published-порт API доступен с хоста через edge; SDK-тесту run.py внешний NuGet даёт отдельный bridge.
+  packcall.db:
+    image: postgres:18.6-alpine3.24
+    environment:
+      # Имя БД, пользователь и пароль PostgreSQL; значения по умолчанию packcall.
+      POSTGRES_DB: ${POSTGRES_DB:-packcall}
+      POSTGRES_USER: ${POSTGRES_USER:-packcall}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-packcall}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    volumes:
+      - packcall-postgres-data:/var/lib/postgresql
+    restart: unless-stopped
+
+  packcall.test-email-operator:
+    # Эмулятор HTTP Email-оператора: принимает POST /v1/email/send, ничего не сохраняет на диск.
+    image: ${DOCKER_REGISTRY:-}packcalltestemailoperator
+    build:
+      context: ./tests/Emulators/Email
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    stop_grace_period: 40s
+
+  packcall.test-telegram:
+    # Эмулятор Telegram Bot API: только /botpackcall-fake/sendMessage и /healthz, без внешнего маршрута.
+    image: python:3.12.10-slim
+    command: ["python", "-B", "/tests/Emulators/Telegram/emulator.py"]
+    environment:
+      # Профиль квот эмулятора: free или paid.
+      TELEGRAM_MOCK_PROFILE: ${TELEGRAM_MOCK_PROFILE:-free}
+    volumes:
+      - ./tests:/tests:ro
+    read_only: true
+    user: "10001:10001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
+  packcall.ui:
+    # Веб-панель: статический Caddy с прокси /api/* в packcall.api:8080; предметных настроек нет.
+    image: caddy:2.10.2-alpine
+    # Стабильный loopback-порт панели: PACKCALL_UI_PORT — число (по умолчанию 8081); 0 = случайный свободный порт.
+    ports: ["127.0.0.1:${PACKCALL_UI_PORT:-8081}:80"]
+    volumes:
+      - ./src/PackCall.Ui:/srv:ro
+      - ./src/PackCall.Ui/Caddyfile:/etc/caddy/Caddyfile:ro
+    # Панель на edge вместе с Api: доступ с хоста без подключения к internal-сети отправки.
+    networks: [edge]
+    depends_on: [packcall.api]
+    restart: unless-stopped
+
 networks:
   default:
     internal: true
   edge:
     internal: false
+
+volumes:
+  packcall-postgres-data:
