@@ -36,6 +36,7 @@ WORKER_STARTED = re.compile(
     re.MULTILINE,
 )
 CANARY_EMAIL = re.compile(rb"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+PROFILE_COUNTS = {"small-http": 30, "windows-http-300k": 300_000, "windows-http-1m": 1_000_000}
 
 
 def campaign_request(baseline_beta2):
@@ -195,9 +196,14 @@ def run(args, fault=None, *, product_root=REPO, enabled=True, images=None, laten
                     time.sleep(.25)
             seed = "seed_beta2.sql" if baseline_beta2 else "seed.sql"
             sql((ROOT/"sql"/seed).read_text(),count=args.count)
-            formation_timeout = 900 if not baseline_beta2 and args.profile == "windows-http-300k" else 180
-            campaign = api("campaigns", campaign_request(baseline_beta2), timeout=formation_timeout)
-            manifest["campaign_id"]=campaign["id"]
+            if args.profile == "windows-http-1m":
+                campaign_id = str(uuid.uuid4())
+                sql((ROOT/"sql/seed_campaign.sql").read_text(), cid=campaign_id)
+                manifest["campaign_id"] = campaign_id
+            else:
+                formation_timeout = 900 if not baseline_beta2 and args.profile == "windows-http-300k" else 180
+                campaign = api("campaigns", campaign_request(baseline_beta2), timeout=formation_timeout)
+                manifest["campaign_id"] = campaign["id"]
             initial=snapshot()
             if initial != dict(campaign_status=0,campaigns=1,total=args.count,waiting=args.count,in_progress=0,sent=0,failed=0): raise CollectionError("preparation_mismatch")
             if not baseline_beta2:
@@ -294,6 +300,7 @@ def run(args, fault=None, *, product_root=REPO, enabled=True, images=None, laten
             progress=time.monotonic(); last=-1
             previous_poll = None
             next_poll = time.monotonic()
+            next_checkpoint = 100_000
             while True:
                 if digest(json.loads((output/"profile.json").read_text()))!=profile_hash: raise CollectionError("profile_changed")
                 if collector_failure.is_set(): raise CollectionError("collector_failed")
@@ -304,6 +311,10 @@ def run(args, fault=None, *, product_root=REPO, enabled=True, images=None, laten
                 response_s = time.monotonic() - epoch
                 poll = {"request_s": request_s, "response_s": response_s, "sent": current["sent"],
                         "campaign_status": current["campaign_status"], "response_utc": utc()}
+                if args.profile == "windows-http-1m" and current["sent"] >= next_checkpoint:
+                    with (output / "checkpoint-observations.jsonl").open("a", encoding="utf-8") as stream:
+                        stream.write(json.dumps(poll) + "\n")
+                    next_checkpoint = (current["sent"] // 100_000 + 1) * 100_000
                 if terminal!=last: last=terminal; progress=time.monotonic()
                 if (output/"stop-request.json").exists(): raise KeyboardInterrupt
                 if (current["sent"] if protocol is not None else terminal)==args.count and current["campaign_status"]==2:
@@ -335,10 +346,26 @@ def run(args, fault=None, *, product_root=REPO, enabled=True, images=None, laten
             journal=json.loads(sql("SELECT json_build_object('capture_entries',count(*) FILTER(WHERE previous_status=0 AND new_status=1),'terminal_entries',count(*) FILTER(WHERE new_status IN(-1,2)),'release_entries',count(*) FILTER(WHERE previous_status=1 AND new_status=0)) FROM delivery_status_journal WHERE campaign_id=:'cid'::uuid;",cid=manifest["campaign_id"]))
             sidecar("final-journal.json", journal)
             repeat_sql = (ROOT/"sql/repeat_captures.sql").read_text()
-            if protocol is not None:
+            if protocol is not None or args.profile == "windows-http-1m":
                 repeat_sql = repeat_sql.replace("'500ms'", "'30s'")
             repeat=json.loads(sql(repeat_sql,campaign_id=manifest["campaign_id"]))
             sidecar("repeat-captures.json", repeat)
+            if args.profile == "windows-http-1m":
+                checkpoints = json.loads(sql("""
+                    WITH sent AS (
+                        SELECT delivery_id, occurred_at, row_number() OVER (ORDER BY occurred_at, id) AS sent_count
+                        FROM delivery_status_journal
+                        WHERE campaign_id = :'cid'::uuid AND new_status = 2
+                    )
+                    SELECT json_build_object(
+                        'rows', count(*),
+                        'unique_deliveries', count(DISTINCT delivery_id),
+                        'checkpoints', COALESCE(json_agg(json_build_object(
+                            'sent', sent_count, 'occurred_at', occurred_at) ORDER BY sent_count)
+                            FILTER (WHERE sent_count % 100000 = 0), '[]'::json)
+                    ) FROM sent;
+                    """, cid=manifest["campaign_id"]))
+                sidecar("delivery-checkpoints.json", checkpoints)
             if protocol is not None:
                 rows = json.loads(sql("""
                     SELECT json_agg(row_to_json(per_worker) ORDER BY worker_id) FROM (
@@ -400,12 +427,14 @@ def run(args, fault=None, *, product_root=REPO, enabled=True, images=None, laten
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--profile",choices=["windows-http-300k","small-http"],default="windows-http-300k")
+    parser.add_argument("--profile", choices=PROFILE_COUNTS, default="windows-http-300k")
     parser.add_argument("--count",type=int)
     parser.add_argument("--workers",type=int,choices=[1,2],default=1)
     parser.add_argument("--output",default="artifacts/performance")
     parser.add_argument("--prepare-only",action="store_true")
     args=parser.parse_args()
-    args.count=args.count if args.count is not None else 300000 if args.profile=="windows-http-300k" else 30
-    if args.count<1 or args.profile=="windows-http-300k" and args.count!=300000: parser.error("invalid count for profile")
+    default_count = PROFILE_COUNTS[args.profile]
+    args.count = default_count if args.count is None else args.count
+    if args.count < 1 or (args.profile != "small-http" and args.count != default_count):
+        parser.error("invalid count for profile")
     run(args)

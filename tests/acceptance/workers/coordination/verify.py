@@ -1,5 +1,5 @@
 """Run after run.py; records all regression/build/publish gates against its isolated DB."""
-import json, os, pathlib, subprocess as sp, time, xml.etree.ElementTree as ET
+import json, os, pathlib, subprocess as sp, sys, time, xml.etree.ElementTree as ET
 out=pathlib.Path(os.environ.get('W22_OUTPUT','_bmad-output/implementation-artifacts/story-2-2-workers'))
 run=pathlib.Path((out/'latest-run.txt').read_text())
 acceptance=json.loads((run/'results.json').read_text())
@@ -26,11 +26,19 @@ try:
         if ready.returncode==0:break
         if time.monotonic()>=deadline:raise TimeoutError('Saved PostgreSQL readiness timed out')
         time.sleep(.1)
-    port_result=execute(['docker','port',project+'-db-1','5432/tcp'],120)
-    port_result.check_returncode()
-    port=port_result.stdout.strip().split(':')[-1]
-    os.environ['PACKCALL_TEST_POSTGRES']=f'Host=127.0.0.1;Port={port};Database=acceptance;Username=acceptance;Password=acceptance'
-    commands=[['dotnet','test','tests/PackCall.Test/PackCall.Test.csproj','--logger','trx;LogFileName=regression.trx','--results-directory',str(run/'test-results')]]
+    reports=run/'test-results'
+    reports.mkdir(exist_ok=True)
+    connection='Host=db;Database=acceptance;Username=acceptance;Password=acceptance;Pooling=false'
+    commands=[[
+        'docker','run','--rm','--network',project+'_default','-w','/work',
+        '-e',f'PACKCALL_TEST_POSTGRES={connection}',
+        '--mount',f'type=bind,source={pathlib.Path.cwd()},target=/source,readonly',
+        '--mount',f'type=bind,source={reports.resolve()},target=/results',
+        'mcr.microsoft.com/dotnet/sdk:10.0','sh','-ec',
+        'tar -C /source --exclude=bin --exclude=obj -cf /tmp/source.tar config src tests; '
+        'tar -xf /tmp/source.tar; '
+        "dotnet test tests/PackCall.Test --logger 'trx;LogFileName=regression.trx' --results-directory /results",
+    ]]
     for role in ['Api','Worker','Migrator']:
         path=f'src/PackCall.{role}/PackCall.{role}.csproj'
         commands += [['dotnet','build',path,'-c','Release'], ['dotnet','publish',path,'-c','Release','-o',str(run/'publish'/role),'/p:UseAppHost=false']]
@@ -43,7 +51,9 @@ try:
         (run/'gates.json').write_text(json.dumps(results,indent=2))
         assert p.returncode==0,args
         if i==0:
-            tree=ET.parse(run/'test-results/regression.trx')
+            report=reports/'regression.trx'
+            execute([sys.executable,'scripts/ci/check_trx.py','--forbid-skipped',str(report)]).check_returncode()
+            tree=ET.parse(report)
             counters=tree.find('.//{*}Counters').attrib
             assert counters['total']==counters['passed'] and int(counters.get('notExecuted','0'))==0,counters
             (run/'test-counters.json').write_text(json.dumps(counters,indent=2))

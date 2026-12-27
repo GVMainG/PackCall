@@ -5,8 +5,8 @@ if json.loads((RUN/'results.json').read_text()).get('status')!='passed':
 entries=[json.loads(x) for x in (RUN/'commands.jsonl').read_text(encoding='utf-8').splitlines()]
 project=next(x['args'][x['args'].index('-p')+1] for x in entries if '-p' in x['args'] and any('packcall-b11-http-' in a for a in x['args']))
 name=project+'-packcall.test-email-operator-1'
-def cmd(*args,input=None,capture=False):
- r=sp.run(['docker',*args],input=input,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=35)
+def cmd(*args,input=None,capture=False,timeout=35):
+ r=sp.run(['docker',*args],input=input,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=timeout)
  assert r.returncode==0,r.stderr
  return r if capture else r.stdout
 cmd('start',name)
@@ -26,11 +26,11 @@ for payload in [p,p,dict(p,simulate_errors=True),dict(p,recipient_email='privacy
 """
  assert cmd('exec','-i',name,'python','-',input=probe)==''
  after=cmd('diff',name);assert before==after
- cmd('restart',name)
+ cmd('restart',name,timeout=55)
  logs=cmd('logs',name,capture=True)
  (OUT/'retention-logs.json').write_text(json.dumps(dict(stdout=logs.stdout,stderr=logs.stderr)))
  assert logs.stdout.strip()=='' and logs.stderr.strip()==''
  inspect=json.loads(cmd('inspect',name))[0];assert inspect['Mounts']==[] and inspect['HostConfig']['ReadonlyRootfs']
  (OUT/'retention.json').write_text(json.dumps(dict(status='passed',before=before,after=after,stdout=logs.stdout,stderr=logs.stderr,mounts=inspect['Mounts'],image=inspect['Image']),indent=2))
  print('Docker repeat/restart/writable-layer/privacy PASS')
-finally:cmd('stop',name)
+finally:cmd('stop',name,timeout=55)

@@ -1,26 +1,64 @@
-"""Run all existing .NET tests against a new, localhost-only PostgreSQL fixture."""
-import os
-from pathlib import Path
+"""Run all .NET tests in Docker against a fresh, migrated PostgreSQL database."""
+
 import subprocess
+import sys
 import time
 import uuid
-from collectors import command,CollectionError
-from session import REPO,atomic
 
-if __name__=="__main__":
-    sid=str(uuid.uuid4());name="packcall-perf-tests-"+sid
-    output=REPO/"artifacts/performance"/sid
+from collectors import CollectionError, command
+from session import REPO, atomic
+
+
+def main():
+    sid = str(uuid.uuid4())
+    network = "packcall-perf-tests-" + sid
+    database = network + "-db"
+    sdk = network + "-sdk"
+    output = REPO / "artifacts/performance" / sid
     output.mkdir(parents=True)
-    command(["docker","run","-d","--name",name,"-p","127.0.0.1::5432","-e","POSTGRES_HOST_AUTH_METHOD=trust","postgres:18.6-alpine3.24"])
+    connection = f"Host={database};Database=postgres;Username=postgres;Pooling=false"
+    exit_code = 1
+    command(["docker", "network", "create", network])
     try:
+        command([
+            "docker", "run", "-d", "--name", database, "--network", network,
+            "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:18.6-alpine3.24",
+        ])
         for _ in range(60):
-            try: command(["docker","exec",name,"pg_isready","-U","postgres"]);break
-            except CollectionError:time.sleep(.5)
-        port=command(["docker","port",name,"5432"]).strip().rsplit(":",1)[1]
-        environment=dict(os.environ,PACKCALL_TEST_POSTGRES=f"Host=127.0.0.1;Port={port};Database=postgres;Username=postgres")
-        result=subprocess.run(["dotnet","test",str(REPO/"tests/PackCall.Test/PackCall.Test.csproj"),"--verbosity","quiet","--logger","trx","--results-directory",str(output)],env=environment,capture_output=True,text=True,timeout=600)
-        atomic(output/"test-result.json",{"exit_code":result.returncode,"isolated":True})
-        print(result.stdout[-2500:])
-        if result.returncode: raise RuntimeError("postgres_test_failure")
-        print(str(output))
-    finally:command(["docker","rm","-f",name])
+            try:
+                command(["docker", "exec", database, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"])
+                break
+            except CollectionError:
+                time.sleep(0.5)
+        else:
+            raise RuntimeError("Test PostgreSQL did not become ready")
+
+        result = subprocess.run([
+            "docker", "run", "--rm", "--name", sdk, "--network", network, "-w", "/work",
+            "-e", f"PACKCALL_TEST_POSTGRES={connection}",
+            "-e", f"ConnectionStrings__Postgres={connection}",
+            "-e", "PACKCALL_ENVIRONMENT=test", "-e", "TEST_SENDER_MODE=inprocess",
+            "--mount", f"type=bind,source={REPO},target=/source,readonly",
+            "--mount", f"type=bind,source={output},target=/results",
+            "mcr.microsoft.com/dotnet/sdk:10.0", "sh", "-ec",
+            "tar -C /source --exclude=bin --exclude=obj -cf /tmp/source.tar config src tests; "
+            "tar -xf /tmp/source.tar; "
+            "dotnet run --project src/PackCall.Migrator; "
+            "dotnet test tests/PackCall.Test --logger 'trx;LogFileName=full.trx' --results-directory /results",
+        ], timeout=600)
+        exit_code = result.returncode
+        if not exit_code:
+            exit_code = subprocess.run([
+                sys.executable, REPO / "scripts/ci/check_trx.py", "--forbid-skipped", output / "full.trx",
+            ]).returncode
+        return exit_code
+    finally:
+        atomic(output / "test-result.json", {"exit_code": exit_code, "isolated": True})
+        print(output, flush=True)
+        for container in (sdk, database):
+            subprocess.run(["docker", "rm", "-f", "-v", container], capture_output=True, timeout=30)
+        command(["docker", "network", "rm", network])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
