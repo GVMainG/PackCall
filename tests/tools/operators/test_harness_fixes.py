@@ -48,7 +48,7 @@ class HarnessFixes(unittest.TestCase):
             previous=os.getcwd();os.chdir(directory)
             try:
                 with self.assertRaises(AssertionError):runpy.run_path(str(MAIN))
-                out=pathlib.Path(directory)/'_bmad-output/implementation-artifacts/story-11-1-test-email-operator'
+                out=pathlib.Path(directory)/'artifacts/acceptance/story-11-1-test-email-operator'
                 latest=pathlib.Path((out/'latest-run.txt').read_text())
                 result=json.loads((latest/'results.json').read_text())
                 self.assertEqual('failed',result['status']);self.assertIn('error',result)
@@ -60,10 +60,10 @@ class HarnessFixes(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 previous=os.getcwd();os.chdir(directory)
                 try:
-                    out=pathlib.Path('_bmad-output/implementation-artifacts/story-11-1-test-email-operator');run=out/'saved';run.mkdir(parents=True)
+                    out=pathlib.Path('artifacts/acceptance/story-11-1-test-email-operator');run=out/'saved';run.mkdir(parents=True)
                     (out/'latest-run.txt').write_text(str(run.resolve()))
                     (run/'results.json').write_text(json.dumps({'status':'passed' if passed else 'failed'}))
-                    (run/'commands.jsonl').write_text(json.dumps({'args':['docker','compose','-p','packcall-b11-local-http-test']}))
+                    (run/'commands.jsonl').write_text(json.dumps({'args':['docker','compose','-p','packcall-b11-full-test']}))
                     def process(args,**kwargs):
                         if args[1]=='inspect':stdout=json.dumps([{'State':{'Health':{'Status':'healthy'}}}])
                         else:stdout=''

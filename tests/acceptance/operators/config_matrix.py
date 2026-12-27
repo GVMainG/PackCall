@@ -8,7 +8,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path.cwd()
-OUT = ROOT / '_bmad-output/implementation-artifacts/story-11-1-test-email-operator'
+OUT = ROOT / 'artifacts/acceptance/story-11-1-test-email-operator'
 ENV_FILE = 'tests/acceptance/operators/acceptance.env'
 LOCAL = 'Operators__email__EmailMockAgnostic__'
 HTTP = 'Operators__email__EmailMockAgnosticHttp__'

@@ -70,7 +70,7 @@ py -3.14 -m venv $HOME/.venvs/packcall-ui
   с `skippedDeliveryCount=null` → «Ещё неизвестно», пустые `channels` → «Нет данных»;
   доставка с `recipientEmail=""` → «Адрес не сохранён» с переходом по ID; незнакомый канал
   (`sms`) показывается формой и без потерь уходит в PATCH;
-- OKR-1: все 15 пар метода и пути из [API.md](../../../_bmad-output/initiative-packcall/tickets/epic-campaign-ui/API.md)
+- OKR-1: все 15 пар метода и пути из [матрицы API веб-панели](../../../docs/api/web-panel.md)
   сопоставлены запросам панели; нет `/api/recipients`, внешних запросов браузера, прямых обращений к БД и реальных отправок.
   `GET /api/operators` — дополнительная операция списка операторов, не заменяющая ни одну из 15.
 

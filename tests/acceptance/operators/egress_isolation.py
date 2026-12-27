@@ -7,7 +7,7 @@
 import datetime, json, os, pathlib, re, subprocess as sp, time, urllib.request, uuid
 
 ROOT = pathlib.Path.cwd()
-OUT = ROOT/'_bmad-output/implementation-artifacts/story-84-7-egress-isolation'
+OUT = ROOT/'artifacts/acceptance/story-84-7-egress-isolation'
 RUN = OUT/('run-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
 RUN.mkdir(parents=True)
 project = 'packcall-egress-'+uuid.uuid4().hex[:6]

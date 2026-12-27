@@ -8,7 +8,7 @@ import sys
 import time
 import uuid
 
-OUT = pathlib.Path('_bmad-output/implementation-artifacts/story-11-1-test-email-operator')
+OUT = pathlib.Path('artifacts/acceptance/story-11-1-test-email-operator')
 records = []
 project = 'packcall-b11-prod-' + uuid.uuid4().hex[:6]
 ENVFILE = ['--env-file', 'tests/acceptance/operators/acceptance.env']

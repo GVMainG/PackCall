@@ -5,7 +5,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from email_fixture import RESET, email_deliveries
 
 ROOT = pathlib.Path.cwd()
-OUT = ROOT / os.environ.get('W22_OUTPUT', '_bmad-output/implementation-artifacts/story-2-2-workers')
+OUT = ROOT / os.environ.get('W22_OUTPUT', 'artifacts/acceptance/story-2-2-workers')
 RUN = OUT / ('run-' + dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:8])
 CONTROL = RUN / 'control'
 CONTROL.mkdir(parents=True)

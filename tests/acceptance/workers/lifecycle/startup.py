@@ -1,7 +1,7 @@
 import subprocess as sp,time,json
 from functools import partial
 from pathlib import Path
-out=Path('_bmad-output/implementation-artifacts/story-2-1-worker')
+out=Path('artifacts/acceptance/story-2-1-worker')
 out.mkdir(parents=True, exist_ok=True)
 network='packcall-w21_default'; db='packcall-w21-packcall.db-1'; results={}
 from support import docker, HOST_ENV, wait

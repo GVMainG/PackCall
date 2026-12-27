@@ -20,6 +20,6 @@
 
 Пути указаны от корня рабочего дерева, где выполнен прогон. Эти каталоги находятся вне Git.
 
-- Исторический архив от 2 ноября — `_bmad-output/specs/spec-test-necessity-audit/audit-results/`. Подкаталог `raw/` содержит TRX, логи и runtime-артефакты. `artifact-index.json` содержит индекс артефактов с хешами. `inventory.md`, `inventory-checks.json`, `inventory-files.json` и `inventory-excluded.json` содержат инвентаризацию. `guarantee-map.md`, `guarantee-sources.md`, `parameter-matrices.md` и `preservation-plan.md` фиксируют гарантии, параметры и условия сохранения проверок.
+- Исторический каталог `spec-test-necessity-audit/audit-results/` от 2 ноября хранится в резервной копии. Для команд сверки извлеките `audit-results/` в `artifacts/historical/`. Подкаталог `raw/` содержит TRX, логи и runtime-артефакты. `artifact-index.json` содержит индекс с хешами. Файлы `inventory*.md` и `inventory*.json` содержат инвентаризацию. `guarantee-map.md`, `guarantee-sources.md`, `parameter-matrices.md` и `preservation-plan.md` фиксируют гарантии, параметры и условия сохранения проверок.
 - Новый baseline от 12 ноября — `artifacts/test-results/story-1-11/`. TRX и логи остаются локальными. [Команды воспроизведения и хеши TRX](execution-record.md).
 - Stall smoke Story 1.9 — `artifacts/performance/137b1072-8008-4867-aa21-dfcefcd7141c/` и `artifacts/test-results/story-1-9/stall-smoke.log`. [Условия и результаты smoke](coverage-gaps.md#stall-smoke-story-19).

@@ -99,8 +99,8 @@ Python-скриптов.
 ## Трассировка
 
 AD-8 (снимок/формирование/уникальность), AD-5 (владение схемой, Failed=-1), AD-3/AD-4 (маршрутизация,
-статусы), AD-2 (Core владеет доменом), FR-1…FR-9, NFR-3, NFR-6. Документ — вход для стори `beta.3`
-(Stories 2.2–2.13 по `_bmad-output/planning-artifacts/epics.md`).
+статусы), AD-2 (Core владеет доменом), FR-1…FR-9, NFR-3, NFR-6. Документ — вход для задач 2.2–2.13
+[эпика beta.3](https://github.com/GVMainG/PackCall/issues/24).
 
 ## Ревью
 

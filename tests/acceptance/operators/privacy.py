@@ -1,5 +1,5 @@
 import pathlib,subprocess as sp,socket,urllib.request,urllib.error,json,time
-ROOT=pathlib.Path.cwd();OUT=ROOT/'_bmad-output/implementation-artifacts/story-11-1-test-email-operator'
+ROOT=pathlib.Path.cwd();OUT=ROOT/'artifacts/acceptance/story-11-1-test-email-operator'
 python=str(OUT/'venv/Scripts/python.exe'); records=[]
 for forced in [False,True]:
  with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]

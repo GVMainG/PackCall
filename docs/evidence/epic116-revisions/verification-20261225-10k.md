@@ -18,7 +18,7 @@
 
 - Хост: Windows, .NET SDK `11.0.100` (`dotnet --version`, `global.json` отсутствует), Node `v24.15.0`.
 - Python приёмки: `C:\Users\GV\.venvs\packcall-ui\Scripts\python.exe`, Python `3.14.5` (playwright, pytest, jsonschema).
-- Python contract/privacy: `_bmad-output/implementation-artifacts/story-11-1-test-email-operator/venv/Scripts/python.exe`.
+- Python contract/privacy: виртуальное окружение `story-11-1-test-email-operator/venv` операторского прогона.
 - Docker Engine `29.8.2`, Docker Compose `5.6.0`, образ БД `postgres:18.6-alpine3.24`.
 - SDK-контейнер .NET-тестов: `mcr.microsoft.com/dotnet/sdk:10.0`.
 - Браузер UI-приёмки: Chrome `159.0.8154.113` (channel, headless).

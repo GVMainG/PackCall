@@ -1,8 +1,8 @@
 # Evidence правок панели 116 — листбокс операторов, два compose-файла, стабильные порты
 
-Тематический evidence-каталог (не привязан к тегу): результаты реализации и приёмки
-плана `_bmad-output/initiative-packcall/plan-116-ui-revisions.md` (правки владельца
-после демо-стенда эпика 116). Правила доказательств — [`docs/EVIDENCE.md`](../../EVIDENCE.md).
+Тематический evidence-каталог (не привязан к тегу) содержит результаты реализации и приёмки
+правок после демо-стенда [эпика 116](https://github.com/GVMainG/PackCall/issues/116).
+Правила доказательств — [`docs/EVIDENCE.md`](../../EVIDENCE.md).
 Исторический evidence эпика 116 — [`docs/evidence/epic116/`](../epic116/README.md), не переписывался.
 
 - **Commit SHA основных прогонов:** `86b74c5531d88b0ddd4226189851b9317f4f74fc` (полный, `git rev-parse HEAD`; ветка `116-ui-revisions`).
@@ -12,8 +12,8 @@
 - **Дата прогонов:** 2026-12-24.
 - **Идентификатор UI-прогона:** `tests/acceptance/ui/run-20261224-221019` (25 проверок, до патчей) и финальный `tests/acceptance/ui/run-20261224-225232` (26 проверок, после патчей; вне Git).
 - **Идентификатор PostgreSQL-прогона:** `artifacts/performance/d3e78bc4-3e09-4ac5-a72c-c5975993f8e0` (вне Git).
-- **Идентификатор операторского прогона:** `_bmad-output/implementation-artifacts/story-11-1-test-email-operator/run-20261224-221347` (вне Git).
-- **Идентификатор egress-прогона:** `_bmad-output/implementation-artifacts/story-84-7-egress-isolation/run-20261224-221204` (вне Git).
+- **Идентификатор операторского прогона:** `story-11-1-test-email-operator/run-20261224-221347` в разделе `implementation-artifacts/` резервной копии.
+- **Идентификатор egress-прогона:** `story-84-7-egress-isolation/run-20261224-221204` в том же разделе резервной копии.
 - Подробный журнал: [`execution-record.md`](execution-record.md).
 
 ## Версии окружения

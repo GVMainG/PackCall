@@ -2,7 +2,7 @@
 import xml.etree.ElementTree as ET
 import os, subprocess as sp, json, uuid, time, urllib.request, pathlib, datetime
 ROOT=pathlib.Path.cwd()
-OUT=ROOT/'_bmad-output/implementation-artifacts/story-11-1-test-email-operator'
+OUT=ROOT/'artifacts/acceptance/story-11-1-test-email-operator'
 RUN=OUT/('run-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
 RUN.mkdir(parents=True)
 ENV=dict(os.environ)

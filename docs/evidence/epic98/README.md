@@ -2,7 +2,7 @@
 
 - **Дата:** 2026-12-22
 - **Трассировка:** E09-REQ-41, E09-REQ-42, E09-REQ-43; INV-1…INV-5
-- **План:** `_bmad-output/initiative-packcall/tickets/epic-independent-operators/tickets/story-operator-acceptance.md`
+- **Задача:** [#115](https://github.com/GVMainG/PackCall/issues/115)
 - **Сырые артефакты:** вне Git, в `artifacts/`; в Git — эта сводка, [cost-summary.json](cost-summary.json) и команды воспроизведения.
 
 ## 1. SHA и состояние продукта

@@ -307,8 +307,23 @@ beta3_compose up -d --build &&
 - [`docs/guarantees.md`](docs/guarantees.md) — матрица «гарантия → проверка → команда».
 - [`docs/EVIDENCE.md`](docs/EVIDENCE.md) — правила доказательств и evidence по тегам.
 - [`docs/adr/`](docs/adr/) — архитектурные решения (ADR 0001–0010).
+- [`docs/HISTORY.md`](docs/HISTORY.md) — история развития проекта и контекст принятых решений.
 - [`docs/api/openapi.v1.json`](docs/api/openapi.v1.json) — контракт API (baseline).
 - [`src/PackCall.Ui/README.md`](src/PackCall.Ui/README.md) — веб-панель: адреса, остановка, проверки.
+
+### Локальное планирование OpenSpec
+
+Действующие требования находятся в [`openspec/specs/`](openspec/specs/), согласованные изменения — в [`openspec/changes/`](openspec/changes/). Предложения ссылаются на существующие [GitHub Issues](https://github.com/GVMainG/PackCall/issues), где ведутся статусы и зависимости.
+
+CLI установлен внутри репозитория. Для новой копии нужен Node.js 22.20 или новее. Выполните эти команды из корня PackCall в PowerShell.
+
+```powershell
+npm ci --prefix .tools/openspec
+$openspec = '.\.tools\openspec\node_modules\.bin\openspec.cmd'
+& $openspec init . --tools codex --scope project --language ru --profile core --no-animation --no-copilot-cloud
+& $openspec list
+& $openspec validate --all --strict
+```
 
 ### Serena MCP в Codex
 

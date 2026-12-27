@@ -6,7 +6,7 @@ if __package__:
  from .support import wait
 else:
  from support import wait
-out=Path('_bmad-output/implementation-artifacts/story-2-1-worker')
+out=Path('artifacts/acceptance/story-2-1-worker')
 out.mkdir(parents=True, exist_ok=True)
 def docker(*a): return sp.check_output(['docker',*a],text=True,stderr=sp.DEVNULL).strip()
 def sql(q): return docker('exec','packcall-w21-packcall.db-1','psql','-U','packcall','-d','packcall','-Atc',q)
