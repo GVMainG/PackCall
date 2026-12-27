@@ -20,10 +20,9 @@ public sealed class TelegramOperatorSettings
 
     public static TelegramOperatorSettings Parse(IConfiguration configuration)
     {
-        var mode = configuration["TELEGRAM_SEND_MODE"]?.Trim().ToLowerInvariant();
-        if (mode is null or "disabled") return new();
+        var environment = PackCallEnvironment.Parse(configuration);
         var rawUrl = configuration["TELEGRAM_API_BASE_URL"]?.Trim();
-        if (mode == "live")
+        if (environment == PackCallEnvironment.Prod)
         {
             if (!string.IsNullOrEmpty(rawUrl)
                 && !rawUrl.Equals(OfficialBaseUrl, StringComparison.OrdinalIgnoreCase)
@@ -37,8 +36,7 @@ public sealed class TelegramOperatorSettings
             return new(liveChatId: chatId);
         }
 
-        if (mode != "fake") throw new PackCallConfigurationException("TelegramInvalidMode");
-
+        // test: только поддельный Bot API; реальный токен и внешний адрес запрещены.
         if (!string.IsNullOrEmpty(configuration["TELEGRAM_BOT_TOKEN"]))
             throw new PackCallConfigurationException("TelegramFakeTokenForbidden");
 

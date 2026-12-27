@@ -15,6 +15,8 @@ public sealed class EmailMockAgnosticHttpModule : IOperatorModule
 
     public OperatorKey Key => new(ContactChannel.Email, "EmailMockAgnosticHttp");
 
+    public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
+
     public bool IsEnabled(IConfiguration configuration) => OperatorModules.EnabledFlag(configuration, EnabledKey,
         OperatorModules.LegacySenderMode(configuration) == "http");
 

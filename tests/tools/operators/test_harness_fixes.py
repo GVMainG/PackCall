@@ -11,16 +11,38 @@ class HarnessFixes(unittest.TestCase):
     def test_preflight_applicable_configuration(self):
         validate=runpy.run_path(str(PREFLIGHT))['validate']
         values=dict(PACKCALL_ENVIRONMENT='test',TEST_SENDER_MODE='http',TEST_SIMULATE_ERRORS='false',TEST_OPERATOR_URL='http://operator:8000',TEST_OPERATOR_TIMEOUT_SECONDS='5')
-        services={name:dict(environment=copy.deepcopy(values)) for name in ['packcall.api','packcall.worker','packcall.migrator']};services['packcall.test-email-operator']={}
+        services={name:dict(environment=copy.deepcopy(values)) for name in ['packcall.api','packcall.worker']}
+        services['packcall.migrator']=dict(environment=dict(PACKCALL_ENVIRONMENT='test'))
+        services['packcall.test-email-operator']={}
         validate(services)
         for key,value in [('TEST_SIMULATE_ERRORS','garbage'),('TEST_OPERATOR_URL',None),('TEST_OPERATOR_URL','http://user:secret@operator'),('TEST_OPERATOR_TIMEOUT_SECONDS',''),('TEST_OPERATOR_TIMEOUT_SECONDS','NaN'),('TEST_OPERATOR_TIMEOUT_SECONDS','0'),('TEST_OPERATOR_TIMEOUT_SECONDS','31')]:
             candidate=copy.deepcopy(services)
-            for name in ['packcall.api','packcall.worker','packcall.migrator']:candidate[name]['environment'][key]=value
+            for name in ['packcall.api','packcall.worker']:candidate[name]['environment'][key]=value
             with self.assertRaises(ValueError):validate(candidate)
         candidate=copy.deepcopy(services);candidate['packcall.worker']['environment']['TEST_OPERATOR_TIMEOUT_SECONDS']='6'
         with self.assertRaises(ValueError):validate(candidate)
-        for name in ['packcall.api','packcall.worker','packcall.migrator']:services[name]['environment']['TEST_OPERATOR_TIMEOUT_SECONDS']='0.000000001'
+        for name in ['packcall.api','packcall.worker']:services[name]['environment']['TEST_OPERATOR_TIMEOUT_SECONDS']='0.000000001'
         validate(services)
+        candidate=copy.deepcopy(services);candidate['packcall.worker']['environment']['TELEGRAM_SEND_MODE']='live'
+        with self.assertRaises(ValueError):validate(candidate)
+        candidate=copy.deepcopy(services);candidate['packcall.api']['environment']['TELEGRAM_BOT_TOKEN']='123:marker'
+        with self.assertRaises(ValueError):validate(candidate)
+        candidate=copy.deepcopy(services);candidate['packcall.migrator']['environment']['TEST_SENDER_MODE']='http'
+        with self.assertRaises(ValueError):validate(candidate)
+
+    def test_preflight_prod_configuration(self):
+        validate=runpy.run_path(str(PREFLIGHT))['validate']
+        prod={'PACKCALL_ENVIRONMENT':'prod','Operators__telegram-bot__Enabled':'true','TELEGRAM_TEST_CHAT_ID':'12345'}
+        services={'packcall.api':dict(environment=dict(prod)),
+                  'packcall.worker':dict(environment=dict(prod,TELEGRAM_BOT_TOKEN='123:marker')),
+                  'packcall.migrator':dict(environment=dict(PACKCALL_ENVIRONMENT='prod'))}
+        validate(services)
+        candidate=copy.deepcopy(services);candidate['packcall.api']['environment']['TELEGRAM_BOT_TOKEN']='123:marker'
+        with self.assertRaises(ValueError):validate(candidate)
+        candidate=copy.deepcopy(services);candidate['packcall.worker']['environment']['TEST_SENDER_MODE']='inprocess'
+        with self.assertRaises(ValueError):validate(candidate)
+        candidate=copy.deepcopy(services);candidate['packcall.migrator']['environment']['PACKCALL_ENVIRONMENT']='test'
+        with self.assertRaises(ValueError):validate(candidate)
 
     def test_failed_attempt_replaces_latest_and_persists_error(self):
         with tempfile.TemporaryDirectory() as directory, patch('subprocess.run',return_value=subprocess.CompletedProcess([],1,'','controlled failure')):

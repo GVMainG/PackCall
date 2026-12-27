@@ -9,8 +9,8 @@ try
 {
     var builder = Host.CreateApplicationBuilder(args);
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
-    // Страж окружения до 8.3: собственные срезы проверяют модули операторов.
-    TestOperatorSettings.Parse(builder.Configuration);
+    // Страж окружения до DI: собственные срезы проверяют модули операторов.
+    PackCallEnvironment.Parse(builder.Configuration);
     var workerId = WorkerIdentity.CreateId();
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Worker", workerId);
     builder.Services.AddSingleton(new WorkerIdentity(workerId));

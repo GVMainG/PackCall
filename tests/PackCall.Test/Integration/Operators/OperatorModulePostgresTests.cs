@@ -125,7 +125,7 @@ public class OperatorModulePostgresTests : PostgresTestBase
             ("Operators:EmailMockAgnosticHttp:Enabled", "true"),
             ("Operators:EmailMockAgnosticHttp:SimulateErrors", "false"),
             ("Operators:EmailMockAgnosticHttp:Url", emailServer.Url.ToString()),
-            ("TELEGRAM_SEND_MODE", "fake"),
+            ("Operators:telegram-bot:Enabled", "true"),
             ("TELEGRAM_API_BASE_URL", telegramServer.Url.ToString()));
         await using var provider = await BuildProvider(configuration, services =>
         {

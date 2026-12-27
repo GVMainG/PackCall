@@ -8,7 +8,9 @@ try
 {
     var builder = Host.CreateApplicationBuilder(args);
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
-    var operatorSettings = TestOperatorSettings.Parse(builder.Configuration);
+    var environment = PackCallEnvironment.Parse(builder.Configuration);
+    // --confirm-environment=<env>: явное закрепление существующей БД без маркера (AddCommandLine, key=value).
+    var confirmEnvironment = builder.Configuration["confirm-environment"]?.Trim().ToLowerInvariant();
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Migrator");
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     using var host = builder.Build();
@@ -18,7 +20,7 @@ try
         var ct = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
         ct.ThrowIfCancellationRequested();
         await using var db = await host.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync(ct);
-        await db.Database.MigrateAsync(ct);
+        await EnvironmentMarker.BindAsync(db, environment, confirmEnvironment, ct);
         ct.ThrowIfCancellationRequested();
         return 0;
     }

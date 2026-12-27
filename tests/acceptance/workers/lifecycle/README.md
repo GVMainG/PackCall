@@ -22,8 +22,8 @@ TEST_OPERATOR_TIMEOUT_SECONDS=5
 
 ```powershell
 docker run -d --name packcall-w21-testdb -e POSTGRES_PASSWORD=w21test -p 127.0.0.1:55432:5432 postgres:18.6-alpine3.24
-docker compose -p packcall-w21 -f docker-compose.yml -f tests/acceptance/workers/lifecycle/compose.acceptance.yml up --build -d
-docker compose -p packcall-w21 -f docker-compose.yml stop packcall.worker
+docker compose -p packcall-w21 -f docker-compose.yml -f docker-compose.test.yml -f tests/acceptance/workers/lifecycle/compose.acceptance.yml up --build -d
+docker compose -p packcall-w21 -f docker-compose.yml -f docker-compose.test.yml stop packcall.worker
 # Для lifecycle нужно ровно 1000 синтетических контактов с email в свежей БД:
 Get-Content -Raw scripts/performance/sql/seed.sql | docker exec -i packcall-w21-packcall.db-1 psql -U packcall -d packcall -v ON_ERROR_STOP=1 -v count=1000
 python tests/acceptance/workers/lifecycle/configuration.py
