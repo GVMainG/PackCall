@@ -13,13 +13,14 @@ public class CampaignWorkflowTests
     public async Task PauseDuringLastSend_AllowsAcknowledgementAndResumeCompletesCampaign()
     {
         var deliveries = new FakeDeliveryRepository();
-        var campaigns = new FakeCampaignRepository(deliveries);
         var recipients = new FakeContactRepository();
+        var campaigns = new FakeCampaignRepository(deliveries, recipients);
         recipients.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
         var service = new CampaignService(campaigns, deliveries, recipients, new EmailOperatorAvailability());
         var sender = new FakeMessageSender();
         var processing = new DeliveryProcessingService(deliveries, campaigns, _ => sender, new FakeJournal());
-        var id = await service.CreateCampaignAsync("Рассылка", "Сообщение", CancellationToken.None);
+        var campaign = await service.CreateCampaignAsync("Рассылка", "Сообщение", null, [ContactChannel.Email], default);
+        var id = campaign.Id;
         await service.StartCampaignAsync(id, CancellationToken.None);
         var batch = await processing.CaptureBatchAsync(10, "worker-1", TimeSpan.FromSeconds(90), CancellationToken.None);
         var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,8 +52,8 @@ public class CampaignWorkflowTests
     public async Task CreateStartAndProcess_CompletesOnlyAfterEveryDeliveryIsTerminal(bool failLastDelivery)
     {
         var deliveries = new FakeDeliveryRepository();
-        var campaigns = new FakeCampaignRepository(deliveries);
         var recipients = new FakeContactRepository();
+        var campaigns = new FakeCampaignRepository(deliveries, recipients);
         recipients.Items.Add(Contact.Create([(ContactChannel.Email, "first@example.com")], DateTime.UtcNow));
         recipients.Items.Add(Contact.Create([(ContactChannel.Email, "second@example.com")], DateTime.UtcNow));
         ICampaignService campaignService = new CampaignService(campaigns, deliveries, recipients,
@@ -61,8 +62,8 @@ public class CampaignWorkflowTests
         var journal = new FakeJournal();
         IDeliveryProcessingService processing = new DeliveryProcessingService(deliveries, campaigns, _ => sender, journal);
 
-        var id = await campaignService.CreateCampaignAsync("Рассылка", "Сообщение", CancellationToken.None);
-        var campaign = (await campaignService.GetCampaignAsync(id, CancellationToken.None))!;
+        var campaign = await campaignService.CreateCampaignAsync("Рассылка", "Сообщение", null, [ContactChannel.Email], default);
+        var id = campaign.Id;
         Assert.Equal(CampaignStatus.Draft, campaign.Status);
         Assert.Equal(2, deliveries.Items.Count);
         recipients.Items.Single(contact => contact.Email == "first@example.com")

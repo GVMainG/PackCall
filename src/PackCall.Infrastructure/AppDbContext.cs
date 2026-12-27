@@ -35,7 +35,6 @@ namespace PackCall.Infrastructure
                 entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.StartedAt).HasColumnName("started_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.CompletedAt).HasColumnName("completed_at").HasColumnType("timestamp with time zone");
-                entity.HasMany(e => e.Deliveries).WithOne(d => d.Campaign).HasForeignKey(d => d.CampaignId).OnDelete(DeleteBehavior.Cascade);
                 entity.HasIndex(e => e.Status).HasDatabaseName("ix_campaigns_status");
 
                 // Для удобной пагинации и филтрации по времени создания.

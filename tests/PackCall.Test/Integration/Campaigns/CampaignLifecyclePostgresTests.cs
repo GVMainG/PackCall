@@ -101,10 +101,15 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
 
         var legacy = Campaign.Create("Legacy", "Text");
         var repository = writer.ServiceProvider.GetRequiredService<ICampaingRepository>();
-        await repository.Create(legacy, ct);
+        var writerDb = writer.ServiceProvider.GetRequiredService<AppDbContext>();
+        writerDb.Campaigns.Add(legacy);
+        await writerDb.SaveChangesAsync(ct);
         AssertFormation(await ReadDetails(client, legacy.Id, ct), 0, [], 0, 0);
 
-        var publicEmailId = await campaigns.CreateCampaignAsync("Public email", "Text", ct);
+        var publicEmail = await campaigns.CreateCampaignAsync("Public email", "Text", null, [ContactChannel.Email], ct);
+        var publicEmailId = publicEmail.Id;
+        await repository.DeleteIfFormingAsync(publicEmailId, ct);
+        Assert.Equal(CampaignStatus.Draft, (await campaigns.GetCampaignAsync(publicEmailId, ct))!.Status);
         await campaigns.StartCampaignAsync(publicEmailId, ct);
         await repository.DeleteIfFormingAsync(publicEmailId, ct);
         await writer.ServiceProvider.GetRequiredService<AppDbContext>().SaveChangesAsync(ct);

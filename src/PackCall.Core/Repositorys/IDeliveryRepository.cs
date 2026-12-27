@@ -4,15 +4,11 @@ namespace PackCall.Core.Repositorys
 {
     public interface IDeliveryRepository
     {
-        /// <summary>Записывает пакет прежнего email-формирования, включая строки аудитории для доставок.</summary>
-        Task AddLegacyEmailBatchAsync(IReadOnlyList<Delivery> deliveries, CancellationToken ct);
         /// <summary>Атомарно записывает доставки по снимку кампании в Forming и возвращает число вставок.</summary>
         Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct);
         Task<Delivery?> Get(Guid id, CancellationToken ct);
         /// <summary>Возвращает страницу в порядке Id и общее число доставок кампании; нумерация с 1.</summary>
         Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct);
-        /// <summary>Подсчитывает доставки кампании по статусам в хранилище.</summary>
-        Task<DeliveryStatusCounts> GetStatusCountsAsync(Guid campaignId, CancellationToken ct);
 
         /// <summary>
         /// Атомарно выбирает не более <paramref name="batchSize"/> доставок со статусом "Ожидает"

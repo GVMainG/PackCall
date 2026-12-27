@@ -64,7 +64,8 @@ public abstract class PostgresTestBase : IAsyncLifetime
 
     private protected void AddServices(IServiceCollection services)
     {
-        services.AddInfrastructure(_connectionString, new PackCall.Infrastructure.Hosting.TestOperatorSettings(PackCall.Infrastructure.Hosting.TestSenderMode.Inprocess, false));
+        services.AddStorage(_connectionString)
+            .AddDeliveryProcessing(new TestOperatorSettings(TestSenderMode.Inprocess, false));
         services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
         services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, _sender);
         services.AddScoped<ICampaignService, CampaignService>();

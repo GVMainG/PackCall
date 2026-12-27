@@ -19,13 +19,13 @@ public class CampaignServiceTests
 
     public CampaignServiceTests()
     {
-        _campaignRepository = new FakeCampaignRepository(_deliveryRepository);
+        _campaignRepository = new FakeCampaignRepository(_deliveryRepository, _recipientRepository);
         _service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository,
             new EmailOperatorAvailability());
     }
 
-    private Task<Guid> CreateCampaignAsync() =>
-        _service.CreateCampaignAsync("Кампания", "Текст", CancellationToken.None);
+    private async Task<Guid> CreateCampaignAsync(CancellationToken ct = default) =>
+        (await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Email], ct)).Id;
 
     [Theory]
     [InlineData("")]
@@ -73,44 +73,37 @@ public class CampaignServiceTests
     }
 
     [Fact]
-    public async Task CreateCampaign_WithInvalidRecipient_PersistsNothing()
+    public async Task CreateCampaign_WithMissingContact_PersistsNothing()
     {
-        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "valid@example.com")], DateTime.UtcNow));
-        var invalid = Contact.Create([(ContactChannel.Email, "legacy@example.com")], DateTime.UtcNow);
-        // Эмулируем исторический адрес, сохранённый до доменной валидации.
-        typeof(ContactChannel).GetProperty(nameof(ContactChannel.Address))!.SetValue(invalid.Channels.Single(), " ");
-        _recipientRepository.Items.Add(invalid);
+        var contact = Contact.Create([(ContactChannel.Email, "valid@example.com")], DateTime.UtcNow);
+        _recipientRepository.Items.Add(contact);
 
-        var error = await Assert.ThrowsAsync<CampaignFormationException>(() => CreateCampaignAsync());
-        Assert.IsType<ArgumentException>(error.InnerException);
+        await Assert.ThrowsAsync<CampaignContactsNotFoundException>(() =>
+            _service.CreateCampaignAsync("Кампания", "Текст", [contact.Id, Guid.NewGuid()], [ContactChannel.Email], default));
 
         Assert.Empty((await _service.GetCampaignsAsync(1, 10, CancellationToken.None)).Items);
         Assert.Empty(_deliveryRepository.Items);
     }
 
     [Fact]
-    public async Task CreateCampaign_FormsDeliveriesInBatchesAndBlocksChangesUntilReady()
+    public async Task CreateCampaign_BlocksChangesDuringFormation()
     {
-        _recipientRepository.Items.AddRange(Enumerable.Range(0, 1001)
-            .Select(index => Contact.Create([(ContactChannel.Email, $"user{index}@example.com")], DateTime.UtcNow)));
-        var batchSizes = new List<int>();
-        _deliveryRepository.BeforeAddBatchAsync = async deliveries =>
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+        var form = _deliveryRepository.OnFormSnapshotDeliveries!;
+        _deliveryRepository.OnFormSnapshotDeliveries = async (campaignId, ct) =>
         {
-            batchSizes.Add(deliveries.Count);
-            var campaignId = deliveries[0].CampaignId;
             Assert.Equal(CampaignStatus.Forming,
                 (await _service.GetCampaignAsync(campaignId, CancellationToken.None))!.Status);
             await Assert.ThrowsAsync<InvalidStatusTransitionException>(() =>
                 _service.StartCampaignAsync(campaignId, CancellationToken.None));
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 _service.UpdateCampaignAsync(campaignId, "Новое имя", "Новый текст", CancellationToken.None));
+            return await form(campaignId, ct);
         };
 
         var id = await CreateCampaignAsync();
 
-        Assert.True(batchSizes.Count > 1);
-        Assert.Equal(1001, batchSizes.Sum());
-        Assert.Equal(1001, _deliveryRepository.Items.Count);
+        Assert.Single(_deliveryRepository.Items);
         Assert.Equal(CampaignStatus.Draft, (await _service.GetCampaignAsync(id, CancellationToken.None))!.Status);
         await _service.StartCampaignAsync(id, CancellationToken.None);
         Assert.Equal(CampaignStatus.InProgress, (await _service.GetCampaignAsync(id, CancellationToken.None))!.Status);
@@ -122,46 +115,46 @@ public class CampaignServiceTests
         var writeError = new OperationCanceledException("Внутренняя отмена записи.");
         _campaignRepository.AfterCreate = () => throw writeError;
 
-        var error = await Assert.ThrowsAsync<CampaignFormationException>(CreateCampaignAsync);
+        var error = await Assert.ThrowsAsync<CampaignFormationException>(() => CreateCampaignAsync());
 
         Assert.Same(writeError, error.InnerException);
         Assert.Empty((await _service.GetCampaignsAsync(1, 10, CancellationToken.None)).Items);
     }
 
     [Fact]
-    public async Task CreateCampaign_WhenLaterBatchFails_RemovesPartialCampaign()
+    public async Task CreateCampaign_WhenFormationLosesAcknowledgment_RemovesCampaignAndDeliveries()
     {
-        _recipientRepository.Items.AddRange(Enumerable.Range(0, 501)
-            .Select(index => Contact.Create([(ContactChannel.Email, $"user{index}@example.com")], DateTime.UtcNow)));
-        var batchNumber = 0;
-        _deliveryRepository.BeforeAddBatchAsync = _ =>
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
+        var writeError = new InvalidOperationException("Подтверждение записи доставок потеряно.");
+        var form = _deliveryRepository.OnFormSnapshotDeliveries!;
+        _deliveryRepository.OnFormSnapshotDeliveries = async (id, ct) =>
         {
-            if (++batchNumber == 2)
-                throw new InvalidOperationException("Ошибка сохранения порции");
-            return Task.CompletedTask;
+            Assert.Equal(1, await form(id, ct));
+            throw writeError;
         };
 
         var error = await Assert.ThrowsAsync<CampaignFormationException>(() => CreateCampaignAsync());
-        Assert.IsType<InvalidOperationException>(error.InnerException);
+        Assert.Same(writeError, error.InnerException);
 
         Assert.Empty((await _service.GetCampaignsAsync(1, 10, CancellationToken.None)).Items);
         Assert.Empty(_deliveryRepository.Items);
     }
 
     [Fact]
-    public async Task CreateCampaign_WhenCancelledAfterFirstBatch_RemovesPartialCampaign()
+    public async Task CreateCampaign_WhenCancelledAfterFormation_RemovesCampaignAndDeliveries()
     {
-        _recipientRepository.Items.AddRange(Enumerable.Range(0, 501)
-            .Select(index => Contact.Create([(ContactChannel.Email, $"user{index}@example.com")], DateTime.UtcNow)));
+        _recipientRepository.Items.Add(Contact.Create([(ContactChannel.Email, "user@example.com")], DateTime.UtcNow));
         using var cancellation = new CancellationTokenSource();
-        _deliveryRepository.BeforeAddBatchAsync = _ =>
+        var form = _deliveryRepository.OnFormSnapshotDeliveries!;
+        _deliveryRepository.OnFormSnapshotDeliveries = async (id, ct) =>
         {
+            Assert.Equal(cancellation.Token, ct);
+            var inserted = await form(id, ct);
             cancellation.Cancel();
-            return Task.CompletedTask;
+            return inserted;
         };
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            _service.CreateCampaignAsync("Кампания", "Текст", cancellation.Token));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => CreateCampaignAsync(cancellation.Token));
 
         Assert.Empty((await _service.GetCampaignsAsync(1, 10, CancellationToken.None)).Items);
         Assert.Empty(_deliveryRepository.Items);
@@ -212,13 +205,14 @@ public class CampaignServiceTests
     }
 
     [Fact]
-    public async Task StartCampaign_EmptySnapshotCompletesWithNoOperatorsAvailable()
+    public async Task StartHistoricalCampaign_WithoutChannelsCompletesWithNoOperatorsAvailable()
     {
         var service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository,
             new NoOperatorAvailability());
-        var id = await CreateCampaignAsync();
+        var campaign = Campaign.Create("Историческая кампания", "Текст");
+        await _campaignRepository.Create(campaign, default);
 
-        var result = await service.StartCampaignAsync(id, default);
+        var result = await service.StartCampaignAsync(campaign.Id, default);
 
         Assert.Equal(CampaignStatus.Completed, result.Status);
         Assert.NotNull(result.StartedAt);

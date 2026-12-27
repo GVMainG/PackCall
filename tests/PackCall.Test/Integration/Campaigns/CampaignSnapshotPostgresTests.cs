@@ -19,13 +19,13 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var email = await campaigns.CreateRecipientAsync("before@example.com", default);
         var telegram = await contacts.CreateAsync(Contact.Create([(ContactChannel.Telegram, "123")], DateTime.UtcNow), default);
-        var existingCampaign = await campaigns.CreateCampaignAsync("Existing", "Text", default);
+        var existingCampaign = await campaigns.CreateCampaignAsync("Existing", "Text", null, [ContactChannel.Email], default);
 
         var id = await campaigns.CreateCampaignSnapshotAsync("All", "Text", null, [ContactChannel.Email], default);
         await using var observer = _provider!.CreateAsyncScope();
         var db = observer.ServiceProvider.GetRequiredService<AppDbContext>();
         await AssertSnapshot(db, id, [email.Id, telegram.Id], [ContactChannel.Email]);
-        var existingDelivery = await db.Deliveries.AsNoTracking().SingleAsync(d => d.CampaignId == existingCampaign);
+        var existingDelivery = await db.Deliveries.AsNoTracking().SingleAsync(d => d.CampaignId == existingCampaign.Id);
         Assert.Equal("before@example.com", existingDelivery.AddressSnapshot);
 
         await campaigns.CreateRecipientAsync("new@example.com", default);
