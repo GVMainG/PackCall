@@ -1,8 +1,8 @@
-# Подтверждение пропускной способности beta.5
+# Подтверждение пропускной способности для v0.1.0
 
 ## Why
 
-Для тега `beta.5` нужен воспроизводимый часовой замер на финальной модели с несколькими Worker. Задача [#27](https://github.com/GVMainG/PackCall/issues/27) остаётся открытой. Она зависит от закрытых [#23](https://github.com/GVMainG/PackCall/issues/23), [#24](https://github.com/GVMainG/PackCall/issues/24), [#25](https://github.com/GVMainG/PackCall/issues/25) и [#26](https://github.com/GVMainG/PackCall/issues/26). Её результат блокирует выпуск [#28](https://github.com/GVMainG/PackCall/issues/28).
+Для квалификационного предрелиза серии `v0.1.0-beta.N.M` нужен воспроизводимый часовой замер на финальной модели с несколькими Worker. Задача [#27](https://github.com/GVMainG/PackCall/issues/27) остаётся открытой. Она зависит от закрытых [#23](https://github.com/GVMainG/PackCall/issues/23), [#24](https://github.com/GVMainG/PackCall/issues/24), [#25](https://github.com/GVMainG/PackCall/issues/25) и [#26](https://github.com/GVMainG/PackCall/issues/26). Её результат блокирует выпуск [#28](https://github.com/GVMainG/PackCall/issues/28).
 
 ## What Changes
 
