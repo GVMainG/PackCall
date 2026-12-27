@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using PackCall.Core.Hosting;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 
@@ -8,9 +9,9 @@ try
 {
     var builder = Host.CreateApplicationBuilder(args);
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
-    var environment = PackCallEnvironment.Parse(builder.Configuration);
+    var environment = PackCallConfiguration.ParseEnvironment(builder.Configuration);
     // --confirm-environment=<env>: явное закрепление существующей БД без маркера (AddCommandLine, key=value).
-    var confirmEnvironment = builder.Configuration["confirm-environment"]?.Trim().ToLowerInvariant();
+    var confirmEnvironment = builder.Configuration["confirm-environment"];
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Migrator");
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     using var host = builder.Build();

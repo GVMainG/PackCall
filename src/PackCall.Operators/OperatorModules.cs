@@ -2,10 +2,11 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Core.Channels;
+using PackCall.Core.Diagnostics;
+using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
-using PackCall.Infrastructure.Hosting;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators;
 
 // Включённые пары операторов; Api читает настроенные маршруты без создания отправителей.
 public sealed class ConfiguredOperators(IReadOnlyList<OperatorKey> keys)
@@ -16,14 +17,14 @@ public sealed class ConfiguredOperators(IReadOnlyList<OperatorKey> keys)
 public static class OperatorModules
 {
     public static Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
-        IConfiguration configuration, OperatorHostRole role, CancellationToken ct = default) =>
-        services.AddOperatorModules(configuration, role, Discover(), ct);
+        IConfiguration configuration, PackCallEnvironment environment, OperatorHostRole role, CancellationToken ct = default) =>
+        services.AddOperatorModules(configuration, environment, role, Discover(), ct);
 
     // Явный список — для тестов: порядок обхода не влияет ни на разрешение, ни на текст ошибки.
     public static async Task<IServiceCollection> AddOperatorModules(this IServiceCollection services,
-        IConfiguration configuration, OperatorHostRole role, IReadOnlyList<IOperatorModule> modules, CancellationToken ct = default)
+        IConfiguration configuration, PackCallEnvironment environment, OperatorHostRole role,
+        IReadOnlyList<IOperatorModule> modules, CancellationToken ct = default)
     {
-        var environment = PackCallEnvironment.Parse(configuration);
         if (environment == PackCallEnvironment.Prod && configuration["TEST_SENDER_MODE"] is not null)
             throw new PackCallConfigurationException(
                 "TEST_SENDER_MODE: invalid or missing configuration. Test operators email/EmailMockAgnostic " +
@@ -52,19 +53,24 @@ public static class OperatorModules
         }
         services.TryAddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
         var enabled = new List<OperatorKey>();
+        var profiles = new List<OperatorMeasurementProfile>();
         foreach (var module in ordered)
         {
             if (!module.IsEnabled(configuration)) continue;
             if (!module.SupportedEnvironments.Contains(environment))
                 throw new PackCallConfigurationException(
-                    $"Operator module {module.Key} is not supported in PACKCALL_ENVIRONMENT={environment}.");
-            await module.RegisterAsync(services, configuration, role, ct);
+                    $"Operator module {module.Key} is not supported in PACKCALL_ENVIRONMENT={environment.ToString().ToLowerInvariant()}.");
+            await module.RegisterAsync(services, configuration, environment, role, ct);
             enabled.Add(module.Key);
+            if (module.MeasurementProfile(configuration) is { } profile)
+                profiles.Add(profile);
         }
         // Известные пары — все обнаруженные модули; включённые — прошедшие IsEnabled.
         foreach (var module in ordered)
             services.AddOperatorRoute(module.Key, enabled.Contains(module.Key));
         services.AddSingleton(new ConfiguredOperators(enabled));
+        services.AddSingleton(profiles.FirstOrDefault(profile => profile.Mode == "http")
+            ?? profiles.FirstOrDefault() ?? OperatorMeasurementProfile.Default);
         return services;
     }
 
@@ -80,16 +86,9 @@ public static class OperatorModules
     internal static string LegacySenderMode(IConfiguration configuration) =>
         configuration["TEST_SENDER_MODE"]?.Trim().ToLowerInvariant() ?? "";
 
-    private static IReadOnlyList<IOperatorModule> Discover()
-    {
-        var modules = new List<IOperatorModule>();
-        foreach (var type in typeof(OperatorModules).Assembly.GetTypes())
-        {
-            if (type.IsAbstract || type.IsInterface || !typeof(IOperatorModule).IsAssignableFrom(type)
-                || type.GetConstructor(Type.EmptyTypes) is null)
-                continue;
-            modules.Add((IOperatorModule)Activator.CreateInstance(type)!);
-        }
-        return modules;
-    }
+    internal static IReadOnlyList<IOperatorModule> Discover() =>
+        typeof(OperatorModules).Assembly.GetTypes()
+            .Where(type => !type.IsAbstract && !type.IsInterface && typeof(IOperatorModule).IsAssignableFrom(type)
+                && type.GetConstructor(Type.EmptyTypes) is not null)
+            .Select(type => (IOperatorModule)Activator.CreateInstance(type)!).ToArray();
 }

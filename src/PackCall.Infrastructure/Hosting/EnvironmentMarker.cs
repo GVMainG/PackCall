@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using PackCall.Core.Hosting;
 
 namespace PackCall.Infrastructure.Hosting;
 
@@ -22,20 +23,21 @@ public static class EnvironmentMarker
 
     /// <summary>Привязывает БД к окружению перед применением миграций. Свежая БД закрепляется автоматически;
     /// существующая без маркера — только с явным подтверждением; несовпадение маркера — отказ всегда.</summary>
-    public static async Task BindAsync(AppDbContext db, string environment, string? confirmEnvironment, CancellationToken ct)
+    public static async Task BindAsync(AppDbContext db, PackCallEnvironment environment, string? confirmEnvironment, CancellationToken ct)
     {
+        var name = PackCallConfiguration.Name(environment);
         var existing = (await db.Database.GetAppliedMigrationsAsync(ct)).Any();
         var marker = existing ? await ReadAsync(db, ct) : null;
-        if (marker is not null && marker != environment)
+        if (marker is not null && marker != name)
             throw new PackCallConfigurationException(
-                $"Database is bound to PACKCALL_ENVIRONMENT={marker}, but this host requires {environment}. Automatic rebinding is not allowed.");
-        if (marker is null && existing && confirmEnvironment != environment)
+                $"Database is bound to PACKCALL_ENVIRONMENT={marker}, but this host requires {name}. Automatic rebinding is not allowed.");
+        if (marker is null && existing && !(PackCallConfiguration.TryParse(confirmEnvironment, out var confirmed) && confirmed == environment))
             throw new PackCallConfigurationException(
-                $"Database has no environment marker; run Migrator with --confirm-environment={environment} to bind it.");
+                $"Database has no environment marker; run Migrator with --confirm-environment={name} to bind it.");
         await db.Database.MigrateAsync(ct);
         if (marker is null)
             await db.Database.ExecuteSqlRawAsync(
                 "INSERT INTO packcall_environment (environment, bound_at) VALUES ({0}, clock_timestamp())",
-                new object[] { environment }, ct);
+                new object[] { name }, ct);
     }
 }

@@ -60,26 +60,26 @@ public sealed record CreateCampaignRequest : IValidatableObject
                 MessageText.EnumerateRunes().Count() > limit)
                 yield return new($"Для {channel} текст сообщения должен содержать не более {limit} символов.", [nameof(MessageText)]);
         }
-        if (Operators is not null)
+        if (Operators is null)
+            yield break;
+
+        var chosen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var selection in Operators)
         {
-            var chosen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var selection in Operators)
+            if (selection is null || selection.Channel is null || !names.Contains(selection.Channel, StringComparer.Ordinal))
             {
-                if (selection is null || selection.Channel is null || !names.Contains(selection.Channel, StringComparer.Ordinal))
-                {
-                    yield return new($"Допустимые каналы: {FormatNames(names)}.", [nameof(Operators)]);
-                    continue;
-                }
-                if (string.IsNullOrWhiteSpace(selection.Name))
-                {
-                    yield return new("Укажите имя оператора.", [nameof(Operators)]);
-                    continue;
-                }
-                if (!Channels.Contains(selection.Channel, StringComparer.Ordinal))
-                    yield return new($"Канал '{selection.Channel}' выбран в operators, но отсутствует в channels.", [nameof(Operators)]);
-                if (!chosen.Add(selection.Channel))
-                    yield return new($"Канал '{selection.Channel}' выбран в operators более одного раза.", [nameof(Operators)]);
+                yield return new($"Допустимые каналы: {FormatNames(names)}.", [nameof(Operators)]);
+                continue;
             }
+            if (string.IsNullOrWhiteSpace(selection.Name))
+            {
+                yield return new("Укажите имя оператора.", [nameof(Operators)]);
+                continue;
+            }
+            if (!Channels.Contains(selection.Channel, StringComparer.Ordinal))
+                yield return new($"Канал '{selection.Channel}' выбран в operators, но отсутствует в channels.", [nameof(Operators)]);
+            if (!chosen.Add(selection.Channel))
+                yield return new($"Канал '{selection.Channel}' выбран в operators более одного раза.", [nameof(Operators)]);
         }
     }
 

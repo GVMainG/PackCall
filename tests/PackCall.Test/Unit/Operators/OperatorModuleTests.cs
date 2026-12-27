@@ -1,12 +1,16 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Channels;
+using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
+using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
-using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
-using PackCall.Infrastructure.Sending.Modules;
+using PackCall.Operators;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnostic;
+using PackCall.Operators.Email.EmailMockAgnosticHttp;
+using PackCall.Operators.Telegram.TelegramBot;
 
 namespace PackCall.Core.Test;
 
@@ -70,6 +74,30 @@ public class OperatorModuleTests
         await services.AddOperatorModules(BothEmailsAndFakeTelegram(), OperatorHostRole.Worker);
         await using var provider = services.BuildServiceProvider();
         await AssertStableResolution(provider);
+    }
+
+    [Fact]
+    public void BuiltInDiscoveryReadsOnlyOperatorsAssemblyAndIncludesAllBuiltIns()
+    {
+        var modules = OperatorModules.Discover();
+
+        Assert.NotEmpty(modules);
+        Assert.All(modules, module => Assert.Equal("PackCall.Operators", module.GetType().Assembly.GetName().Name));
+        Assert.Contains(modules, module => module is EmailMockAgnosticModule);
+        Assert.Contains(modules, module => module is EmailMockAgnosticHttpModule);
+        Assert.Contains(modules, module => module is TelegramBotModule);
+    }
+
+    [Fact]
+    public async Task DiscoveryIgnoresModuleInConsumerTestAssembly()
+    {
+        var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
+        await services.AddOperatorModules(BothEmailsAndFakeTelegram(), PackCallEnvironment.Test, OperatorHostRole.Worker);
+        await using var provider = services.BuildServiceProvider();
+
+        await AssertStableResolution(provider);
+        Assert.DoesNotContain(provider.GetRequiredService<ConfiguredOperators>().Keys, key => key.Name == "ConsumerOnly");
+        Assert.DoesNotContain(provider.GetRequiredService<IOperatorCatalog>().Routes, route => route.Name == "ConsumerOnly");
     }
 
     [Fact]
@@ -137,15 +165,20 @@ public class OperatorModuleTests
         }
     }
 
-    [Fact]
-    public async Task ModuleSettingsAreIsolated()
+    [Theory]
+    [InlineData("false")]
+    [InlineData("true")]
+    public async Task ModuleSettingsAreIsolated(string legacySimulate)
     {
         var configuration = Config(
+            ("TEST_SIMULATE_ERRORS", legacySimulate),
+            ("TEST_OPERATOR_URL", "http://localhost:9001"),
+            ("TEST_OPERATOR_TIMEOUT_SECONDS", "1"),
             ("Operators:EmailMockAgnostic:SimulateErrors", "true"),
             ("Operators:EmailMockAgnosticHttp:Enabled", "true"),
             ("Operators:EmailMockAgnosticHttp:SimulateErrors", "false"),
             ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:9000"),
-            ("Operators:EmailMockAgnosticHttp:TimeoutSeconds", "12"));
+            ("Operators:EmailMockAgnosticHttp:TimeoutSeconds", "0.0011"));
         var services = new ServiceCollection();
         await services.AddOperatorModules(configuration, OperatorHostRole.Worker);
         await using var provider = services.BuildServiceProvider();
@@ -159,7 +192,7 @@ public class OperatorModuleTests
         var http = provider.GetRequiredKeyedService<TestOperatorSettings>(HttpKey);
         Assert.Equal(TestSenderMode.Http, http.Mode);
         Assert.False(http.SimulateErrors);
-        Assert.Equal(TimeSpan.FromSeconds(12), http.Timeout);
+        Assert.Equal(TimeSpan.FromMilliseconds(2), http.Timeout);
         Assert.Equal(new Uri("http://localhost:9000"), http.OperatorUrl);
     }
 
@@ -423,17 +456,66 @@ public class OperatorModuleTests
         Assert.False(provider.GetRequiredService<IChannelOperatorAvailability>().HasOperator(ContactChannel.Email));
     }
 
+    [Theory]
+    [InlineData(false, false, null, null, null, "inprocess", 5, false)]
+    [InlineData(true, false, "true", null, null, "inprocess", 5, true)]
+    [InlineData(false, true, null, "true", "7", "http", 7, true)]
+    [InlineData(true, true, "true", "false", "7", "http", 7, false)]
+    public async Task MeasurementProfileSelectsHttpThenFirstThenDefault(bool localEnabled, bool httpEnabled,
+        string? localSimulate, string? httpSimulate, string? httpTimeout,
+        string expectedMode, double expectedTimeoutSeconds, bool expectedSimulate)
+    {
+        var configuration = Config(
+            ("TEST_SENDER_MODE", null),
+            ("Operators:EmailMockAgnostic:Enabled", localEnabled ? "true" : null),
+            ("Operators:EmailMockAgnostic:SimulateErrors", localSimulate),
+            ("Operators:EmailMockAgnosticHttp:Enabled", httpEnabled ? "true" : null),
+            ("Operators:EmailMockAgnosticHttp:SimulateErrors", httpSimulate),
+            ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:8000"),
+            ("Operators:EmailMockAgnosticHttp:TimeoutSeconds", httpTimeout));
+        var services = new ServiceCollection();
+        await services.AddOperatorModules(configuration, PackCallEnvironment.Test, OperatorHostRole.Worker);
+        await using var provider = services.BuildServiceProvider();
+
+        var expected = new OperatorMeasurementProfile(expectedMode, TimeSpan.FromSeconds(expectedTimeoutSeconds), expectedSimulate);
+        Assert.Equal(expected, provider.GetRequiredService<OperatorMeasurementProfile>());
+        Assert.Single(services, descriptor => descriptor.ServiceType == typeof(OperatorMeasurementProfile));
+    }
+
+    [Fact]
+    public async Task ModuleWithoutProfileFallsBackToDefaultProfile()
+    {
+        IOperatorModule module = new ProbeModule(ContactChannel.Email, "ProbeOperator");
+        Assert.Null(module.MeasurementProfile(Config()));
+
+        var services = new ServiceCollection();
+        await services.AddOperatorModules(Config(("TEST_SENDER_MODE", null)), PackCallEnvironment.Test,
+            OperatorHostRole.Worker, [module]);
+        await using var provider = services.BuildServiceProvider();
+        Assert.Equal(OperatorMeasurementProfile.Default, provider.GetRequiredService<OperatorMeasurementProfile>());
+    }
+
     private sealed class ProbeModule(string channel, string name) : IOperatorModule
     {
         public bool Registered { get; private set; }
         public OperatorKey Key => new(channel, name);
-        public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
+        public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
         public bool IsEnabled(IConfiguration configuration) => true;
-        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, OperatorHostRole role, CancellationToken ct)
+        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
+            OperatorHostRole role, CancellationToken ct)
         {
             Registered = true;
             return Task.CompletedTask;
         }
+    }
+
+    public sealed class ConsumerOnlyModule : IOperatorModule
+    {
+        public OperatorKey Key => new(ContactChannel.Email, "ConsumerOnly");
+        public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
+        public bool IsEnabled(IConfiguration configuration) => true;
+        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
+            OperatorHostRole role, CancellationToken ct) => Task.CompletedTask;
     }
 
     private sealed class NamedChannel(string name) : IChannel

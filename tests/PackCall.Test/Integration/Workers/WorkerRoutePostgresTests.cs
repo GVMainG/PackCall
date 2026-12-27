@@ -17,12 +17,15 @@ using PackCall.Core.Channels;
 using PackCall.Core.Diagnostics;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
+using PackCall.Core.Hosting;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.Telegram.TelegramBot;
 using PackCall.Worker.Background;
 using Serilog;
 
@@ -658,10 +661,12 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1}}""");
         });
 
-        // Два Worker одного бота: отдельные отправители и квоты, общая строка telegram_bot_quotas.
+        // Два Worker одного бота: отдельные отправители и адаптеры, общий store и строка telegram_bot_quotas.
         var factory = _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>();
-        var senderA = new TelegramSender(server.Url, new PostgresTelegramQuota(factory, botId: 123));
-        var senderB = new TelegramSender(server.Url, new PostgresTelegramQuota(factory, botId: 123));
+        var store = new PostgresSendQuotaStore(factory);
+        var interval = TimeSpan.FromMilliseconds(33.5);
+        var senderA = new TelegramSender(server.Url, new TelegramQuota(store, 123, interval));
+        var senderB = new TelegramSender(server.Url, new TelegramQuota(store, 123, interval));
         await using var workerA = BuildRouteProvider((TelegramKey, senderA));
         await using var workerB = BuildRouteProvider((TelegramKey, senderB));
 
@@ -817,10 +822,11 @@ public class WorkerRoutePostgresTests : PostgresTestBase
     private sealed class ProbeOperatorModule(OperatorKey key, FakeMessageSender sender) : IOperatorModule
     {
         public OperatorKey Key => key;
-        public IReadOnlyList<string> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
+        public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test];
         public bool IsEnabled(IConfiguration configuration) => true;
 
-        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, OperatorHostRole role, CancellationToken ct)
+        public Task RegisterAsync(IServiceCollection services, IConfiguration configuration, PackCallEnvironment environment,
+            OperatorHostRole role, CancellationToken ct)
         {
             services.AddKeyedSingleton<IMessageSender>(Key, sender);
             return Task.CompletedTask;

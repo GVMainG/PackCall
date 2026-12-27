@@ -2,9 +2,8 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using PackCall.Core.Sending;
-using PackCall.Infrastructure.Hosting;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators.Email.EmailMockAgnosticHttp;
 
 public sealed class HttpTestEmailSender(TestOperatorSettings settings) : IMessageSender, IDisposable
 {

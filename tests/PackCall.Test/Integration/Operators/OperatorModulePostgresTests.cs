@@ -5,7 +5,11 @@ using PackCall.Core.Entities;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnostic;
+using PackCall.Operators.Email.EmailMockAgnosticHttp;
+using PackCall.Operators.Telegram.TelegramBot;
 using System.Text.Json;
 
 namespace PackCall.Core.Test;

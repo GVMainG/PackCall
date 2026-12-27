@@ -20,11 +20,8 @@ public static class ChannelRegistry
     public static IChannel Resolve(string name)
     {
         lock (Gate)
-        {
-            if (Discovered().TryGetValue(name, out var channel))
-                return channel;
-            throw new ContactValidationException("Неизвестный канал контакта.");
-        }
+            return Discovered().GetValueOrDefault(name)
+                ?? throw new ContactValidationException("Неизвестный канал контакта.");
     }
 
     // Хук для тестов: пробный канал живёт до снятия регистрации.
@@ -32,9 +29,10 @@ public static class ChannelRegistry
     {
         lock (Gate)
         {
-            if (!Discovered().TryAdd(channel.Name, channel))
-                throw new InvalidOperationException($"Канал '{channel.Name}' уже зарегистрирован.");
-            return new Registration(channel);
+            var name = channel.Name;
+            if (!Discovered().TryAdd(name, channel))
+                throw new InvalidOperationException($"Канал '{name}' уже зарегистрирован.");
+            return new Registration(name);
         }
     }
 
@@ -57,16 +55,16 @@ public static class ChannelRegistry
         return discovered;
     }
 
-    private sealed class Registration(IChannel channel) : IDisposable
+    private sealed class Registration(string? name) : IDisposable
     {
         public void Dispose()
         {
             lock (Gate)
             {
-                // Устаревший хук не снимает канал, перерегистрированный под тем же именем.
-                if (_channels is not null && _channels.TryGetValue(channel.Name, out var current) &&
-                    ReferenceEquals(current, channel))
-                    _channels.Remove(channel.Name);
+                if (name is null)
+                    return;
+                Discovered().Remove(name);
+                name = null;
             }
         }
     }

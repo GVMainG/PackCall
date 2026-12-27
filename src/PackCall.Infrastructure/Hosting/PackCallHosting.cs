@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using PackCall.Core.Hosting;
 using Serilog;
 
 namespace PackCall.Infrastructure.Hosting;
@@ -34,8 +35,9 @@ public static class PackCallHosting
         return services;
     }
 
-    public static IServiceCollection AddSchemaGate(this IServiceCollection services)
+    public static IServiceCollection AddSchemaGate(this IServiceCollection services, PackCallEnvironment environment)
     {
+        services.AddSingleton(typeof(PackCallEnvironment), environment);
         services.Configure<HostOptions>(options => options.ServicesStartConcurrently = false);
         services.AddHostedService<SchemaGate>();
         return services;

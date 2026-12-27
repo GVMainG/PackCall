@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace PackCall.Infrastructure.Sending;
+namespace PackCall.Operators;
 
 internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool useProxy = true) : IDisposable
 {

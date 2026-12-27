@@ -1,8 +1,10 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using PackCall.Core.Entities;
-using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnostic;
+using PackCall.Operators.Email.EmailMockAgnosticHttp;
 
 namespace PackCall.Core.Test;
 

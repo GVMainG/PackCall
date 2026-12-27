@@ -76,9 +76,10 @@ public sealed class CampaignService(
             throw new ArgumentException("Укажите хотя бы один канал.", nameof(channels));
 
         var channelSnapshot = new List<string>(selectedChannels.Length);
+        var knownChannels = ChannelRegistry.Names;
         foreach (var channel in selectedChannels)
         {
-            if (channel is null || !ChannelRegistry.Names.Contains(channel, StringComparer.Ordinal))
+            if (channel is null || !knownChannels.Contains(channel, StringComparer.Ordinal))
                 throw new ArgumentException($"Неизвестный канал: '{channel}'.", nameof(channels));
             channelSnapshot.Add(channel);
         }
@@ -104,16 +105,23 @@ public sealed class CampaignService(
         {
             if (selectedOperators is not null && selectedOperators.ContainsKey(channel))
                 continue;
-            var enabled = EnabledOperators(channel);
-            if (enabled.Count > 1)
-                throw new CampaignRouteAmbiguousException(channel, enabled.Select(route => route.Name).ToArray());
+            ResolveImplicitOperator(channel);
         }
 
         return (selectedContacts, channelSnapshot, selectedOperators);
     }
 
-    private IReadOnlyList<OperatorRoute> EnabledOperators(string channel) =>
-        catalog.Routes.Where(route => route.Enabled && route.Channel == channel).ToArray();
+    private string? ResolveImplicitOperator(string channel)
+    {
+        var names = catalog.Routes.Where(route => route.Enabled && route.Channel == channel)
+            .Select(route => route.Name).ToArray();
+        return names switch
+        {
+            [] => null,
+            [var name] => name,
+            _ => throw new CampaignRouteAmbiguousException(channel, names)
+        };
+    }
 
     public Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct) =>
         deliveryRepository.FormDeliveriesFromSnapshotAsync(campaignId, ct);
@@ -173,12 +181,8 @@ public sealed class CampaignService(
                         throw new ChannelOperatorUnavailableException(channel);
                     continue;
                 }
-                var enabled = EnabledOperators(channel);
-                if (enabled.Count == 0)
-                    throw new ChannelOperatorUnavailableException(channel);
-                if (enabled.Count > 1)
-                    throw new CampaignRouteAmbiguousException(channel, enabled.Select(route => route.Name).ToArray());
-                toPin.Add((channel, enabled[0].Name));
+                var name = ResolveImplicitOperator(channel) ?? throw new ChannelOperatorUnavailableException(channel);
+                toPin.Add((channel, name));
             }
         }
         ct.ThrowIfCancellationRequested();
@@ -208,11 +212,7 @@ public sealed class CampaignService(
         var campaign = await GetRequiredCampaignAsync(campaignId, ct);
         var previousStatus = campaign.Status;
         campaign.StatusFromPausedToInProgress(DateTime.UtcNow);
-        return await ActivateCampaignAsync(campaign, previousStatus, ct);
-    }
 
-    private async Task<Campaign> ActivateCampaignAsync(Campaign campaign, CampaignStatus previousStatus, CancellationToken ct)
-    {
         if (!await deliveryRepository.HasPendingDeliveriesAsync(campaign.Id, ct))
             campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
 
@@ -245,8 +245,7 @@ public sealed class CampaignService(
         if (previousStatus == CampaignStatus.Paused &&
             current.Status is CampaignStatus.InProgress or CampaignStatus.Completed)
             return current;
-        if (current.Status == campaign.Status &&
-            (previousStatus != CampaignStatus.Draft || campaign.Status != CampaignStatus.Completed))
+        if (current.Status == campaign.Status)
             return current;
         throw new DomainException("Статус кампании изменился другим запросом. Повторите операцию.");
     }

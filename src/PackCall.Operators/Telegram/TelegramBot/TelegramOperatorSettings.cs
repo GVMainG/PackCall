@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
-using PackCall.Infrastructure.Sending;
+using PackCall.Core.Hosting;
 
-namespace PackCall.Infrastructure.Hosting;
+namespace PackCall.Operators.Telegram.TelegramBot;
 
 public sealed class TelegramOperatorSettings
 {
@@ -18,9 +18,8 @@ public sealed class TelegramOperatorSettings
     public Uri? Endpoint { get; }
     public long? LiveChatId { get; }
 
-    public static TelegramOperatorSettings Parse(IConfiguration configuration)
+    public static TelegramOperatorSettings Parse(IConfiguration configuration, PackCallEnvironment environment)
     {
-        var environment = PackCallEnvironment.Parse(configuration);
         var rawUrl = configuration["TELEGRAM_API_BASE_URL"]?.Trim();
         if (environment == PackCallEnvironment.Prod)
         {
@@ -51,7 +50,11 @@ public sealed class TelegramOperatorSettings
         return new(endpoint.Uri);
     }
 
-    public async Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration, CancellationToken ct = default)
+    public Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration, CancellationToken ct = default) =>
+        ValidateLiveEndpointAsync(configuration, TelegramSender.VerifyBotAsync, ct);
+
+    internal async Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration,
+        Func<Uri, CancellationToken, Task<long>> getMe, CancellationToken ct = default)
     {
         if (LiveChatId is null) return null;
 
@@ -60,7 +63,7 @@ public sealed class TelegramOperatorSettings
             throw new PackCallConfigurationException("TelegramInvalidBotToken");
 
         var endpoint = new Uri($"{OfficialBaseUrl}/bot{token}/sendMessage");
-        var botId = await TelegramSender.VerifyBotAsync(new Uri(endpoint, "getMe"), ct);
+        var botId = await getMe(new Uri(endpoint, "getMe"), ct);
         return (endpoint, botId);
     }
 }

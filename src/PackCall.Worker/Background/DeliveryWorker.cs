@@ -7,7 +7,6 @@ using PackCall.Core.Entities;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
 using ILogger = Serilog.ILogger;
 
 namespace PackCall.Worker.Background;
@@ -53,8 +52,8 @@ public sealed class DeliveryWorker : BackgroundService
         // остальные полосы обслуживают все прочие каналы (включая третий) через excludeChannel.
         var processing = Enumerable.Range(0, _options.Parallelism)
             .Select(lane => RunLoopAsync(lane, stoppingToken,
-                channel: !_separateTelegram ? null : lane == 0 ? ContactChannel.Telegram : null,
-                excludeChannel: !_separateTelegram || lane == 0 ? null : ContactChannel.Telegram));
+                channel: _separateTelegram && lane == 0 ? ContactChannel.Telegram : null,
+                excludeChannel: _separateTelegram && lane != 0 ? ContactChannel.Telegram : null));
         await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, channel: null)));
     }
 
@@ -166,7 +165,7 @@ public sealed class DeliveryWorker : BackgroundService
                 PerformanceMetrics.Count(Event.Cancellation, Outcome.Lease);
                 _logger.Warning("Время закрепления доставки {DeliveryId} истекает; доставка будет возвращена для повтора", delivery.Id);
             }
-            catch (TestOperatorException exception) when (!ct.IsCancellationRequested)
+            catch (SendException exception) when (!ct.IsCancellationRequested)
             {
                 outcome = observation?.Outcome ?? Outcome.Error;
                 _logger.Warning(exception, "Ошибка оператора доставки {DeliveryId}; закрепление сохранено", delivery.Id);

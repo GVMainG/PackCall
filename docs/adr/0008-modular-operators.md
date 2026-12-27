@@ -30,8 +30,9 @@ AD-3 и ADR 0003 фиксируют для релиза 0.5 ровно один 
 4. **Независимые настройки.** Модуль читает собственные ключи (`Operators:<Name>:Enabled`,
    `SimulateErrors`, `Url`, `TimeoutSeconds`) с переходным fallback на
    `TEST_SENDER_MODE`/`TEST_SIMULATE_ERRORS`/`TEST_OPERATOR_URL`/`TEST_OPERATOR_TIMEOUT_SECONDS`
-   и валидирует свой срез готовыми правилами `TestOperatorSettings.Parse` на in-memory overlay
-   (правила URL/таймаута/bool и тексты ошибок не дублируются). Срез регистрируется в Keyed DI
+   и передаёт секцию напрямую в `TestOperatorSettings.Parse`. Парсер применяет общие
+   правила URL, таймаута и bool, сохраняя приоритет настроек секции и тексты ошибок.
+   Срез регистрируется в Keyed DI
    под парой модуля; зависимости не пересекаются. Telegram делегирует
    `TelegramOperatorSettings.Parse`/`ValidateLiveEndpointAsync`: fake — в обеих ролях,
    live — отправитель только в Worker (проверка `getMe`), в Api — availability-маркер.

@@ -11,22 +11,27 @@ using PackCall.Core.Services;
 using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
+using PackCall.Operators;
+using PackCall.Operators.Email;
+using PackCall.Operators.Email.EmailMockAgnostic;
+using PackCall.Operators.Email.EmailMockAgnosticHttp;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Worker.Background;
 
 var builder = Host.CreateApplicationBuilder(args);
 PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
+var environment = PackCallConfiguration.ParseEnvironment(builder.Configuration);
 var id = Environment.GetEnvironmentVariable("IDENTITY") ?? $"acceptance-{Guid.NewGuid():N}";
 builder.Services.AddPackCallLogging(builder.Configuration, "Workers.Acceptance", id);
 builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration) + ";Application Name=" + id);
-builder.Services.AddDeliveryProcessing(PackCall.Infrastructure.Hosting.TestOperatorSettings.Parse(builder.Configuration));
+builder.Services.AddDeliveryProcessing();
+await builder.Services.AddOperatorModules(builder.Configuration, environment, OperatorHostRole.Worker);
 // Стенд API закрепляет маршрут в своём режиме, а probe-воркер SM-6 может работать в другом:
 // обе Email-пары объявлены доступными, сценарный отправитель регистрируется под обоими ключами.
 builder.Services.AddOperatorRoute(new OperatorKey(ContactChannel.Email, "EmailMockAgnostic"), enabled: true);
 builder.Services.AddOperatorRoute(new OperatorKey(ContactChannel.Email, "EmailMockAgnosticHttp"), enabled: true);
 builder.Services.AddSingleton(new WorkerIdentity(id));
-var settings = TestOperatorSettings.Parse(builder.Configuration);
+var settings = TestOperatorSettings.Parse(builder.Configuration, environment);
 builder.Services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
 IMessageSender CreateSender() => settings.Mode == TestSenderMode.Http
     ? new HttpTestEmailSender(settings) : new MockEmailSender(settings.SimulateErrors);
@@ -41,7 +46,7 @@ if (sm6Case is null)
 }
 else
     Sm6Controls.Register(builder.Services, sm6Case, CreateSender);
-builder.Services.AddSchemaGate();
+builder.Services.AddSchemaGate(environment);
 builder.Services.Configure<DeliveryWorkerOptions>(o => {
     o.Parallelism = 1; o.BatchSize = 1; o.LockDuration = TimeSpan.FromSeconds(sm6Case == "recovery" ? 60 : 20);
     o.RecoveryInterval = TimeSpan.FromMilliseconds(100); o.IdleDelay = TimeSpan.FromMilliseconds(100);

@@ -22,4 +22,8 @@
     <ProjectReference Include="..\PackCall.Core\PackCall.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="PackCall.Test" />
+  </ItemGroup>
+
 </Project>

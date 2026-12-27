@@ -39,12 +39,15 @@ public sealed class ChannelRegistryTests
         Assert.Equal(new[] { "email", "telegram" }, ChannelRegistry.Names);
     }
 
-    [Fact]
-    public void StaleRegistrationDoesNotRemoveReRegisteredChannel()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StaleRegistrationDoesNotRemoveReRegisteredChannel(bool reuseInstance)
     {
-        var stale = ChannelRegistry.Register(new ProbeChannel());
+        var probe = new ProbeChannel();
+        var stale = ChannelRegistry.Register(probe);
         stale.Dispose();
-        var second = new ProbeChannel();
+        var second = reuseInstance ? probe : new ProbeChannel();
         using var current = ChannelRegistry.Register(second);
         stale.Dispose();
         Assert.Same(second, ChannelRegistry.Resolve("probe"));

@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
+using PackCall.Core.Hosting;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 using Serilog;
@@ -31,10 +32,10 @@ public sealed class EnvironmentMarkerTests : IAsyncLifetime
     public async Task FreshDatabase_BindsAutomaticallyAndStaysSingleRow()
     {
         await using var db = Context();
-        await EnvironmentMarker.BindAsync(db, "test", null, CancellationToken.None);
+        await EnvironmentMarker.BindAsync(db, PackCallEnvironment.Test, null, CancellationToken.None);
         Assert.Equal("test", await EnvironmentMarker.ReadAsync(db, CancellationToken.None));
         Assert.Contains(MarkerMigration, await db.Database.GetAppliedMigrationsAsync());
-        await EnvironmentMarker.BindAsync(db, "test", null, CancellationToken.None);
+        await EnvironmentMarker.BindAsync(db, PackCallEnvironment.Test, null, CancellationToken.None);
         Assert.Equal(1L, await SqlAsync("SELECT count(*) FROM packcall_environment"));
     }
 
@@ -46,17 +47,17 @@ public sealed class EnvironmentMarkerTests : IAsyncLifetime
         var history = (await db.Database.GetAppliedMigrationsAsync()).Order().ToArray();
 
         var error = await Assert.ThrowsAsync<PackCallConfigurationException>(
-            () => EnvironmentMarker.BindAsync(db, "test", null, CancellationToken.None));
+            () => EnvironmentMarker.BindAsync(db, PackCallEnvironment.Test, null, CancellationToken.None));
         Assert.Contains("--confirm-environment=test", error.Message);
         Assert.Equal(history, (await db.Database.GetAppliedMigrationsAsync()).Order().ToArray());
         Assert.Null(await EnvironmentMarker.ReadAsync(db, CancellationToken.None));
 
         // Подтверждение другого окружения не закрепляет маркер.
         await Assert.ThrowsAsync<PackCallConfigurationException>(
-            () => EnvironmentMarker.BindAsync(db, "test", "prod", CancellationToken.None));
+            () => EnvironmentMarker.BindAsync(db, PackCallEnvironment.Test, "prod", CancellationToken.None));
         Assert.Null(await EnvironmentMarker.ReadAsync(db, CancellationToken.None));
 
-        await EnvironmentMarker.BindAsync(db, "test", "test", CancellationToken.None);
+        await EnvironmentMarker.BindAsync(db, PackCallEnvironment.Test, " TEST ", CancellationToken.None);
         Assert.Equal("test", await EnvironmentMarker.ReadAsync(db, CancellationToken.None));
         Assert.Contains(MarkerMigration, await db.Database.GetAppliedMigrationsAsync());
     }
@@ -65,11 +66,11 @@ public sealed class EnvironmentMarkerTests : IAsyncLifetime
     public async Task ForeignMarker_RejectsAlwaysEvenWithConfirmation()
     {
         await using var db = Context();
-        await EnvironmentMarker.BindAsync(db, "test", null, CancellationToken.None);
+        await EnvironmentMarker.BindAsync(db, PackCallEnvironment.Test, null, CancellationToken.None);
         var history = (await db.Database.GetAppliedMigrationsAsync()).Order().ToArray();
 
         var error = await Assert.ThrowsAsync<PackCallConfigurationException>(
-            () => EnvironmentMarker.BindAsync(db, "prod", "prod", CancellationToken.None));
+            () => EnvironmentMarker.BindAsync(db, PackCallEnvironment.Prod, "prod", CancellationToken.None));
         Assert.Contains("test", error.Message);
         Assert.Contains("prod", error.Message);
         Assert.Equal("test", await EnvironmentMarker.ReadAsync(db, CancellationToken.None));
@@ -81,7 +82,7 @@ public sealed class EnvironmentMarkerTests : IAsyncLifetime
     {
         await using var db = Context();
         await db.GetService<IMigrator>().MigrateAsync();
-        var gate = Gate("test");
+        var gate = Gate(PackCallEnvironment.Test);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => gate.StartingAsync(deadline.Token));
         Assert.Contains("--confirm-environment=test", error.Message);
@@ -93,7 +94,7 @@ public sealed class EnvironmentMarkerTests : IAsyncLifetime
         await using var db = Context();
         await db.GetService<IMigrator>().MigrateAsync();
         await SqlAsync("INSERT INTO packcall_environment (environment, bound_at) VALUES ('prod', clock_timestamp())");
-        var gate = Gate("test");
+        var gate = Gate(PackCallEnvironment.Test);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => gate.StartingAsync(deadline.Token));
         Assert.Contains("prod", error.Message);
@@ -108,7 +109,7 @@ public sealed class EnvironmentMarkerTests : IAsyncLifetime
         await db.GetService<IMigrator>().MigrateAsync(BeforeMarker);
         await SqlAsync("CREATE TABLE packcall_environment (environment text PRIMARY KEY, bound_at timestamptz NOT NULL)");
         await SqlAsync("INSERT INTO packcall_environment (environment, bound_at) VALUES ('prod', clock_timestamp())");
-        var gate = Gate("test");
+        var gate = Gate(PackCallEnvironment.Test);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => gate.StartingAsync(deadline.Token));
         Assert.Contains("prod", error.Message);
@@ -122,20 +123,18 @@ public sealed class EnvironmentMarkerTests : IAsyncLifetime
         await using var db = Context();
         await db.GetService<IMigrator>().MigrateAsync();
         await SqlAsync("INSERT INTO packcall_environment (environment, bound_at) VALUES ('test', clock_timestamp())");
-        var gate = Gate("test");
+        var gate = Gate(PackCallEnvironment.Test);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await gate.StartingAsync(deadline.Token).WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    private SchemaGate Gate(string environment)
+    private SchemaGate Gate(PackCallEnvironment environment)
     {
         var factory = new MarkerContextFactory(ConnectionString);
         var lifetime = A.Fake<IHostApplicationLifetime>();
         A.CallTo(() => lifetime.ApplicationStopping).Returns(CancellationToken.None);
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
-            new Dictionary<string, string?> { ["PACKCALL_ENVIRONMENT"] = environment }).Build();
         var logger = new LoggerConfiguration().CreateLogger();
-        return new SchemaGate(factory, lifetime, logger, configuration);
+        return new SchemaGate(factory, lifetime, logger, environment);
     }
 
     private AppDbContext Context() => new(new DbContextOptionsBuilder<AppDbContext>()

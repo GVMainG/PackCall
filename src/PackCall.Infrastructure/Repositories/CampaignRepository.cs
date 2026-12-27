@@ -45,15 +45,12 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         await dbContext.CampaignChannels.Where(channel => channel.CampaignId == id)
             .Select(channel => channel.Channel).ToListAsync(ct);
 
-    public async Task<IReadOnlyList<(string Channel, string? Operator)>> GetRoutesAsync(Guid id, CancellationToken ct)
-    {
-        var rows = await dbContext.CampaignChannels.AsNoTracking()
+    public async Task<IReadOnlyList<(string Channel, string? Operator)>> GetRoutesAsync(Guid id, CancellationToken ct) =>
+        await dbContext.CampaignChannels.AsNoTracking()
             .Where(row => row.CampaignId == id)
             .OrderBy(row => row.Channel)
-            .Select(row => new { row.Channel, row.Operator })
-            .ToListAsync(ct);
-        return rows.Select(row => (row.Channel, row.Operator)).ToArray();
-    }
+            .Select(row => new ValueTuple<string, string?>(row.Channel, row.Operator))
+            .ToArrayAsync(ct);
 
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct) =>
         Pagination.ReadPageAsync(dbContext.Campaigns.AsNoTracking(), campaign => campaign.Id, pageNumber, pageSize, ct);
