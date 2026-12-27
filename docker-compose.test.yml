@@ -7,9 +7,19 @@ services:
       TEST_SIMULATE_ERRORS: ${TEST_SIMULATE_ERRORS:-false}
       TEST_OPERATOR_URL: ${TEST_OPERATOR_URL?TEST_OPERATOR_URL must be set (empty allowed for inprocess)}
       TEST_OPERATOR_TIMEOUT_SECONDS: ${TEST_OPERATOR_TIMEOUT_SECONDS:?TEST_OPERATOR_TIMEOUT_SECONDS must be set}
+    # Docker не публикует порты на internal-сети; edge даёт доступ к API с хоста. Api не отправляет доставки (INV-3 про Worker).
+    networks: [default, edge]
   packcall.worker:
     environment:
       <<: *packcall-test-environment
   packcall.migrator:
     environment:
       PACKCALL_ENVIRONMENT: test
+
+# Сетевая изоляция test-отправки (решение 4Б, ADR 0009): у отправочных сервисов нет внешнего маршрута.
+# Published-порт API доступен с хоста через edge; SDK-тесту run.py внешний NuGet даёт отдельный bridge.
+networks:
+  default:
+    internal: true
+  edge:
+    internal: false
