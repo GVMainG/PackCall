@@ -1,6 +1,4 @@
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using PackCall.Core.Sending;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Journaling;
@@ -9,7 +7,6 @@ using Microsoft.AspNetCore.Http;
 using System.Text.Json;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
-using PackCall.Infrastructure.Sending;
 
 namespace PackCall.Core.Test;
 

@@ -6,7 +6,6 @@ using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
-using System.Text.Json;
 
 namespace PackCall.Core.Test;
 

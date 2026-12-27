@@ -1,0 +1,20 @@
+using System.Net.Mail;
+using PackCall.Core.Entities;
+using PackCall.Core.Exceptions;
+
+namespace PackCall.Core.Channels;
+
+public sealed class EmailChannel : IChannel
+{
+    public string Name => ContactChannel.Email;
+    public int? MaxMessageLength => null;
+
+    public string NormalizeAddress(string? address)
+    {
+        var value = (address?.Trim() ?? "").ToLowerInvariant();
+        if (value.Length > 255 || value.Contains('\0') || !MailAddress.TryCreate(value, out var email) ||
+            !string.Equals(email.Address, value, StringComparison.Ordinal))
+            throw new ContactValidationException("Укажите корректный email длиной не более 255 символов.");
+        return value;
+    }
+}

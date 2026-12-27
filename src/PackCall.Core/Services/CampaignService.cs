@@ -1,3 +1,4 @@
+using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
@@ -75,7 +76,7 @@ public sealed class CampaignService(
         var channelSnapshot = new List<string>(selectedChannels.Length);
         foreach (var channel in selectedChannels)
         {
-            if (channel is null || !ContactChannel.SupportedChannels.Contains(channel, StringComparer.Ordinal))
+            if (channel is null || !ChannelRegistry.Names.Contains(channel, StringComparer.Ordinal))
                 throw new ArgumentException($"Неизвестный канал: '{channel}'.", nameof(channels));
             channelSnapshot.Add(channel);
         }

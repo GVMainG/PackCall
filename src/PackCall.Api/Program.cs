@@ -1,64 +1,30 @@
 using System.Text.Json.Serialization;
-using System.Text.Json.Nodes;
-using Microsoft.AspNetCore.Mvc.Controllers;
-using Microsoft.OpenApi;
-using PackCall.Api.Controllers;
 using PackCall.Api.Middleware;
-using PackCall.Api.Models;
-using PackCall.Core.Entities;
-using PackCall.Core.Services;
+using PackCall.Api.OpenApi;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
+using PackCall.Infrastructure.Sending;
 
 try
 {
     var builder = WebApplication.CreateBuilder(args);
 
     PackCallHosting.LoadConfiguration(builder.Configuration, builder.Environment.EnvironmentName, args);
-    var operatorSettings = TestOperatorSettings.Parse(builder.Configuration);
-    var telegramSettings = TelegramOperatorSettings.Parse(builder.Configuration);
+    // Страж окружения до 8.3: собственные срезы проверяют модули операторов.
+    TestOperatorSettings.Parse(builder.Configuration);
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Api");
 
     builder.Services.AddControllers().AddJsonOptions(options =>
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
-    builder.Services.AddOpenApi(options =>
-    {
-        options.AddSchemaTransformer((schema, context, _) =>
-        {
-            if (context.JsonTypeInfo.Type == typeof(CreateCampaignRequest) &&
-                schema.Properties?["channels"] is OpenApiSchema { Items: OpenApiSchema channel })
-            {
-                channel.Enum = ContactChannel.SupportedChannels.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
-            }
-            return Task.CompletedTask;
-        });
-        options.AddOperationTransformer((operation, context, _) =>
-        {
-            if (context.Description.ActionDescriptor is ControllerActionDescriptor action &&
-                action.ControllerTypeInfo.AsType() == typeof(CampaignsController) &&
-                action.MethodInfo.Name == nameof(CampaignsController.CreateCampaign) &&
-                operation.Responses?["201"] is OpenApiResponse created)
-            {
-                created.Headers ??= new Dictionary<string, IOpenApiHeader>();
-                created.Headers["Location"] = new OpenApiHeader
-                {
-                    Required = true,
-                    Description = "URL деталей созданной кампании.",
-                    Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uri" }
-                };
-            }
-            return Task.CompletedTask;
-        });
-    });
+    builder.Services.AddOpenApi(options => options.AddPackCallTransformers());
     builder.Services.AddProblemDetails();
     builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     builder.Services.AddCampaignManagement();
-    builder.Services.AddChannelOperators(operatorSettings);
-    builder.Services.AddTelegramOperator(telegramSettings);
+    await builder.Services.AddOperatorModules(builder.Configuration, OperatorHostRole.Api);
     builder.Services.AddSchemaGate();
-    builder.Services.AddPerformanceMeasurement(builder.Configuration, operatorSettings, "api");
+    builder.Services.AddPerformanceMeasurement(builder.Configuration, "api");
 
     var app = builder.Build();
 

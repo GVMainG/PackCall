@@ -27,6 +27,8 @@ public class ContactTests
     [InlineData("email", "Name <user@example.com>")]
     [InlineData("email", null)]
     [InlineData("sms", "42")]
+    [InlineData("Email", "user@example.com")]
+    [InlineData("TELEGRAM", "42")]
     public void CreateRejectsInvalidAddress(string channel, string? address) =>
         Assert.Throws<ContactValidationException>(() => Contact.Create([(channel, address)], DateTime.UnixEpoch));
 
