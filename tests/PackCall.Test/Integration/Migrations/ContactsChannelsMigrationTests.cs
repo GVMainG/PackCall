@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
+using PackCall.Core.Entities;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Repositories;
 
@@ -83,7 +84,7 @@ public sealed class ContactsChannelsMigrationTests : IAsyncLifetime
             VALUES (gen_random_uuid(), '00000000-0000-0000-0000-000000000003',
                 '00000000-0000-0000-0000-000000000002', 'telegram', '12345', 0, now(), now());
             """);
-        var repository = new DeliveryRepository(db, new MigrationContextFactory(ConnectionString), new EmailOperatorAvailability());
+        var repository = new DeliveryRepository(db, new MigrationContextFactory(ConnectionString), new TestOperators(ContactChannel.Email));
         Assert.Empty(await repository.CaptureBatchAsync(10, "test-worker", TimeSpan.FromMinutes(1), CancellationToken.None));
     }
 

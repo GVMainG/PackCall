@@ -161,11 +161,6 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     }
 }
 
-internal sealed class EmailOperatorAvailability : IChannelOperatorAvailability
-{
-    public bool HasOperator(string channel) => channel == ContactChannel.Email;
-}
-
 internal sealed class FakeContactRepository : IContactRepository
 {
     public List<Contact> Items { get; } = new();
@@ -248,12 +243,20 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
 
     public DeliveryStatusCounts CountStatuses(Guid campaignId)
     {
-        var deliveries = _store.Where(delivery => delivery.CampaignId == campaignId).ToList();
-        return new DeliveryStatusCounts(deliveries.Count,
-            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Waiting),
-            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.InProgress),
-            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Sent),
-            deliveries.Count(delivery => delivery.DeliveryStatus == DeliveryStatus.Failed));
+        var counts = new Dictionary<DeliveryStatus, int>();
+        var total = 0;
+        foreach (var delivery in _store)
+        {
+            if (delivery.CampaignId != campaignId) continue;
+            total++;
+            var status = delivery.DeliveryStatus;
+            counts[status] = counts.GetValueOrDefault(status) + 1;
+        }
+        return new DeliveryStatusCounts(total,
+            counts.GetValueOrDefault(DeliveryStatus.Waiting),
+            counts.GetValueOrDefault(DeliveryStatus.InProgress),
+            counts.GetValueOrDefault(DeliveryStatus.Sent),
+            counts.GetValueOrDefault(DeliveryStatus.Failed));
     }
 
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
@@ -312,7 +315,6 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     public Task<bool> TryCompleteAsync(Delivery delivery, string? workerId, DateTime? lockExpiresAt, CancellationToken ct) =>
         CompleteHandler?.Invoke() ?? Task.FromResult(workerId is not null && lockExpiresAt > DateTime.UtcNow);
 
-
     public Task<bool> HasPendingDeliveriesAsync(Guid campaignId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -339,10 +341,31 @@ internal sealed class FakeMessageSender : IMessageSender
 
 internal sealed class FakeJournal : IDeliveryStatusJournal
 {
+    public bool Fail { get; set; }
+    public Action? OnAppend { get; set; }
     public List<StatusChangeEntry> Entries { get; } = new();
     public Task AppendAsync(StatusChangeEntry entry, CancellationToken ct)
     {
+        OnAppend?.Invoke();
+        if (Fail) throw new IOException("secret-canary");
         Entries.Add(entry);
         return Task.CompletedTask;
     }
+}
+
+internal sealed class TestOperators(params string[] channels) : IChannelOperatorAvailability
+{
+    public bool HasOperator(string channel) => channels.Contains(channel);
+}
+
+internal sealed class TestLeaseClock(Func<DateTime>? read = null) : ILeaseClock
+{
+    public Task<DateTime> GetUtcNowAsync(CancellationToken ct) => Task.FromResult(read?.Invoke() ?? DateTime.UtcNow);
+}
+
+internal sealed class TestTime(Func<long> timestamp, long frequency = 1000, Func<DateTimeOffset>? utc = null) : TimeProvider
+{
+    public override long TimestampFrequency => frequency;
+    public override long GetTimestamp() => timestamp();
+    public override DateTimeOffset GetUtcNow() => utc?.Invoke() ?? DateTimeOffset.UtcNow;
 }

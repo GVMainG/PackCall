@@ -9,9 +9,9 @@
 | SM-2 (FR-9) | `Integration/Campaigns` | `dotnet test tests/PackCall.Test --filter "FullyQualifiedName~CampaignAudiencePostgresTests&#124;FullyQualifiedName~StartRejectsMissingOperatorBeforeWorkerCanCapture" --logger trx` | С выделенной PostgreSQL БД проходят три случая. В выводе теста Worker ожидаются 2 попытки по 2 ID, 0 повторов и вызовов вне выборки, 1 Sent и 1 Failed. Смешанная кампания остаётся Draft |
 | C# по модулю | Api, Campaigns, Deliveries, Workers, Operators, Measurements | `dotnet test tests/PackCall.Test --filter "Module=Workers"` | Можно сочетать: `"Category=Unit&Module=Workers"` |
 | C# с изолированной БД | `tests/PackCall.Test` | `python scripts/performance/postgres_tests.py` | Docker Engine в режиме Linux containers. Скрипт применяет миграции к временной БД, запускает весь набор в контейнере .NET SDK 10 и проверяет TRX на пропуски |
-| Offline Python | `tests/tools/performance` | `python -m pytest tests/tools/performance -q` | Проверки инструментов анализа, чтения и сбора (`jsonschema`, `pytest` из `scripts/performance/requirements.txt`); в CI прогоняется в job `python_offline` с запретом скипов |
+| Offline Python | `tests/tools/performance` | `python -m pytest tests/tools/performance -q` | Проверки инструментов анализа, чтения и сбора (`jsonschema`, `pytest` из `scripts/performance/requirements.txt`); отчёт JUnit проверяется на пропуски |
 | Offline Python | `tests/tools/operators` | `python -m unittest discover -s tests/tools/operators -p "test_*.py" -v` | 4 теста orchestration с mock-процессами |
-| Offline Python | `tests/tools/ci` | `python -m unittest discover -s tests/tools/ci -p "test_*.py" -v` | 47 проверок: strict UTF-8 (6), release gate (18), TRX-счётчик (9), JUnit-счётчик (6), контракт workflow (8) |
+| Offline Python | `tests/tools/ci` | `python -m unittest discover -s tests/tools/ci -p "test_*.py" -v` | Проверки UTF-8 и валидаторов отчётов TRX/JUnit |
 | Contract Python | `tests/acceptance/operators/operator_contract.py` | `python tests/acceptance/operators/operator_contract.py` | 5 тестов ASGI, без Docker |
 | Acceptance | `tests/acceptance/workers/lifecycle` | См. [README](acceptance/workers/lifecycle/README.md) | Docker Engine, Compose, SDK; последовательность подготовки БД обязательна |
 | Acceptance | `tests/acceptance/workers/coordination` | См. [README](acceptance/workers/coordination/README.md) | Docker Engine, Compose, SDK; независимые worker-процессы, recovery и lease fence |
@@ -27,6 +27,8 @@
 `PACKCALL_TEST_POSTGRES` должен указывать на выделенную тестовую PostgreSQL БД с правами создания/удаления схем. Каждый PostgreSQL тест создаёт отдельную случайную схему и удаляет её при disposal. При отсутствии строки подключения тесты явно пропускаются; это неполная проверка. Коллекция `Measurement` сохраняет сериализацию сценариев измерений.
 
 Фикстуры: HTTP servers и email JSON — `tests/acceptance/operators/fixtures/` и `tests/acceptance/operators/email-fixtures.json`; clock shim — `tests/acceptance/workers/coordination/fixtures/`. Общее C# окружение PostgreSQL и HTTP server — `tests/PackCall.Test/Integration/Support`; общие fake-объекты — `tests/PackCall.Test/Support`.
+
+Для простых подмен в `PackCall.Test` используйте FakeItEasy. Настраивайте строгие двойники через `A.Fake<T>(options => options.Strict())`, чтобы неожиданный вызов вызвал исключение. Отдельно проверяйте аргументы и число вызовов. Для одного ожидаемого вызова используйте `MustHaveHappenedOnceExactly()`, для отсутствия вызовов — `MustNotHaveHappened()`. Общие часы `TestTime` и `TestLeaseClock`, журнал `FakeJournal` и доступность операторов `TestOperators` лежат в `tests/PackCall.Test/Support`. В интеграционных тестах используйте реальные HTTP-фикстуры и PostgreSQL.
 
 Инструменты запуска, сбора и анализа, SQL, schema, examples и probe остаются в [scripts/performance](../scripts/performance/README.md). Исторические пути выходных артефактов `story-*` сохранены. Скрипты приёмки сохраняют прежние границы владения ресурсами; перед удалением стенда используйте инструкции соответствующего runner.
 

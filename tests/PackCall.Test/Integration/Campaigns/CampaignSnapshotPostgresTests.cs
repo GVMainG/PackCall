@@ -16,7 +16,7 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
     public async Task AllContactsSnapshotSurvivesNewContactAndAddressReplacement()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
         var email = await campaigns.CreateRecipientAsync("before@example.com", default);
         var telegram = await contacts.CreateAsync(Contact.Create([(ContactChannel.Telegram, "123")], DateTime.UtcNow), default);
@@ -43,7 +43,8 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
     public async Task ExplicitSnapshotStoresOnlySelectedContactsAndDistinctChannels()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
+        Assert.Same(scope.ServiceProvider.GetRequiredService<ICampaignService>(), campaigns);
         var chosen = await campaigns.CreateRecipientAsync("chosen@example.com", default);
         await campaigns.CreateRecipientAsync("excluded@example.com", default);
 
@@ -54,7 +55,9 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
         var db = observer.ServiceProvider.GetRequiredService<AppDbContext>();
         await AssertSnapshot(db, id, [chosen.Id], [ContactChannel.Email, ContactChannel.Telegram]);
 
-        var reader = observer.ServiceProvider.GetRequiredService<ICampaignService>();
+        var reader = GetCampaignService(observer);
+        Assert.Same(observer.ServiceProvider.GetRequiredService<ICampaignService>(), reader);
+        Assert.NotSame(campaigns, reader);
         var persisted = (await reader.GetCampaignAsync(id, default))!;
         Assert.Equal("Explicit", persisted.Name);
         Assert.Equal("Text", persisted.MessageText);
@@ -64,14 +67,14 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
         await campaigns.UpdateCampaignAsync(id, "Edited", "Updated text", default);
         await AssertSnapshot(db, id, [chosen.Id], [ContactChannel.Email, ContactChannel.Telegram], CampaignStatus.Draft);
         Assert.True(await campaigns.DeleteCampaignAsync(id, default));
-        await AssertNoCampaignData(db);
+        await AssertEmptyCampaigns(db);
     }
 
     [PostgresFact]
     public async Task ExplicitSnapshotKeepsContactWithoutAddressInSelectedChannel()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contact = await campaigns.CreateRecipientAsync("email-only@example.com", default);
         var id = await campaigns.CreateCampaignSnapshotAsync("Telegram", "Text", [contact.Id], [ContactChannel.Telegram], default);
 
@@ -83,8 +86,7 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
     public async Task AllContactsAllowsEmptyDirectory()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
-        var id = await campaigns.CreateCampaignSnapshotAsync("Empty directory", "Text", null, [ContactChannel.Email], default);
+        var id = await GetCampaignService(scope).CreateCampaignSnapshotAsync("Empty directory", "Text", null, [ContactChannel.Email], default);
 
         await using var observer = _provider!.CreateAsyncScope();
         await AssertSnapshot(observer.ServiceProvider.GetRequiredService<AppDbContext>(), id, [], [ContactChannel.Email]);
@@ -94,20 +96,20 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
     public async Task InvalidSelectionsLeaveNoCampaignData()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
         var emptyContacts = await Assert.ThrowsAsync<ArgumentException>(() =>
             campaigns.CreateCampaignSnapshotAsync("Invalid", "Text", [], [ContactChannel.Email], default));
         Assert.Equal("contactIds", emptyContacts.ParamName);
-        await AssertNoCampaignData(db);
+        await AssertEmptyCampaigns(db);
 
         foreach (string?[] channels in new string?[][] { [], ["sms"], ["Email"], [null] })
         {
             var invalidChannels = await Assert.ThrowsAsync<ArgumentException>(() =>
                 campaigns.CreateCampaignSnapshotAsync("Invalid", "Text", null, channels, default));
             Assert.Equal("channels", invalidChannels.ParamName);
-            await AssertNoCampaignData(db);
+            await AssertEmptyCampaigns(db);
         }
     }
 
@@ -115,7 +117,7 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
     public async Task MissingExplicitContactRollsBackAndAllowsAnotherCreationInTheSameScope()
     {
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contact = await campaigns.CreateRecipientAsync("found@example.com", default);
         var error = await Assert.ThrowsAsync<CampaignContactsNotFoundException>(() => campaigns.CreateCampaignSnapshotAsync(
             "Missing contact", "Text", [contact.Id, Guid.NewGuid()], [ContactChannel.Email, ContactChannel.Telegram], default));
@@ -124,7 +126,7 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
 
         await using var observer = _provider!.CreateAsyncScope();
         var db = observer.ServiceProvider.GetRequiredService<AppDbContext>();
-        await AssertNoCampaignData(db);
+        await AssertEmptyCampaigns(db);
         var id = await campaigns.CreateCampaignSnapshotAsync("Valid", "Text", [contact.Id], [ContactChannel.Email], default);
         await AssertSnapshot(db, id, [contact.Id], [ContactChannel.Email]);
         Assert.Equal(1, await db.Campaigns.CountAsync());
@@ -139,13 +141,5 @@ public sealed class CampaignSnapshotPostgresTests : PostgresTestBase
         var actualChannels = await db.CampaignChannels.Where(c => c.CampaignId == id).Select(c => c.Channel).ToArrayAsync();
         Assert.Equal(channels.Order(StringComparer.Ordinal), actualChannels.Order(StringComparer.Ordinal));
         Assert.False(await db.Deliveries.AnyAsync(d => d.CampaignId == id));
-    }
-
-    private static async Task AssertNoCampaignData(AppDbContext db)
-    {
-        Assert.False(await db.Campaigns.AnyAsync());
-        Assert.False(await db.CampaignContacts.AnyAsync());
-        Assert.False(await db.CampaignChannels.AnyAsync());
-        Assert.False(await db.Deliveries.AnyAsync());
     }
 }

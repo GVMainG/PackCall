@@ -23,11 +23,12 @@ public class WorkerLeaseBudgetTests
         // Deliberately far from application UTC: local wall clock must not decide the budget.
         var dbNow = new DateTime(2040, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var processor = new Processor(dbNow.AddSeconds(mode == "expired" ? -1 : 10));
-        var time = new ControlledTime();
-        var clock = new Clock(() =>
+        var elapsed = TimeSpan.Zero;
+        var time = new TestTime(() => elapsed.Ticks, TimeSpan.TicksPerSecond);
+        var clock = new TestLeaseClock(() =>
         {
             if (mode == "error") throw new InvalidOperationException("clock unavailable");
-            if (mode == "elapsed") time.Elapsed += TimeSpan.FromSeconds(10);
+            if (mode == "elapsed") elapsed += TimeSpan.FromSeconds(10);
             return dbNow;
         });
         using var services = new ServiceCollection().AddSingleton<IDeliveryProcessingService>(processor)
@@ -72,13 +73,13 @@ public class WorkerLeaseBudgetTests
             }
         };
         using var services = new ServiceCollection().AddSingleton<IDeliveryProcessingService>(processor)
-            .AddSingleton<ILeaseClock>(new Clock(() => dbNow)).BuildServiceProvider();
+            .AddSingleton<ILeaseClock>(new TestLeaseClock(() => dbNow)).BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
         using var worker = new DeliveryWorker(services.GetRequiredService<IServiceScopeFactory>(),
             Options.Create(new DeliveryWorkerOptions { Parallelism = 1, BatchSize = 2,
                 LockDuration = TimeSpan.FromSeconds(10), IdleDelay = TimeSpan.FromMilliseconds(5),
                 ErrorDelay = TimeSpan.FromMilliseconds(5), RecoveryInterval = TimeSpan.FromMilliseconds(5) }),
-            logger, timeProvider: new ControlledTime());
+            logger, timeProvider: new TestTime(() => 0, TimeSpan.TicksPerSecond));
         await worker.StartAsync(CancellationToken.None);
         try { await nextProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
         finally { await worker.StopAsync(CancellationToken.None); }
@@ -92,16 +93,6 @@ public class WorkerLeaseBudgetTests
         });
     }
 
-    private sealed class ControlledTime : TimeProvider
-    {
-        public TimeSpan Elapsed;
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => Elapsed.Ticks;
-    }
-    private sealed class Clock(Func<DateTime> read) : ILeaseClock
-    {
-        public Task<DateTime> GetUtcNowAsync(CancellationToken ct) => Task.FromResult(read());
-    }
     private sealed class Processor(DateTime expiry) : IDeliveryProcessingService
     {
         private int _capture;

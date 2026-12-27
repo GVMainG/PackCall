@@ -1,4 +1,5 @@
 using System.Text.Json;
+using FakeItEasy;
 using Microsoft.AspNetCore.Http;
 using PackCall.Core.Entities;
 using PackCall.Core.Sending;
@@ -16,28 +17,15 @@ public class TelegramOperatorHttpTests
         Channel = ContactChannel.Telegram, Address = "-9223372036854775808", MessageText = "Исходный <текст>\n🚀"
     };
 
-    private static TelegramSender Sender(Uri baseUrl, TestQuota? quota = null) =>
-        new(TelegramOperatorTests.Parse("fake", baseUrl.AbsoluteUri).Endpoint!, quota ?? new TestQuota());
-
-    private sealed class TestQuota : ITelegramQuota
+    private static ITelegramQuota Quota()
     {
-        public int Permits { get; private set; }
-        public TimeSpan? RetryAfter { get; private set; }
-        public bool PauseFails { get; init; }
-
-        public Task WaitForPermitAsync(CancellationToken ct)
-        {
-            Permits++;
-            return Task.CompletedTask;
-        }
-
-        public Task PauseAsync(TimeSpan retryAfter, CancellationToken ct)
-        {
-            RetryAfter = retryAfter;
-            if (PauseFails) throw new Npgsql.NpgsqlException("test-quota-write");
-            return Task.CompletedTask;
-        }
+        var quota = A.Fake<ITelegramQuota>(o => o.Strict());
+        A.CallTo(() => quota.WaitForPermitAsync(A<CancellationToken>._)).Returns(Task.CompletedTask);
+        return quota;
     }
+
+    private static TelegramSender Sender(Uri baseUrl, ITelegramQuota? quota = null) =>
+        new(TelegramOperatorTests.Parse("fake", baseUrl.AbsoluteUri).Endpoint!, quota ?? Quota());
 
     [Fact]
     public async Task SendsNumericChatIdAndOriginalTextToFixedEndpoint()
@@ -71,11 +59,11 @@ public class TelegramOperatorHttpTests
             await context.Response.WriteAsync(SuccessBody);
         });
 
-        var quota = new TestQuota();
+        var quota = Quota();
         using var sender = new TelegramSender(server.Url, quota, 12345L);
         Assert.Equal(SendResult.Failure("TelegramChatNotAllowed"), await sender.SendAsync(Request, default));
         Assert.Equal(0, Volatile.Read(ref requests));
-        Assert.Equal(0, quota.Permits);
+        A.CallTo(quota).MustNotHaveHappened();
         Assert.Equal(SendResult.Success(), await sender.SendAsync(Request with { Address = "12345" }, default));
         Assert.Equal(1, Volatile.Read(ref requests));
     }
@@ -160,15 +148,18 @@ public class TelegramOperatorHttpTests
             context.Response.StatusCode = 429;
             return context.Response.WriteAsync("""{"ok":false,"error_code":429,"parameters":{"retry_after":123}}""");
         });
-        var quota = new TestQuota { PauseFails = pauseFails };
+        var quota = Quota();
+        var pause = A.CallTo(() => quota.PauseAsync(TimeSpan.FromSeconds(123), A<CancellationToken>._));
+        if (pauseFails) pause.Throws(new Npgsql.NpgsqlException("test-quota-write"));
+        else pause.Returns(Task.CompletedTask);
         using var sender = Sender(server.Url, quota);
 
         var result = await sender.SendAsync(Request, default);
 
         Assert.False(result.IsSuccess);
         Assert.Equal(TimeSpan.FromSeconds(123), result.RetryAfter);
-        Assert.Equal(1, quota.Permits);
-        Assert.Equal(result.RetryAfter, quota.RetryAfter);
+        A.CallTo(() => quota.WaitForPermitAsync(A<CancellationToken>._)).MustHaveHappenedOnceExactly();
+        pause.MustHaveHappenedOnceExactly();
     }
 
     [Theory]
@@ -213,22 +204,17 @@ public class TelegramOperatorHttpTests
     [Fact]
     public async Task TimeoutCoversResponseBodyAndPreservesCallerCancellation()
     {
-        var headersSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var server = await OperatorServer.Start(async context =>
-        {
-            await context.Response.WriteAsync("{");
-            headersSent.TrySetResult();
-            try { await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted); }
-            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
-        });
+        using var partialBodyWritten = new SemaphoreSlim(0);
+        await using var server = await OperatorServer.StartPartialResponse(partialBodyWritten);
         using var sender = Sender(server.Url);
         using var ct = new CancellationTokenSource();
         var pending = sender.SendAsync(Request, ct.Token);
-        await headersSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(await partialBodyWritten.WaitAsync(TimeSpan.FromSeconds(5)));
         ct.Cancel();
         var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.Equal(ct.Token, cancelled.CancellationToken);
         var error = await Assert.ThrowsAsync<TestOperatorTimeoutException>(() => sender.SendAsync(Request, default));
+        Assert.True(partialBodyWritten.Wait(0));
         Assert.Equal("TestOperatorTimeout", error.Message);
         Assert.Null(error.InnerException);
     }

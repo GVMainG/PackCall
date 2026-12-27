@@ -1,3 +1,4 @@
+using FakeItEasy;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -185,7 +186,10 @@ public class WorkerPostgresTests : PostgresTestBase
     {
         var factory = _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>();
         using var logger = new LoggerConfiguration().CreateLogger();
-        var lifetime = new Lifetime();
+        using var stop = new CancellationTokenSource();
+        var lifetime = A.Fake<IHostApplicationLifetime>(o => o.Strict());
+        A.CallTo(() => lifetime.ApplicationStopping).Returns(stop.Token);
+        A.CallTo(() => lifetime.StopApplication()).Invokes(stop.Cancel);
         var gate = new SchemaGate(factory, lifetime, logger);
         using var deadline = new CancellationTokenSource(Timeout);
         var waiting = gate.StartingAsync(deadline.Token);
@@ -200,16 +204,8 @@ public class WorkerPostgresTests : PostgresTestBase
         await db.Database.ExecuteSqlRawAsync("TRUNCATE \"__EFMigrationsHistory\"");
         var cancelled = gate.StartingAsync(deadline.Token);
         lifetime.StopApplication();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
-    }
-
-    private sealed class Lifetime : IHostApplicationLifetime
-    {
-        private readonly CancellationTokenSource _stop = new();
-        public CancellationToken ApplicationStarted => CancellationToken.None;
-        public CancellationToken ApplicationStopping => _stop.Token;
-        public CancellationToken ApplicationStopped => CancellationToken.None;
-        public void StopApplication() => _stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.False(deadline.IsCancellationRequested);
     }
 
     private sealed class FaultAfterTerminalJournal(IDeliveryStatusJournal inner) : IDeliveryStatusJournal

@@ -105,6 +105,9 @@ public abstract class PostgresTestBase : IAsyncLifetime
         return new HttpClient { BaseAddress = new Uri(server.Features.Get<IServerAddressesFeature>()!.Addresses.Single()) };
     }
 
+    private protected static CampaignService GetCampaignService(AsyncServiceScope scope) =>
+        (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+
     private protected async Task<Guid> CreateStartedCampaignAsync(int recipients = 1)
     {
         await using var scope = _provider!.CreateAsyncScope();
@@ -115,6 +118,14 @@ public abstract class PostgresTestBase : IAsyncLifetime
             "Рассылка", "Сообщение", null, [ContactChannel.Email], CancellationToken.None)).Id;
         await service.StartCampaignAsync(id, CancellationToken.None);
         return id;
+    }
+
+    private protected static async Task AssertEmptyCampaigns(AppDbContext db)
+    {
+        Assert.False(await db.Campaigns.AnyAsync());
+        Assert.False(await db.CampaignContacts.AnyAsync());
+        Assert.False(await db.CampaignChannels.AnyAsync());
+        Assert.False(await db.Deliveries.AnyAsync());
     }
 
     private protected static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);

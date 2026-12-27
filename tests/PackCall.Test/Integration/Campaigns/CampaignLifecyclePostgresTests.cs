@@ -125,7 +125,7 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
         await using var app = await StartApiAsync();
         using var client = CreateClient(app);
         await using var scope = _provider!.CreateAsyncScope();
-        var campaigns = (CampaignService)scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaigns = GetCampaignService(scope);
         var contact = await campaigns.CreateRecipientAsync("email@example.com", ct);
         var id = await campaigns.CreateCampaignSnapshotAsync("Snapshot", "Text", [contact.Id], ["email"], ct);
 
@@ -463,13 +463,5 @@ public sealed class CampaignLifecyclePostgresTests : PostgresTestBase
         Assert.Equal(deliveries, formation.GetProperty("createdDeliveryCount").GetInt32());
         Assert.Equal(skips, formation.GetProperty("skippedDeliveryCount").Deserialize<long?>());
         Assert.Equal(deliveries, details.GetProperty("deliveries").GetProperty("total").GetInt32());
-    }
-
-    private static async Task AssertEmptyCampaigns(AppDbContext db)
-    {
-        Assert.False(await db.Campaigns.AnyAsync());
-        Assert.False(await db.CampaignContacts.AnyAsync());
-        Assert.False(await db.CampaignChannels.AnyAsync());
-        Assert.False(await db.Deliveries.AnyAsync());
     }
 }

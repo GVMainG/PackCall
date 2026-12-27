@@ -21,7 +21,7 @@ public class CampaignServiceTests
     {
         _campaignRepository = new FakeCampaignRepository(_deliveryRepository, _recipientRepository);
         _service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository,
-            new EmailOperatorAvailability());
+            new TestOperators(ContactChannel.Email));
     }
 
     private async Task<Guid> CreateCampaignAsync(CancellationToken ct = default) =>
@@ -208,7 +208,7 @@ public class CampaignServiceTests
     public async Task StartHistoricalCampaign_WithoutChannelsCompletesWithNoOperatorsAvailable()
     {
         var service = new CampaignService(_campaignRepository, _deliveryRepository, _recipientRepository,
-            new NoOperatorAvailability());
+            new TestOperators());
         var campaign = Campaign.Create("Историческая кампания", "Текст");
         await _campaignRepository.Create(campaign, default);
 
@@ -269,10 +269,4 @@ public class CampaignServiceTests
         Assert.NotNull(resumed.CompletedAt);
         Assert.Equal(CampaignStatus.Completed, (await _service.GetCampaignAsync(id, default))!.Status);
     }
-
-    private sealed class NoOperatorAvailability : IChannelOperatorAvailability
-    {
-        public bool HasOperator(string channel) => false;
-    }
-
 }

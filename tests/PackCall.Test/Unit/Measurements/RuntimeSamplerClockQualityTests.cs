@@ -7,10 +7,24 @@ namespace PackCall.Core.Test;
 [Trait("Module", "Measurements")]
 public sealed class RuntimeSamplerClockQualityTests
 {
-    private readonly Clock _clock = new();
+    private Queue<DateTimeOffset> _utcReadings = new();
+    private DateTimeOffset _utc = DateTimeOffset.UnixEpoch;
+    private long _timestamp;
     private readonly RuntimeSampler _sampler;
 
-    public RuntimeSamplerClockQualityTests() => _sampler = new(Guid.NewGuid(), Guid.NewGuid(), _clock);
+    public RuntimeSamplerClockQualityTests()
+    {
+        var clock = new TestTime(() => _timestamp, 1, () => _utcReadings.TryDequeue(out var utc) ? utc : _utc);
+        _sampler = new(Guid.NewGuid(), Guid.NewGuid(), clock);
+    }
+
+    private void SetUtcReadings(params DateTimeOffset[] readings) => _utcReadings = new(readings);
+
+    private void Advance(int utcSeconds, int elapsedSeconds)
+    {
+        _utc = _utc.AddSeconds(utcSeconds);
+        _timestamp += elapsedSeconds;
+    }
 
     [Fact]
     public void FirstCollectIsComplete()
@@ -22,9 +36,9 @@ public sealed class RuntimeSamplerClockQualityTests
     public void AdvancingClocksKeepTheNextCollectComplete()
     {
         CollectQuality();
-        _clock.Advance(utcSeconds: 0, elapsedSeconds: 5);
+        Advance(utcSeconds: 0, elapsedSeconds: 5);
         var startUtc = DateTimeOffset.UnixEpoch.AddSeconds(5);
-        _clock.SetUtcReadings(startUtc, startUtc.AddSeconds(1), startUtc.AddSeconds(2));
+        SetUtcReadings(startUtc, startUtc.AddSeconds(1), startUtc.AddSeconds(2));
 
         Assert.Equal("complete", CollectQuality());
     }
@@ -41,11 +55,11 @@ public sealed class RuntimeSamplerClockQualityTests
     public void BackwardUtcJumpMarksClockJump()
     {
         CollectQuality();
-        _clock.Advance(utcSeconds: -5, elapsedSeconds: 5);
+        Advance(utcSeconds: -5, elapsedSeconds: 5);
 
         Assert.Equal("clock_jump", CollectQuality());
 
-        _clock.Advance(utcSeconds: 1, elapsedSeconds: 1);
+        Advance(utcSeconds: 1, elapsedSeconds: 1);
         Assert.Equal("complete", CollectQuality());
     }
 
@@ -60,8 +74,8 @@ public sealed class RuntimeSamplerClockQualityTests
         var startUtc = DateTimeOffset.UnixEpoch.AddSeconds(10);
         var endUtc = startUtc.AddSeconds(-5);
         var receiptUtc = startUtc.AddSeconds(1);
-        _clock.Advance(utcSeconds: 0, elapsedSeconds: 10);
-        _clock.SetUtcReadings(startUtc, endUtc, receiptUtc);
+        Advance(utcSeconds: 0, elapsedSeconds: 10);
+        SetUtcReadings(startUtc, endUtc, receiptUtc);
 
         using var sample = JsonDocument.Parse(_sampler.Collect());
         Assert.Equal("clock_jump", sample.RootElement.GetProperty("quality").GetString());
@@ -71,8 +85,8 @@ public sealed class RuntimeSamplerClockQualityTests
 
         var nextStartUtc = startUtc.AddSeconds(-1);
         var nextEndUtc = startUtc.AddSeconds(2);
-        _clock.Advance(utcSeconds: 0, elapsedSeconds: 5);
-        _clock.SetUtcReadings(nextStartUtc, nextEndUtc, nextEndUtc.AddSeconds(1));
+        Advance(utcSeconds: 0, elapsedSeconds: 5);
+        SetUtcReadings(nextStartUtc, nextEndUtc, nextEndUtc.AddSeconds(1));
 
         Assert.Equal("clock_jump", CollectQuality());
     }
@@ -80,22 +94,22 @@ public sealed class RuntimeSamplerClockQualityTests
     [Fact]
     public void RegressingMonotonicElapsedMarksPartial()
     {
-        _clock.Advance(utcSeconds: 10, elapsedSeconds: 10);
+        Advance(utcSeconds: 10, elapsedSeconds: 10);
         CollectQuality();
-        _clock.Advance(utcSeconds: 5, elapsedSeconds: -5);
+        Advance(utcSeconds: 5, elapsedSeconds: -5);
 
         Assert.Equal("partial", CollectQuality());
 
-        _clock.Advance(utcSeconds: 1, elapsedSeconds: 1);
+        Advance(utcSeconds: 1, elapsedSeconds: 1);
         Assert.Equal("complete", CollectQuality());
     }
 
     [Fact]
     public void BackwardUtcJumpTakesPrecedenceOverMonotonicRegression()
     {
-        _clock.Advance(utcSeconds: 10, elapsedSeconds: 10);
+        Advance(utcSeconds: 10, elapsedSeconds: 10);
         CollectQuality();
-        _clock.Advance(utcSeconds: -5, elapsedSeconds: -5);
+        Advance(utcSeconds: -5, elapsedSeconds: -5);
 
         Assert.Equal("clock_jump", CollectQuality());
     }
@@ -104,24 +118,5 @@ public sealed class RuntimeSamplerClockQualityTests
     {
         using var sample = JsonDocument.Parse(_sampler.Collect());
         return sample.RootElement.GetProperty("quality").GetString();
-    }
-
-    private sealed class Clock : TimeProvider
-    {
-        private Queue<DateTimeOffset> _utcReadings = new();
-        private DateTimeOffset _utc = DateTimeOffset.UnixEpoch;
-        private long _timestamp;
-
-        public override long TimestampFrequency => 1;
-        public override long GetTimestamp() => _timestamp;
-        public override DateTimeOffset GetUtcNow() => _utcReadings.TryDequeue(out var utc) ? utc : _utc;
-
-        public void SetUtcReadings(params DateTimeOffset[] readings) => _utcReadings = new(readings);
-
-        public void Advance(int utcSeconds, int elapsedSeconds)
-        {
-            _utc = _utc.AddSeconds(utcSeconds);
-            _timestamp += elapsedSeconds;
-        }
     }
 }

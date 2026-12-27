@@ -42,7 +42,7 @@ public sealed class HttpTestEmailSender(TestOperatorSettings settings) : IMessag
 
     private static SendResult Classify(JsonElement root)
     {
-        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2
+        if (root.ValueKind != JsonValueKind.Object || root.GetPropertyCount() != 2
             || !root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.String
             || !root.TryGetProperty("code", out var code) || code.ValueKind != JsonValueKind.String)
             throw new TestOperatorProtocolException();

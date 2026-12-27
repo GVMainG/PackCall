@@ -68,29 +68,29 @@ public class TestOperatorTests : OperatorTestBase
     [Fact]
     public async Task MockIndependentDrawPerCallAndExplicitFalse()
     {
-        var random = new SequenceRandom(0, .009999, .01, .999999, 0, .5);
-        var sender = new MockEmailSender(simulateErrors: true, nextDouble: random.NextDouble);
-        var disabled = new MockEmailSender(simulateErrors: false, nextDouble: random.NextDouble);
+        var random = new Queue<double>([0, .009999, .01, .999999, 0, .5]);
+        var sender = new MockEmailSender(simulateErrors: true, nextDouble: random.Dequeue);
+        var disabled = new MockEmailSender(simulateErrors: false, nextDouble: random.Dequeue);
         var request = Request;
         foreach (var expected in new[] { false, false, true, true, false, true })
             Assert.Equal(expected, (await sender.SendAsync(request, default)).IsSuccess);
         Assert.True((await disabled.SendAsync(request, default)).IsSuccess);
         Assert.True((await disabled.SendAsync(request, default)).IsSuccess);
-        Assert.Equal(6, random.Calls);
+        Assert.Empty(random);
     }
 
     [Theory]
     [InlineData(false)] [InlineData(true)]
     public async Task InvalidRequestIsNeverConfirmedRejection(bool simulate)
     {
-        var sender = new MockEmailSender(simulate, new SequenceRandom().NextDouble);
+        var sender = new MockEmailSender(simulate, () => throw new InvalidOperationException());
         await Assert.ThrowsAsync<TestOperatorValidationException>(() => sender.SendAsync(Request with { Address = "payload\r\n@example.test" }, default));
     }
 
     [Fact]
     public async Task MockRejectsTelegramEvenWhenAddressIsValidEmail()
     {
-        var sender = new MockEmailSender(simulateErrors: false, nextDouble: new SequenceRandom().NextDouble);
+        var sender = new MockEmailSender(simulateErrors: false, nextDouble: () => throw new InvalidOperationException());
         var request = Request with { Channel = ContactChannel.Telegram };
         await Assert.ThrowsAsync<TestOperatorValidationException>(() => sender.SendAsync(request, default));
     }
@@ -122,5 +122,4 @@ public class TestOperatorTests : OperatorTestBase
         var requested=double.Parse(seconds,System.Globalization.CultureInfo.InvariantCulture)*1000;
         Assert.Equal(Math.Max(1,Math.Ceiling(requested)),timeout.TotalMilliseconds);
     }
-
 }

@@ -22,7 +22,7 @@ public class DeliveryWorkerTests
     public async Task Worker_CapturesProcessesAndRecoversWithAnAssignedId()
     {
         var processor = new RecordingProcessor();
-        using var provider = new ServiceCollection().AddSingleton<ILeaseClock, TestClock>()
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
             .AddSingleton(processor)
             .AddScoped<IDeliveryProcessingService>(services => services.GetRequiredService<RecordingProcessor>())
             .BuildServiceProvider();
@@ -67,14 +67,14 @@ public class DeliveryWorkerTests
         using var configuration = new ConfigurationManager();
         configuration.AddJsonStream(json);
         var processor = new BatchProcessor(parallelism, batchSize);
-        using var provider = new ServiceCollection().AddSingleton<ILeaseClock, TestClock>()
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
             .Configure<DeliveryWorkerOptions>(configuration.GetSection(DeliveryWorkerOptions.SectionName))
             .AddSingleton<IDeliveryProcessingService>(processor)
             .BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
         using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
             provider.GetRequiredService<IOptions<DeliveryWorkerOptions>>(), logger,
-            operators: telegramEnabled ? new BothOperators() : new EmailOperatorAvailability());
+            operators: telegramEnabled ? new TestOperators(ContactChannel.SupportedChannels.ToArray()) : new TestOperators(ContactChannel.Email));
 
         await worker.StartAsync(CancellationToken.None);
         try
@@ -108,7 +108,7 @@ public class DeliveryWorkerTests
     [InlineData(-1)]
     public void Worker_RejectsNonPositiveBatchSize(int batchSize)
     {
-        using var provider = new ServiceCollection().AddSingleton<ILeaseClock, TestClock>().BuildServiceProvider();
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock()).BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
 
         Assert.Throws<OptionsValidationException>(() => new DeliveryWorker(
@@ -180,7 +180,7 @@ public class DeliveryWorkerTests
     public async Task Worker_ContinuesCapturedBatchAfterOperatorError()
     {
         var processor = new RecordingProcessor(firstSendFails: true);
-        using var provider = new ServiceCollection().AddSingleton<ILeaseClock, TestClock>()
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
             .AddSingleton<IDeliveryProcessingService>(processor)
             .BuildServiceProvider();
         using var logger = new LoggerConfiguration().CreateLogger();
@@ -249,14 +249,5 @@ public class DeliveryWorkerTests
 
         public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) =>
             Task.FromResult(false);
-    }
-    private sealed class TestClock : ILeaseClock
-    {
-        public Task<DateTime> GetUtcNowAsync(CancellationToken ct) => Task.FromResult(DateTime.UtcNow);
-    }
-
-    private sealed class BothOperators : IChannelOperatorAvailability
-    {
-        public bool HasOperator(string channel) => ContactChannel.SupportedChannels.Contains(channel);
     }
 }
