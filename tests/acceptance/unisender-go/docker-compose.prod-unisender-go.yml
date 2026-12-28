@@ -4,7 +4,7 @@
 # Пилот обрабатывает по одной доставке: Parallelism=1 и BatchSize=1 только у Worker.
 # Запуск:
 #   docker compose --env-file docker-compose.env --env-file .env -p <своё-имя> `
-#     -f docker-compose.prod.yml -f docker-compose.prod-unisender-go.yml up --build -d --wait
+#     -f docker-compose.prod.yml -f tests/acceptance/unisender-go/docker-compose.prod-unisender-go.yml up --build -d --wait
 
 services:
   packcall.api:

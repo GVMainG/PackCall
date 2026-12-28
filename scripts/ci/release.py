@@ -10,6 +10,8 @@ import sys
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+import yaml
+
 from candidate import MANIFEST, PAYLOAD, REGISTRY, REFERENCE, sha256, validate_manifest
 from checks import IMAGES, ROOT
 from stand import SERVICES, checkout_bundle
@@ -21,7 +23,7 @@ SHA = re.compile(r"[a-f0-9]{40}")
 VERSION = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 PRODUCTION = ("api", "worker", "migrator", "postgres", "caddy")
 REQUIRED_JOBS = {"Проверки исходников", "Сверить комплект по digest", "Изолированный Runner"}
-COMPOSE_ARGS = "docker compose --env-file .env -f docker-compose.prod.yml -f compose.images.yaml"
+COMPOSE_ARGS = "docker compose --env-file .env -f docker-compose.yml"
 
 
 def command(*args, missing=False):
@@ -123,15 +125,20 @@ def github_evidence(branch, commit, storage):
     return bundle, reference, run["url"]
 
 
+def single_compose(prod_text, images):
+    """Собирает самодостаточный Compose выпуска: образы по digest, без сборки из исходников."""
+    document = yaml.safe_load(prod_text)
+    for role in PRODUCTION:
+        service = document["services"][SERVICES[role]]
+        service["image"] = images[role]
+        service.pop("build", None)
+    return yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+
+
 def prepare(bundle, commit, version, output, registry=REGISTRY):
     images, reference = read_bundle(bundle, commit, registry)
     output.mkdir(parents=True, exist_ok=True)
     archive_path = output / f"packcall-{version}.zip"
-    overlay = ["services:"]
-    for role in PRODUCTION:
-        overlay.extend((f"  {SERVICES[role]}:", f"    image: {images[role]}"))
-        if role in IMAGES:
-            overlay.append("    build: !reset null")
     readme = (
         f"# PackCall {version}\n\n"
         f"Ревизия исходников `{commit}`.\n\n"
@@ -149,7 +156,8 @@ def prepare(bundle, commit, version, output, registry=REGISTRY):
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         extracted = Path(temporary)
         checkout_bundle(bundle, extracted)
-        sources = ["docker-compose.prod.yml", "docker-compose.env", "config/appsettings.packcall.json"]
+        compose = single_compose((extracted / "docker-compose.prod.yml").read_text(encoding="utf-8"), images)
+        sources = ["docker-compose.env", "config/appsettings.packcall.json"]
         sources += [item.relative_to(extracted).as_posix()
                     for item in (extracted / "src/PackCall.Ui").rglob("*") if item.is_file()]
         staged = extracted / archive_path.name
@@ -160,9 +168,9 @@ def prepare(bundle, commit, version, output, registry=REGISTRY):
                 entry.external_attr = 0o644 << 16
                 archive.writestr(entry, data)
 
+            write("docker-compose.yml", compose.encode())
             for name in sorted(sources):
                 write(name, (extracted / name).read_bytes())
-            write("compose.images.yaml", ("\n".join(overlay) + "\n").encode())
             write("README.md", readme.encode())
             write(MANIFEST, (bundle / MANIFEST).read_bytes())
             write(REFERENCE, (reference + "\n").encode())

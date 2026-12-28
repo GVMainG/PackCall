@@ -1,6 +1,6 @@
 # Overlay тестового стенда: эмулятор Unisender Go и включение пары email/UnisenderGo в Api и Worker.
 # Запуск поверх базового файла (базовые 7 сервисов не меняются):
-#   docker compose -p packcall-unisender-local -f docker-compose.test.yml -f docker-compose.test-unisender-go.yml up --build -d --wait
+#   docker compose -p packcall-unisender-local -f docker-compose.test.yml -f tests/acceptance/unisender-go/docker-compose.test-unisender-go.yml up --build -d --wait
 # В test адаптер ходит только в локальный эмулятор во внутренней сети; ключ и официальный хост запрещены кодом.
 
 services:

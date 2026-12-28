@@ -5,7 +5,7 @@
 > и не входит в комплект выпуска. Процедура ниже — историческая приёмка живого пилота
 > [#122](https://github.com/GVMainG/PackCall/issues/122); в текущем выпуске overlay не включает маршрут.
 
-Тестовый overlay `docker-compose.test-unisender-go.yml` поверх `docker-compose.test.yml` включает пару
+Тестовый overlay `docker-compose.test-unisender-go.yml` из этого каталога поверх `docker-compose.test.yml` включает пару
 `email/UnisenderGo` в Api и Worker и добавляет эмулятор `packcall.test-unisender-go` во внутренней сети.
 В test адаптер ходит только в эмулятор: реальный ключ `UNISENDER_GO_API_KEY` и официальный хост
 `goapi.unisender.ru` запрещены кодом ([ADR 0009](../../../docs/adr/0009-environment-isolation.md)).
@@ -21,7 +21,7 @@ $env:DOCKER_REGISTRY = 'packcall-unisender-local/'
 $env:PACKCALL_API_PORT = '0'
 $env:PACKCALL_UI_PORT = '0'
 $unisenderCompose = @('compose', '-p', 'packcall-unisender-local',
-    '-f', 'docker-compose.test.yml', '-f', 'docker-compose.test-unisender-go.yml')
+    '-f', 'docker-compose.test.yml', '-f', 'tests/acceptance/unisender-go/docker-compose.test-unisender-go.yml')
 docker @unisenderCompose up --build -d --wait
 python -B -m unittest discover -s tests/acceptance/unisender-go -p 'test_*.py' -v
 python -B tests/acceptance/unisender-go/mixed.py packcall-unisender-local
@@ -70,7 +70,7 @@ dotnet test tests/PackCall.Test --filter 'FullyQualifiedName~UnisenderGoOperator
 
 В игнорируемом Git файле `.env` задайте `POSTGRES_PASSWORD`, `UNISENDER_GO_API_KEY`,
 `UNISENDER_GO_SUBJECT` и `UNISENDER_GO_FROM_EMAIL` (шаблон — `docker-compose.env`).
-Overlay `docker-compose.prod-unisender-go.yml` включает пару в Api и Worker, передаёт ключ только
+Overlay `docker-compose.prod-unisender-go.yml` из этого каталога включает пару в Api и Worker, передаёт ключ только
 Worker и ограничивает пилот одной доставкой за раз (`Parallelism=1`, `BatchSize=1`). Таймаут запроса
 задаёт `Operators__email__UnisenderGo__TimeoutSeconds` (0 < значение <= 30, по умолчанию overlay — 30 с;
 переопределяется `UNISENDER_GO_TIMEOUT_SECONDS`): живому API нужен запас на первый вызов с холодным DNS.
@@ -85,7 +85,7 @@ $liveProject = 'packcall-unisender-live-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 $env:PACKCALL_API_PORT = '0'
 $env:PACKCALL_UI_PORT = '0'
 $liveCompose = @('compose', '--env-file', 'docker-compose.env', '--env-file', '.env',
-    '-p', $liveProject, '-f', 'docker-compose.prod.yml', '-f', 'docker-compose.prod-unisender-go.yml')
+    '-p', $liveProject, '-f', 'docker-compose.prod.yml', '-f', 'tests/acceptance/unisender-go/docker-compose.prod-unisender-go.yml')
 docker @liveCompose up --build -d --wait
 $api = 'http://' + (docker @liveCompose port packcall.api 8080)
 ```

@@ -33,14 +33,38 @@ class ReleaseTests(unittest.TestCase):
         digest = "sha256:" + "b" * 64
         images = {role: f"{REGISTRY}-{role}@{digest}" for role in IMAGES}
         runtime = {role: f"{tag.rsplit(':', 1)[0]}@{digest}" for role, tag in RUNTIME_IMAGES.items()}
+        prod = (
+            "name: packcall-prod\n"
+            "services:\n"
+            "  packcall.api:\n"
+            "    image: ${DOCKER_REGISTRY:-}packcallapi\n"
+            "    build:\n"
+            "      context: .\n"
+            "      dockerfile: src/PackCall.Api/Dockerfile\n"
+            "  packcall.worker:\n"
+            "    image: ${DOCKER_REGISTRY:-}packcallworker\n"
+            "    build:\n"
+            "      context: .\n"
+            "      dockerfile: src/PackCall.Worker/Dockerfile\n"
+            "  packcall.migrator:\n"
+            "    image: ${DOCKER_REGISTRY:-}packcallmigrator\n"
+            "    build:\n"
+            "      context: .\n"
+            "      dockerfile: src/PackCall.Migrator/Dockerfile\n"
+            "  packcall.db:\n"
+            "    image: postgres:18.6-alpine3.24\n"
+            "  packcall.ui:\n"
+            "    image: caddy:2.10.2-alpine\n"
+        )
         with tempfile.TemporaryDirectory() as temporary:
             bundle = Path(temporary)
             payload = bundle / "packcall-compose.zip"
             with ZipFile(payload, "w") as archive:
-                for name in ("docker-compose.prod.yml", "docker-compose.test.yml", "docker-compose.env",
+                for name in ("docker-compose.test.yml", "docker-compose.env",
                              "config/appsettings.packcall.json", "src/PackCall.Ui/index.html",
                              "tests/Emulators/Telegram/emulator.py"):
                     archive.writestr(name, "fixture")
+                archive.writestr("docker-compose.prod.yml", prod)
             source = hashlib.sha256(payload.read_bytes()).hexdigest()
             manifest = {
                 "version": 2, "commit": sha, "images": images, "runtime_images": runtime,
@@ -55,12 +79,15 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(first.read_bytes(), repeated.read_bytes())
             with ZipFile(first) as kit:
                 self.assertNotIn("docker-compose.test.yml", kit.namelist())
-                overlay = kit.read("compose.images.yaml").decode()
-                self.assertIn("packcall.api:", overlay)
-                self.assertIn("build: !reset null", overlay)
-                self.assertIn(images["migrator"], overlay)
-                self.assertIn(runtime["postgres"], overlay)
-                self.assertNotIn(images["email-emulator"], overlay)
+                self.assertNotIn("docker-compose.prod.yml", kit.namelist())
+                self.assertNotIn("compose.images.yaml", kit.namelist())
+                compose = kit.read("docker-compose.yml").decode()
+                self.assertIn("packcall.api:", compose)
+                self.assertIn(images["migrator"], compose)
+                self.assertIn(runtime["postgres"], compose)
+                self.assertIn(runtime["caddy"], compose)
+                self.assertNotIn(images["email-emulator"], compose)
+                self.assertNotIn("build:", compose)
 
     def test_partial_draft_upload_resumes_without_replacing_assets(self):
         sha, tag = "a" * 40, "v1.0.0-rc.1"
