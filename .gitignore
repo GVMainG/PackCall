@@ -394,3 +394,4 @@ FodyWeavers.xsd
 
 # Local secrets and Compose settings
 /.env
+/.keys/
