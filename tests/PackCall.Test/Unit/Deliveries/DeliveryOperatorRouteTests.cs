@@ -115,4 +115,25 @@ public class DeliveryOperatorRouteTests
         Assert.DoesNotContain(journal.Entries, entry => entry.NewStatus is DeliveryStatus.Sent or DeliveryStatus.Failed);
         Assert.Equal(LocalName, delivery.Operator);
     }
+
+    [Fact]
+    public async Task DeliveryPinnedToExcludedUnisenderGoIsNotCapturedOrSubstituted()
+    {
+        var deliveries = new FakeDeliveryRepository();
+        var campaigns = new FakeCampaignRepository(deliveries);
+        var campaign = Campaign.Create("Кампания", "Текст");
+        campaign.StatusFromDraftToInProgress();
+        await campaigns.Create(campaign, default);
+        var pinned = DeliveryTestData.CreateDelivery(campaign.Id, Guid.NewGuid(), "user@example.com", DateTime.UtcNow, "UnisenderGo");
+        deliveries.Add(pinned);
+        // Каталог поставки содержит только моки: исключённый UnisenderGo не предлагается и не подменяется.
+        deliveries.Catalog = new TestCatalog(
+            new OperatorRoute(ContactChannel.Email, LocalName, true),
+            new OperatorRoute(ContactChannel.Email, HttpName, true));
+
+        Assert.Empty(await deliveries.CaptureBatchAsync(10, "worker-0", TimeSpan.FromMinutes(2), default));
+        Assert.Equal(DeliveryStatus.Waiting, pinned.DeliveryStatus);
+        Assert.Null(pinned.WorkerId);
+        Assert.Equal("UnisenderGo", pinned.Operator);
+    }
 }

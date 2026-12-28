@@ -1,5 +1,10 @@
 # Локальная приёмка Unisender Go
 
+> **Статус (эпик #127, [#142](https://github.com/GVMainG/PackCall/issues/142)).** Пара `email/UnisenderGo`
+> исключена из состава поставки: модуль сохранён в коде, но не обнаруживается каталогом Api и Worker
+> и не входит в комплект выпуска. Процедура ниже — историческая приёмка живого пилота
+> [#122](https://github.com/GVMainG/PackCall/issues/122); в текущем выпуске overlay не включает маршрут.
+
 Тестовый overlay `docker-compose.test-unisender-go.yml` поверх `docker-compose.test.yml` включает пару
 `email/UnisenderGo` в Api и Worker и добавляет эмулятор `packcall.test-unisender-go` во внутренней сети.
 В test адаптер ходит только в эмулятор: реальный ключ `UNISENDER_GO_API_KEY` и официальный хост

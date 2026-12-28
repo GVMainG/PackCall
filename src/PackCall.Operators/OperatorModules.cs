@@ -115,10 +115,14 @@ public static class OperatorModules
     private static bool InvalidStoredName(string value) =>
         value.Length == 0 || value.EnumerateRunes().Any(rune => rune.Value == 0 || Rune.IsWhiteSpace(rune));
 
-    /// <summary>Обнаруживает модули операторов в сборке с конструктором без параметров.</summary>
+    /// <summary>
+    /// Обнаруживает модули операторов в сборке с конструктором без параметров.
+    /// Модули, помеченные <see cref="ExcludeFromDeliveryAttribute"/>, исключаются из состава поставки.
+    /// </summary>
     internal static IReadOnlyList<IOperatorModule> Discover() =>
         typeof(OperatorModules).Assembly.GetTypes()
             .Where(type => !type.IsAbstract && !type.IsInterface && typeof(IOperatorModule).IsAssignableFrom(type)
-                && type.GetConstructor(Type.EmptyTypes) is not null)
+                && type.GetConstructor(Type.EmptyTypes) is not null
+                && !type.IsDefined(typeof(ExcludeFromDeliveryAttribute), inherit: false))
             .Select(type => (IOperatorModule)Activator.CreateInstance(type)!).ToArray();
 }

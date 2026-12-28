@@ -9,7 +9,9 @@ namespace PackCall.Operators.Email.UnisenderGo;
 /// <summary>
 /// Описывает и регистрирует оператор email/UnisenderGo: локальный эмулятор в test и официальный HTTPS API в prod.
 /// Канальный ключ email остаётся у тестовых моков: пара регистрируется только под собственным ключом.
+/// Исключён из состава поставки (#142): реализация сохранена, но каталог и Worker маршрут не обнаруживают.
 /// </summary>
+[ExcludeFromDelivery]
 public sealed class UnisenderGoModule : IOperatorModule
 {
     private (UnisenderGoSettings Settings, bool Test)? _snapshot;

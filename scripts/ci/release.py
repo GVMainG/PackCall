@@ -150,8 +150,6 @@ def prepare(bundle, commit, version, output, registry=REGISTRY):
         extracted = Path(temporary)
         checkout_bundle(bundle, extracted)
         sources = ["docker-compose.prod.yml", "docker-compose.env", "config/appsettings.packcall.json"]
-        if (extracted / "docker-compose.prod-unisender-go.yml").is_file():
-            sources.append("docker-compose.prod-unisender-go.yml")
         sources += [item.relative_to(extracted).as_posix()
                     for item in (extracted / "src/PackCall.Ui").rglob("*") if item.is_file()]
         staged = extracted / archive_path.name

@@ -11,6 +11,7 @@ using PackCall.Operators;
 using PackCall.Operators.Email;
 using PackCall.Operators.Email.EmailMockAgnostic;
 using PackCall.Operators.Email.EmailMockAgnosticHttp;
+using PackCall.Operators.Email.UnisenderGo;
 using PackCall.Operators.Telegram.TelegramBot;
 
 namespace PackCall.Core.Test;
@@ -93,6 +94,25 @@ public class OperatorModuleTests
         Assert.Contains(modules, module => module is EmailMockAgnosticModule);
         Assert.Contains(modules, module => module is EmailMockAgnosticHttpModule);
         Assert.Contains(modules, module => module is TelegramBotModule);
+    }
+
+    [Fact]
+    public void DiscoveryExcludesUnisenderGoFromDeliveryComposition()
+    {
+        Assert.DoesNotContain(OperatorModules.Discover(), module => module is UnisenderGoModule);
+
+        // Каталог поставки строится из Discover(): даже включённая пара email/UnisenderGo не предлагается.
+        var configuration = Config(
+            ("Operators:EmailMockAgnosticHttp:Enabled", "true"),
+            ("Operators:EmailMockAgnosticHttp:Url", "http://localhost:8000"),
+            ("Operators:telegram-bot:Enabled", "true"),
+            ("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081"),
+            ("Operators:email:UnisenderGo:Enabled", "true"),
+            ("Operators:email:UnisenderGo:Url", "http://localhost:8000"));
+        var services = new ServiceCollection().AddOperatorCatalog(configuration, PackCallEnvironment.Test);
+        using var provider = services.BuildServiceProvider();
+        Assert.DoesNotContain(provider.GetRequiredService<IOperatorCatalog>().Routes,
+            route => route.Name == "UnisenderGo");
     }
 
     [Fact]
