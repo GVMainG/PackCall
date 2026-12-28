@@ -146,6 +146,7 @@ jobs:
   runner:
     name: Изолированный Runner
     needs: verify
+    if: !cancelled() && needs.verify.result == 'success'
     runs-on: packcall-isolated
     timeout-minutes: 20
     permissions:
