@@ -54,7 +54,8 @@ class Quotas:
             self.bot.append(now)
             chat.append(now)
             self.message_id += 1
-            return 200, {"ok": True, "result": {"message_id": self.message_id}}
+            # Чат из ответа нужен Worker для сверки позднего подтверждения.
+            return 200, {"ok": True, "result": {"message_id": self.message_id, "chat": {"id": chat_id}}}
 
 
 def error(code, retry_after=None):

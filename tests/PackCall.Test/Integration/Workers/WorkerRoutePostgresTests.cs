@@ -1061,7 +1061,12 @@ public class WorkerRoutePostgresTests : PostgresTestBase
                 await context.Response.WriteAsync("""{"ok":false,"error_code":429,"parameters":{"retry_after":2}}""");
                 return;
             }
-            await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1}}""");
+            using var body = await JsonDocument.ParseAsync(context.Request.Body);
+            await context.Response.WriteAsync(JsonSerializer.Serialize(new
+            {
+                ok = true,
+                result = new { message_id = 1, chat = new { id = body.RootElement.GetProperty("chat_id").GetInt64() } }
+            }));
         });
 
         // Два Worker одного бота: отдельные отправители и адаптеры, общий store и строка telegram_bot_quotas.

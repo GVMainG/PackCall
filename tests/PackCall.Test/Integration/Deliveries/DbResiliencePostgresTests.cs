@@ -1,0 +1,106 @@
+using FakeItEasy;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using PackCall.Core.Entities;
+using PackCall.Core.Repositorys;
+using PackCall.Core.Services;
+using PackCall.Infrastructure;
+
+namespace PackCall.Core.Test;
+
+// #150 (3.5): неясный результат фиксации перечитывается, подтверждение сохраняется из памяти без нового HTTP.
+[Collection("Measurement")]
+[Trait("Category", "Integration")]
+[Trait("Module", "Deliveries")]
+public class DbResiliencePostgresTests : PostgresTestBase
+{
+    private static readonly TimeSpan Lease = TimeSpan.FromMinutes(2);
+
+    [PostgresFact]
+    public async Task LostPersistAcknowledgement_RereadsAndRetriesWithoutNewHttp()
+    {
+        var campaignId = await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var target = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var repository = A.Fake<IDeliveryRepository>(o => o.Wrapping(target));
+        // Первый ответ фиксации потерян: запись не применена, подтверждение остаётся в памяти.
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .Throws(new NpgsqlException("injected_lost_acknowledgement")).Once();
+        var service = new DeliveryProcessingService(repository,
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
+            scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>());
+
+        var delivery = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await service.ProcessAsync(delivery, CancellationToken.None);
+
+        var stored = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(1, stored.AttemptCount);
+        Assert.Equal(1, stored.OutcomeCount);
+        Assert.Single(_sender.Requests);
+        Assert.Equal(CampaignStatus.Completed,
+            (await scope.ServiceProvider.GetRequiredService<ICampaignRepository>().GetAsync(campaignId, CancellationToken.None))!.Status);
+        Assert.Empty(await target.GetJournalGapsAsync(campaignId, CancellationToken.None));
+    }
+
+    [PostgresFact]
+    public async Task UnknownCommit_AlreadyApplied_DoesNotDoubleWrite()
+    {
+        await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var target = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var repository = A.Fake<IDeliveryRepository>(o => o.Wrapping(target));
+        // Коммит применён, ответ потерян: перечитывание подтверждает успех без повторной записи.
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .ReturnsLazily(async (Delivery row, string? owner, DateTime? expiry, CancellationToken ct) =>
+            {
+                Assert.True(await target.TryCompleteAsync(row, owner, expiry, ct));
+                return await Task.FromException<bool>(new NpgsqlException("injected_lost_acknowledgement"));
+            });
+        var service = new DeliveryProcessingService(repository,
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
+            scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>());
+
+        var delivery = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await service.ProcessAsync(delivery, CancellationToken.None);
+
+        var stored = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(1, stored.OutcomeCount);
+        Assert.Single(_sender.Requests);
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .MustHaveHappenedOnceExactly();
+    }
+
+    [PostgresFact]
+    public async Task PersistFailureBeyondDeadline_PropagatesAndRecoveryCountsUnknown()
+    {
+        await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var target = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var repository = A.Fake<IDeliveryRepository>(o => o.Wrapping(target));
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .Throws(new NpgsqlException("injected_connection_loss"));
+        var service = new DeliveryProcessingService(repository,
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
+            scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>(),
+            persistRetryTimeout: TimeSpan.FromSeconds(2));
+
+        var delivery = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await Assert.ThrowsAsync<NpgsqlException>(() => service.ProcessAsync(delivery, CancellationToken.None));
+        Assert.Equal(DeliveryStatus.InProgress, (await ReadDelivery(delivery.Id)).DeliveryStatus);
+        Assert.Single(_sender.Requests);
+
+        // Ограниченное восстановление: зарегистрированная попытка без исхода расходует неопределённость.
+        await using (var expire = _provider!.CreateAsyncScope())
+            await expire.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {delivery.Id}");
+        var recovery = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        Assert.Equal(1, await recovery.ReleaseExpiredLocksAsync(CancellationToken.None));
+        var recovered = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Waiting, recovered.DeliveryStatus);
+        Assert.Equal(1, recovered.UnknownCount);
+        Assert.Single(_sender.Requests);
+    }
+}

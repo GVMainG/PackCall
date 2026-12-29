@@ -91,13 +91,15 @@ public class PerformancePostgresTests : PostgresTestBase
         }
         var window = collector.Close()!;
         long Count(Event metric, Outcome outcome) => window.Counters.GetValueOrDefault(new((int)metric, outcome, Purpose.None))?.Delta ?? 0;
-        var committed = scenario is "accepted" or "rejected" or "journal_error" or "unknown_commit";
-        var confirmed = committed && scenario != "unknown_commit";
+        // Устаревшее закрепление с подтверждённым успехом применяется как поздний успех.
+        var committed = scenario is not "timeout";
+        // Перечитывание состояния подтверждает и потерянный ответ фиксации: коммит уже применён.
+        var confirmed = committed;
         var stored = await ReadDelivery(delivery.Id);
         Assert.Equal(committed ? scenario == "rejected" ? DeliveryStatus.Failed : DeliveryStatus.Sent : DeliveryStatus.InProgress, stored.DeliveryStatus);
         Assert.Equal(confirmed && scenario != "rejected" ? 1 : 0, Count(Event.TerminalApplied, Outcome.Sent));
         Assert.Equal(confirmed && scenario == "rejected" ? 1 : 0, Count(Event.TerminalApplied, Outcome.Failed));
-        Assert.Equal(scenario is "accepted" or "rejected" or "journal_error" ? 1 : 0, Count(Event.ProcessingFinished, Outcome.TerminalPathComplete));
+        Assert.Equal(committed ? 1 : 0, Count(Event.ProcessingFinished, Outcome.TerminalPathComplete));
         Assert.Equal(0, Count(Event.AfterTerminalApplied, Outcome.Error));
         Assert.Equal(scenario == "journal_error" ? 1 : 0,
             window.Counters.GetValueOrDefault(new((int)Event.JournalFinished, Outcome.Error, Purpose.Terminal))?.Delta ?? 0);
@@ -107,8 +109,7 @@ public class PerformancePostgresTests : PostgresTestBase
             Assert.DoesNotContain(history.RootElement.EnumerateArray(), entry =>
                 (DeliveryStatus)entry.GetProperty("new_status").GetInt32() is DeliveryStatus.Sent or DeliveryStatus.Failed);
         }
-        if (scenario == "unknown_commit") Assert.Equal("injected_lost_acknowledgement", Assert.IsType<IOException>(exception).Message);
-        else if (scenario == "timeout") Assert.NotNull(exception);
+        if (scenario == "timeout") Assert.NotNull(exception);
         else Assert.Null(exception);
     }
 

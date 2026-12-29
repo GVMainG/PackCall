@@ -18,7 +18,7 @@ namespace PackCall.Core.Test;
 [Trait("Module", "Operators")]
 public class TelegramOperatorHttpTests
 {
-    private const string SuccessBody = """{"ok":true,"result":{"message_id":1}}""";
+    private const string SuccessBody = """{"ok":true,"result":{"message_id":1,"chat":{"id":-9223372036854775808}}}""";
     private const string RateLimitBody = """{"ok":false,"error_code":429,"parameters":{"retry_after":123}}""";
     private static readonly SendRequest Request = TestOperatorTests.Request with
     {
@@ -51,7 +51,7 @@ public class TelegramOperatorHttpTests
         });
 
         using var sender = Sender(new Uri(server.Url, "/stand/"));
-        Assert.Equal(SendResult.Success(), await sender.SendAsync(Request, default));
+        Assert.Equal(SendResult.Success(new SendConfirmation(long.MinValue, 1)), await sender.SendAsync(Request, default));
     }
 
     [Fact]
@@ -64,7 +64,11 @@ public class TelegramOperatorHttpTests
             using var body = await JsonDocument.ParseAsync(context.Request.Body);
             Assert.Equal(12345L, body.RootElement.GetProperty("chat_id").GetInt64());
             Assert.False(body.RootElement.TryGetProperty("allow_paid_broadcast", out _));
-            await context.Response.WriteAsync(SuccessBody);
+            await context.Response.WriteAsync(JsonSerializer.Serialize(new
+            {
+                ok = true,
+                result = new { message_id = 1, chat = new { id = body.RootElement.GetProperty("chat_id").GetInt64() } }
+            }));
         });
 
         var quota = Quota();
@@ -72,7 +76,7 @@ public class TelegramOperatorHttpTests
         Assert.Equal(SendResult.Failure("TelegramChatNotAllowed"), await sender.SendAsync(Request, default));
         Assert.Equal(0, Volatile.Read(ref requests));
         A.CallTo(quota).MustNotHaveHappened();
-        Assert.Equal(SendResult.Success(), await sender.SendAsync(Request with { Address = "12345" }, default));
+        Assert.Equal(SendResult.Success(new SendConfirmation(12345, 1)), await sender.SendAsync(Request with { Address = "12345" }, default));
         Assert.Equal(1, Volatile.Read(ref requests));
     }
 
@@ -108,6 +112,7 @@ public class TelegramOperatorHttpTests
     [InlineData(200, """{"ok":"true","result":{"message_id":1}}""", "TestOperatorProtocol")]
     [InlineData(200, """{"ok":false,"ok":true,"result":{"message_id":1}}""", "TestOperatorProtocol")]
     [InlineData(200, """{"ok":true,"result":{"message_id":0,"message_id":1}}""", "TestOperatorProtocol")]
+    [InlineData(200, """{"ok":true,"result":{"message_id":1,"chat":{"id":999}}}""", "TestOperatorProtocol")]
     [InlineData(403, """{"ok":false,"error_code":400,"error_code":403}""", "TestOperatorProtocol")]
     [InlineData(200, "body-marker", "TestOperatorProtocol")]
     public async Task UnexpectedResponseLeavesOutcomeUnknownWithSafeCode(int status, string body, string code)
@@ -305,7 +310,7 @@ public class TelegramOperatorHttpTests
         });
         using var sender = Sender(server.Url);
         if (size == 4096)
-            Assert.Equal(SendResult.Success(), await sender.SendAsync(Request, default));
+            Assert.Equal(SendResult.Success(new SendConfirmation(long.MinValue, 1)), await sender.SendAsync(Request, default));
         else
         {
             try { await Assert.ThrowsAsync<TestOperatorProtocolException>(() => sender.SendAsync(Request, default)); }
@@ -373,7 +378,11 @@ public class TelegramOperatorDiTests : PostgresTestBase
             Interlocked.Increment(ref requests);
             using var body = await JsonDocument.ParseAsync(context.Request.Body);
             Assert.Equal(12345L, body.RootElement.GetProperty("chat_id").GetInt64());
-            await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1}}""");
+            await context.Response.WriteAsync(JsonSerializer.Serialize(new
+            {
+                ok = true,
+                result = new { message_id = 1, chat = new { id = body.RootElement.GetProperty("chat_id").GetInt64() } }
+            }));
         });
         var settings = TelegramOperatorTests.Parse("prod", chatId: "12345");
         var liveBot = (Endpoint: new Uri(server.Url, "/bot123:token-marker/sendMessage"), BotId: 777L);
@@ -390,7 +399,7 @@ public class TelegramOperatorDiTests : PostgresTestBase
         await using var db = await provider.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
         Assert.Equal(0, await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM telegram_bot_quotas").SingleAsync());
 
-        Assert.Equal(SendResult.Success(), await pairSender.SendAsync(foreign with { Address = "12345" }, default));
+        Assert.Equal(SendResult.Success(new SendConfirmation(12345, 1)), await pairSender.SendAsync(foreign with { Address = "12345" }, default));
         Assert.Equal(1, Volatile.Read(ref requests));
         Assert.Equal(777L, await db.Database.SqlQuery<long>(
             $"SELECT bot_id AS \"Value\" FROM telegram_bot_quotas").SingleAsync());

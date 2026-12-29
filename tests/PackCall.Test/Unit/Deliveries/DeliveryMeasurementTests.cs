@@ -14,7 +14,7 @@ public sealed class DeliveryMeasurementTests
     [Theory]
     [InlineData(true, true, false, 1, Outcome.TerminalPathComplete)]
     [InlineData(false, true, false, 1, Outcome.TerminalPathComplete)]
-    [InlineData(true, false, false, 0, Outcome.StaleResult)]
+    [InlineData(true, false, false, 1, Outcome.TerminalPathComplete)]
     [InlineData(true, true, true, 1, Outcome.TerminalPathComplete)]
     public async Task CountsConfirmationsAndFullPathSeparately(bool accepted, bool applied, bool journalFails, int terminal, Outcome finished)
     {
@@ -30,9 +30,10 @@ public sealed class DeliveryMeasurementTests
         Assert.Equal(1, Count(window, Event.ProcessingFinished, finished));
         Assert.Equal(1, Count(window, Event.ResultFinished, applied ? Outcome.Applied : Outcome.NotApplied));
         Assert.Equal(0, Count(window, Event.AfterTerminalApplied, Outcome.Error));
-        Assert.Equal(journalFails && applied ? 1 : 0,
+        // При отказе TryComplete подтверждённый успех записывается как поздний: журнал всё равно выполняется.
+        Assert.Equal(journalFails && (applied || accepted) ? 1 : 0,
             window.Counters.GetValueOrDefault(new((int)Event.JournalFinished, Outcome.Error, Purpose.Terminal))?.Delta ?? 0);
-        Assert.Equal(applied ? 1 : 0, window.Histograms.Keys.Count(k => k.Metric == (int)Operation.JournalAppend));
+        Assert.Equal(applied || accepted ? 1 : 0, window.Histograms.Keys.Count(k => k.Metric == (int)Operation.JournalAppend));
     }
 
     [Fact]
@@ -104,14 +105,22 @@ public sealed class DeliveryMeasurementTests
 
     [Theory]
     [InlineData(false)] [InlineData(true)]
-    public async Task UnknownPersistenceOutcomeDoesNotInventCommit(bool cancelled)
+    public async Task UnknownPersistenceOutcome_RereadsStateBeforeClaimingCommit(bool cancelled)
     {
         using var collector = Collector();
         var fixture = await Create(true);
         fixture.Deliveries.CompleteHandler = () => throw (cancelled ? new OperationCanceledException() : new IOException("unknown commit"));
-        await Assert.ThrowsAnyAsync<Exception>(() => fixture.Service.ProcessAsync(fixture.Delivery, default));
+        if (cancelled)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Service.ProcessAsync(fixture.Delivery, default));
+        }
+        else
+        {
+            // Перечитывание видит применённый terminal и не требует повторной записи.
+            await fixture.Service.ProcessAsync(fixture.Delivery, default);
+        }
         var window = collector.Close()!;
-        Assert.Equal(0, Count(window, Event.TerminalApplied, Outcome.Sent));
+        Assert.Equal(cancelled ? 0 : 1, Count(window, Event.TerminalApplied, Outcome.Sent));
         Assert.Equal(1, Count(window, Event.ResultFinished, cancelled ? Outcome.Cancelled : Outcome.Error));
     }
 

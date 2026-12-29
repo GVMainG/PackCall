@@ -216,6 +216,57 @@ public class WorkerPostgresTests : PostgresTestBase
         Assert.False(deadline.IsCancellationRequested);
     }
 
+    [PostgresFact]
+    public async Task RestorationPending_BlocksStartupUntilReconciled()
+    {
+        var campaignId = await CreateStartedCampaignAsync();
+        var factory = _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var stop = new CancellationTokenSource();
+        var lifetime = A.Fake<IHostApplicationLifetime>(o => o.Strict());
+        A.CallTo(() => lifetime.ApplicationStopping).Returns(stop.Token);
+        var gate = new SchemaGate(factory, lifetime, logger, PackCallEnvironment.Test);
+        await using var db = await factory.CreateDbContextAsync();
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO packcall_environment (environment, bound_at) VALUES ('test', clock_timestamp())");
+        await db.Database.ExecuteSqlRawAsync("CREATE TABLE \"__EFMigrationsHistory\" (\"MigrationId\" varchar(150) PRIMARY KEY, \"ProductVersion\" varchar(32) NOT NULL)");
+        foreach (var id in db.Database.GetMigrations())
+            await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO \"__EFMigrationsHistory\" VALUES ({id}, '10.0.4')");
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO packcall_restoration_state (id, pending, updated_at) VALUES (1, true, clock_timestamp())");
+
+        // Прерванное восстановление: запрет действует, кампании не отправляются.
+        await Assert.ThrowsAsync<PackCallConfigurationException>(() => gate.StartingAsync(CancellationToken.None));
+        await using (var scope = _provider!.CreateAsyncScope())
+            Assert.Equal(CampaignStatus.InProgress,
+                (await scope.ServiceProvider.GetRequiredService<ICampaignRepository>().GetAsync(campaignId, CancellationToken.None))!.Status);
+
+        // Повторное завершение процедуры: паузы и сверка снимают запрет.
+        await db.Database.ExecuteSqlRawAsync("UPDATE campaigns SET status = 4, updated_at = clock_timestamp() WHERE status = 1");
+        await db.Database.ExecuteSqlRawAsync("UPDATE packcall_restoration_state SET pending = false, updated_at = clock_timestamp() WHERE id = 1");
+        await gate.StartingAsync(CancellationToken.None).WaitAsync(Timeout);
+        await using (var scope = _provider!.CreateAsyncScope())
+            Assert.Equal(CampaignStatus.Paused,
+                (await scope.ServiceProvider.GetRequiredService<ICampaignRepository>().GetAsync(campaignId, CancellationToken.None))!.Status);
+    }
+
+    [PostgresFact]
+    public async Task VerifyAsync_NormalReconnect_KeepsCampaignStatuses()
+    {
+        var campaignId = await CreateStartedCampaignAsync();
+        var factory = _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>();
+        await using var db = await factory.CreateDbContextAsync();
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO packcall_environment (environment, bound_at) VALUES ('test', clock_timestamp())");
+        await db.Database.ExecuteSqlRawAsync("CREATE TABLE \"__EFMigrationsHistory\" (\"MigrationId\" varchar(150) PRIMARY KEY, \"ProductVersion\" varchar(32) NOT NULL)");
+        foreach (var id in db.Database.GetMigrations())
+            await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO \"__EFMigrationsHistory\" VALUES ({id}, '10.0.4')");
+
+        Assert.True(await SchemaGate.VerifyAsync(db, PackCallEnvironment.Test, CancellationToken.None));
+        Assert.True(await SchemaGate.VerifyAsync(db, PackCallEnvironment.Test, CancellationToken.None));
+
+        await using var scope = _provider!.CreateAsyncScope();
+        Assert.Equal(CampaignStatus.InProgress,
+            (await scope.ServiceProvider.GetRequiredService<ICampaignRepository>().GetAsync(campaignId, CancellationToken.None))!.Status);
+    }
+
     private sealed class FaultAfterTerminalJournal(IDeliveryStatusJournal inner) : IDeliveryStatusJournal
     {
         public async Task AppendAsync(StatusChangeEntry entry, CancellationToken ct)

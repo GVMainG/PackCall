@@ -74,5 +74,12 @@ namespace PackCall.Core.Repositorys
         /// </summary>
         Task<IReadOnlyList<DeliveryJournalGap>> GetJournalGapsAsync(Guid campaignId, CancellationToken ct);
 
+        /// <summary>
+        /// Применяет проверенный поздний успех зарегистрированной попытки без действующего закрепления.
+        /// Не понижает Sent и не удваивает счётчики; повторное подтверждение идемпотентно.
+        /// </summary>
+        /// <returns>Результат записи или null, если доставка уже Sent, попытка неизвестна или доставка удалена.</returns>
+        Task<LateSuccessResult?> TryApplyLateSuccessAsync(Guid deliveryId, int attemptNo, CancellationToken ct);
+
     }
 }

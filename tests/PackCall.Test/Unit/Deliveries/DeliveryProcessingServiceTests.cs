@@ -150,13 +150,22 @@ public class DeliveryProcessingServiceTests
         var campaign = CreateStartedCampaign();
         var delivery = AddWaitingDelivery(campaign);
         delivery.SetCapturedForTest("worker-1", DateTime.UtcNow.AddMinutes(2));
-        _deliveryRepository.CompleteHandler = () => outcome switch
+        // Отказ оператора: устаревшее закрепление не даёт права ни на terminal, ни на поздний успех.
+        _sender.Handler = _ => SendResult.Failure("declined");
+        var lease = delivery.LockExpiresAt!.Value;
+        _deliveryRepository.CompleteHandler = outcome switch
         {
-            "error" => throw new InvalidOperationException("storage failure"),
-            "cancelled" => throw new OperationCanceledException(),
-            _ => Task.FromResult(false)
+            // Неприменённый коммит: перечитывание видит InProgress, повтор записи исчерпывает срок.
+            "error" => () => { delivery.RevertTerminalForTest("worker-1", lease); throw new InvalidOperationException("storage failure"); },
+            "cancelled" => () => throw new OperationCanceledException(),
+            _ => () => Task.FromResult(false)
         };
-        var operation = () => _service.ProcessAsync(delivery, CancellationToken.None);
+        var service = outcome == "error"
+            ? new DeliveryProcessingService(_deliveryRepository, _campaignRepository,
+                (channel, _) => channel == ContactChannel.Email ? _sender : null, _journal,
+                persistRetryTimeout: TimeSpan.FromSeconds(1))
+            : _service;
+        var operation = () => service.ProcessAsync(delivery, CancellationToken.None);
         if (outcome == "error") await Assert.ThrowsAsync<InvalidOperationException>(operation);
         else if (outcome == "cancelled") await Assert.ThrowsAsync<OperationCanceledException>(operation);
         else await operation();

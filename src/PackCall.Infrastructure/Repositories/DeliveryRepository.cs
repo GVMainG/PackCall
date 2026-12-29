@@ -358,4 +358,35 @@ public sealed class DeliveryRepository(
             """).ToListAsync(ct);
         return gaps;
     }
+
+    /// <inheritdoc/>
+    public async Task<LateSuccessResult?> TryApplyLateSuccessAsync(Guid deliveryId, int attemptNo, CancellationToken ct)
+    {
+        var sent = (int)DeliveryStatus.Sent;
+        // Поздний успех — единственное исключение из правила закрепления: попытка зарегистрирована, доставка существует.
+        var results = await dbContext.Database.SqlQuery<LateSuccessResult>($"""
+            WITH locked AS MATERIALIZED (
+                SELECT id, delivery_status, attempt_count FROM deliveries WHERE id = {deliveryId} FOR UPDATE
+            ),
+            updated AS (
+                UPDATE deliveries AS delivery
+                SET delivery_status = {sent},
+                    completed_at = coalesce(delivery.completed_at, clock_timestamp()),
+                    worker_id = NULL, lock_expires_at = NULL, next_attempt_at = NULL,
+                    outcome_count = GREATEST(delivery.outcome_count, {attemptNo}),
+                    transition_count = delivery.transition_count + 1,
+                    updated_at = clock_timestamp()
+                FROM locked
+                WHERE delivery.id = locked.id
+                  AND {attemptNo} >= 1 AND {attemptNo} <= locked.attempt_count
+                  AND locked.delivery_status <> {sent}
+                RETURNING delivery.id, delivery.campaign_id, locked.delivery_status AS previous_status,
+                          delivery.transition_count, delivery.updated_at, delivery.completed_at
+            )
+            SELECT id AS "DeliveryId", campaign_id AS "CampaignId", previous_status AS "PreviousStatus",
+                   transition_count AS "TransitionCount", updated_at AS "UpdatedAt", completed_at AS "CompletedAt"
+            FROM updated
+            """).ToListAsync(ct);
+        return results.SingleOrDefault();
+    }
 }

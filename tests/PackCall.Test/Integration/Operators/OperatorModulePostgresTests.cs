@@ -122,7 +122,12 @@ public class OperatorModulePostgresTests : PostgresTestBase
         {
             Interlocked.Increment(ref telegramRequests);
             context.Response.ContentType = "application/json";
-            await context.Response.WriteAsync("{\"ok\":true,\"result\":{\"message_id\":1}}");
+            using var body = await JsonDocument.ParseAsync(context.Request.Body);
+            await context.Response.WriteAsync(JsonSerializer.Serialize(new
+            {
+                ok = true,
+                result = new { message_id = 1, chat = new { id = body.RootElement.GetProperty("chat_id").GetInt64() } }
+            }));
         });
         var configuration = Config(
             ("Operators:EmailMockAgnostic:Enabled", "true"),

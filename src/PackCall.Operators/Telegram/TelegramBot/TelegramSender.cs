@@ -35,7 +35,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
         var result = await _transport.SendAsync(
             () => new StringContent(JsonSerializer.Serialize(new { chat_id = chatId, text = request.MessageText }),
                 Encoding.UTF8, "application/json"),
-            (response, deadline, cancellationToken) => ReadResponseAsync(response, deadline, cancellationToken, request.DeliveryId), ct);
+            (response, deadline, cancellationToken) => ReadResponseAsync(response, deadline, cancellationToken, request.DeliveryId, chatId), ct);
         if (result.RetryAfter is { } retryAfter)
         {
             using var persistDeadline = new CancellationTokenSource(RequestTimeout);
@@ -90,7 +90,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
 
     /// <summary>Разбирает ответ Bot API в результат отправки, включая ограничение частоты с retry_after.</summary>
     private async Task<SendResult> ReadResponseAsync(HttpResponseMessage response,
-        CancellationToken deadline, CancellationToken ct, Guid deliveryId)
+        CancellationToken deadline, CancellationToken ct, Guid deliveryId, long chatId)
     {
         var status = response.StatusCode;
         if ((int)status >= 500) throw new TestOperatorServiceException();
@@ -104,10 +104,15 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
             && result.TryGetProperty("message_id", out var id) && id.ValueKind == JsonValueKind.Number
             && id.TryGetInt64(out var messageId) && messageId > 0)
         {
+            // Поздняя сверка требует числовой чат из ответа: несовпадение с запросом — ошибка протокола.
+            if (!result.TryGetProperty("chat", out var chat) || chat.ValueKind != JsonValueKind.Object
+                || !chat.TryGetProperty("id", out var chatIdElement) || chatIdElement.ValueKind != JsonValueKind.Number
+                || !chatIdElement.TryGetInt64(out var responseChatId) || responseChatId != chatId)
+                throw new TestOperatorProtocolException();
             if (allowedChatId is not null)
                 logger?.LogInformation("Telegram accepted delivery {DeliveryId} with message ID {TelegramMessageId}",
                     deliveryId, messageId);
-            return SendResult.Success();
+            return SendResult.Success(new SendConfirmation(responseChatId, messageId));
         }
 
         if (status != HttpStatusCode.OK && root.ValueKind == JsonValueKind.Object

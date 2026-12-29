@@ -368,6 +368,22 @@ namespace PackCall.Infrastructure.Migrations
                     b.ToTable("packcall_environment", (string)null);
                 });
 
+            modelBuilder.Entity("PackCallRestorationState", b =>
+                {
+                    b.Property<int>("id")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("pending")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("updated_at")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("id");
+
+                    b.ToTable("packcall_restoration_state", (string)null);
+                });
+
             modelBuilder.Entity("TelegramBotQuota", b =>
                 {
                     b.Property<long>("bot_id")

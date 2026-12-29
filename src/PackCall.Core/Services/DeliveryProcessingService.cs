@@ -19,19 +19,22 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     private readonly Func<string, string?, IMessageSender?> _resolveSender;
     private readonly IDeliveryStatusJournal _journal;
     private readonly TimeProvider _time;
+    private readonly TimeSpan _persistRetryTimeout;
 
     public DeliveryProcessingService(
         IDeliveryRepository deliveryRepository,
         ICampaignRepository campaignRepository,
         Func<string, string?, IMessageSender?> resolveSender,
         IDeliveryStatusJournal journal,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        TimeSpan? persistRetryTimeout = null)
     {
         _deliveryRepository = deliveryRepository;
         _campaignRepository = campaignRepository;
         _resolveSender = resolveSender;
         _journal = journal;
         _time = timeProvider ?? TimeProvider.System;
+        _persistRetryTimeout = persistRetryTimeout ?? TimeSpan.FromSeconds(30);
     }
 
     /// <summary>
@@ -208,10 +211,34 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 delivery.StatusFromInProgressToFailed(now);
 
             // Пока оператор отвечал, закрепление могло истечь и перейти к другому обработчику.
-            if (!await MeasuredOperation.Run(Operation.ResultPersist,
-                () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, ct),
-                value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time))
+            bool persisted;
+            try
             {
+                persisted = await MeasuredOperation.Run(Operation.ResultPersist,
+                    () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, ct),
+                    value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // Неясный результат фиксации: перечитать состояние и повторить запись подтверждения из памяти без нового HTTP.
+                persisted = await RetryPersistFromMemoryAsync(delivery, workerId, leaseExpiry, ct);
+            }
+            if (!persisted)
+            {
+                // Проверенный поздний успех зарегистрированной попытки — исключение из правила закрепления.
+                if (IsVerifiedLateSuccess(delivery, result) &&
+                    await _deliveryRepository.TryApplyLateSuccessAsync(delivery.Id, attemptNo, ct) is { } late)
+                {
+                    applied = true;
+                    PerformanceMetrics.Count(Event.TerminalApplied, Outcome.Sent);
+                    ct.ThrowIfCancellationRequested();
+                    await AppendMeasuredAsync(new StatusChangeEntry(
+                        late.CampaignId, late.DeliveryId, late.PreviousStatus, DeliveryStatus.Sent,
+                        workerId, late.UpdatedAt, OperatorResult: result.Error ?? "AcceptedByProvider",
+                        TransitionNo: late.TransitionCount, AttemptNo: attemptNo), ct, Purpose.Terminal);
+                    await CompleteCampaignIfFinishedAsync(late.CampaignId, ct);
+                    return;
+                }
                 outcome = Outcome.StaleResult;
                 return;
             }
@@ -327,6 +354,68 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
 
     /// <summary>Номер попытки для журнала: до регистрации попытка не выделена.</summary>
     private static int? AttemptOrNull(int attemptCount) => attemptCount == 0 ? null : attemptCount;
+
+    /// <summary>
+    /// Проверяет право на позднюю запись: подтверждённый успех, для Telegram — числовой чат и положительный message_id.
+    /// </summary>
+    private static bool IsVerifiedLateSuccess(Delivery delivery, SendResult result)
+    {
+        if (!result.IsSuccess)
+            return false;
+        if (delivery.Channel != ContactChannel.Telegram)
+            return true;
+        return result.Confirmation is { MessageId: > 0 } confirmation &&
+            long.TryParse(delivery.AddressSnapshot, System.Globalization.NumberStyles.AllowLeadingSign,
+                System.Globalization.CultureInfo.InvariantCulture, out var chatId) &&
+            confirmation.ChatId == chatId;
+    }
+
+    /// <summary>
+    /// Повторяет сохранение доступного подтверждения из памяти в пределах срока:
+    /// перечитывание отличает уже применённый коммит от потери закрепления.
+    /// </summary>
+    private async Task<bool> RetryPersistFromMemoryAsync(
+        Delivery delivery, string workerId, DateTime lockExpiresAt, CancellationToken ct)
+    {
+        var deadline = _time.GetUtcNow() + _persistRetryTimeout;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            Delivery? current;
+            try
+            {
+                current = await _deliveryRepository.Get(delivery.Id, ct);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                if (_time.GetUtcNow() >= deadline)
+                    throw;
+                continue;
+            }
+            if (current is null)
+                return false;
+            // Потерянный ответ мог скрывать успешный коммит: совпадение статуса и времени фиксирует его без повторной записи.
+            if (current.DeliveryStatus == delivery.DeliveryStatus && current.CompletedAt is { } storedCompletedAt &&
+                delivery.CompletedAt is { } expectedCompletedAt &&
+                Math.Abs((storedCompletedAt - expectedCompletedAt).TotalMilliseconds) < 1)
+                return true;
+            if (current.DeliveryStatus != DeliveryStatus.InProgress ||
+                current.WorkerId != workerId || current.LockExpiresAt != lockExpiresAt)
+                return false;
+            try
+            {
+                return await MeasuredOperation.Run(Operation.ResultPersist,
+                    () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, ct),
+                    value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                if (_time.GetUtcNow() >= deadline)
+                    throw;
+            }
+        }
+    }
 
     /// <summary>Добавляет запись в журнал с замером длительности операции.</summary>
     private async Task AppendMeasuredAsync(StatusChangeEntry entry, CancellationToken ct, Purpose purpose)

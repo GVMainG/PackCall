@@ -14,6 +14,12 @@ public sealed class DeliveryWorkerOptions
     public TimeSpan IdleDelay { get; set; } = TimeSpan.FromMilliseconds(250);
     public TimeSpan RecoveryInterval { get; set; } = TimeSpan.FromSeconds(15);
     public TimeSpan ErrorDelay { get; set; } = TimeSpan.FromSeconds(5);
+    /// <summary>Срок ожидания доступности БД и схемы при запуске Worker.</summary>
+    public TimeSpan DbWaitTimeout { get; set; } = TimeSpan.FromSeconds(60);
+    /// <summary>Общий срок уже начатых вызовов при штатной остановке.</summary>
+    public TimeSpan ShutdownCallTimeout { get; set; } = TimeSpan.FromSeconds(20);
+    /// <summary>Срок записи результатов после прерывания вызовов при штатной остановке.</summary>
+    public TimeSpan ShutdownWriteTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Проверяет допустимость настроек обработки: диапазоны параллелизма, пакета и задержек.</summary>
     public bool IsValid() =>
@@ -23,6 +29,9 @@ public sealed class DeliveryWorkerOptions
         IdleDelay > TimeSpan.Zero &&
         RecoveryInterval > TimeSpan.Zero &&
         ErrorDelay > TimeSpan.Zero &&
+        DbWaitTimeout > TimeSpan.Zero &&
+        ShutdownCallTimeout > TimeSpan.Zero &&
+        ShutdownWriteTimeout > TimeSpan.Zero &&
         RecoveryInterval < TimeSpan.FromMinutes(2) &&
         LockDuration <= TimeSpan.FromMinutes(2) - RecoveryInterval;
 }

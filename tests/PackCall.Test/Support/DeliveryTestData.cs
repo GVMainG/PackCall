@@ -14,7 +14,7 @@ internal static class DeliveryTestData
     /// фабрики Delivery.Create (приватный конструктор EF + приватные сеттеры).
     /// </summary>
     public static Delivery CreateDelivery(Guid campaignId, Guid contactId, string address, DateTime now,
-        string? operatorName = null)
+        string? operatorName = null, string? channel = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(address);
         var delivery = (Delivery)Activator.CreateInstance(typeof(Delivery), nonPublic: true)!;
@@ -23,6 +23,7 @@ internal static class DeliveryTestData
         Set(delivery, nameof(Delivery.ContactId), contactId);
         // Изменения контакта после формирования кампании не меняют адрес этой доставки.
         Set(delivery, nameof(Delivery.AddressSnapshot), address.Trim().ToLowerInvariant());
+        Set(delivery, nameof(Delivery.Channel), channel ?? ContactChannel.Email);
         Set(delivery, nameof(Delivery.Operator), operatorName);
         Set(delivery, nameof(Delivery.DeliveryStatus), DeliveryStatus.Waiting);
         Set(delivery, nameof(Delivery.CreatedAt), now);
@@ -105,6 +106,29 @@ internal static class DeliveryTestData
     /// <summary>Отражает выделение номера перехода вместе с изменением состояния в SQL.</summary>
     public static void CountTransitionForTest(this Delivery delivery) =>
         Set(delivery, nameof(Delivery.TransitionCount), delivery.TransitionCount + 1);
+
+    /// <summary>Моделирует неприменённый коммит: сущность возвращается в состояние до terminal.</summary>
+    public static void RevertTerminalForTest(this Delivery delivery, string workerId, DateTime lockExpiresAt)
+    {
+        Set(delivery, nameof(Delivery.DeliveryStatus), DeliveryStatus.InProgress);
+        Set(delivery, nameof(Delivery.CompletedAt), null);
+        Set(delivery, nameof(Delivery.WorkerId), workerId);
+        Set(delivery, nameof(Delivery.LockExpiresAt), lockExpiresAt);
+        Set(delivery, nameof(Delivery.TransitionCount), delivery.TransitionCount - 1);
+    }
+
+    /// <summary>Повторяет SQL позднего успеха: Sent без понижения, счётчики не удваиваются.</summary>
+    public static void SetLateSentForTest(this Delivery delivery, DateTime now, int attemptNo)
+    {
+        Set(delivery, nameof(Delivery.DeliveryStatus), DeliveryStatus.Sent);
+        Set(delivery, nameof(Delivery.CompletedAt), delivery.CompletedAt ?? now);
+        Set(delivery, nameof(Delivery.WorkerId), null);
+        Set(delivery, nameof(Delivery.LockExpiresAt), null);
+        Set(delivery, nameof(Delivery.NextAttemptAt), null);
+        Set(delivery, nameof(Delivery.OutcomeCount), Math.Max(delivery.OutcomeCount, attemptNo));
+        Set(delivery, nameof(Delivery.TransitionCount), delivery.TransitionCount + 1);
+        Set(delivery, nameof(Delivery.UpdatedAt), now);
+    }
 
     private static void Set(Delivery delivery, string property, object? value) =>
         typeof(Delivery).GetProperty(property)!.SetValue(delivery, value);

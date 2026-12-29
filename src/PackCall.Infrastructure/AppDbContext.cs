@@ -41,6 +41,16 @@ namespace PackCall.Infrastructure
                 entity.HasKey("environment");
             });
 
+            // Маркер восстановления копии: пока сверка кампаний не завершена, хосты не запускаются.
+            modelBuilder.SharedTypeEntity<Dictionary<string, object>>("PackCallRestorationState", entity =>
+            {
+                entity.ToTable("packcall_restoration_state");
+                entity.IndexerProperty<int>("id").ValueGeneratedNever();
+                entity.IndexerProperty<bool>("pending");
+                entity.IndexerProperty<DateTime>("updated_at").HasColumnType("timestamp with time zone");
+                entity.HasKey("id");
+            });
+
             // Сопоставление кампании с таблицей
             modelBuilder.Entity<Campaign>(entity =>
             {

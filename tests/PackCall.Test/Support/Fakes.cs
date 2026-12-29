@@ -504,6 +504,21 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     // Фейк не хранит журнал: пропуски проверяются интеграционными тестами на PostgreSQL.
     public Task<IReadOnlyList<DeliveryJournalGap>> GetJournalGapsAsync(Guid campaignId, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<DeliveryJournalGap>>([]);
+
+    public Task<LateSuccessResult?> TryApplyLateSuccessAsync(Guid deliveryId, int attemptNo, CancellationToken ct)
+    {
+        var delivery = _store.SingleOrDefault(row => row.Id == deliveryId);
+        if (delivery is null || attemptNo < 1 || attemptNo > delivery.AttemptCount ||
+            !_lateApplied.Add(deliveryId))
+            return Task.FromResult<LateSuccessResult?>(null);
+        var previous = delivery.DeliveryStatus;
+        var now = DateTime.UtcNow;
+        delivery.SetLateSentForTest(now, attemptNo);
+        return Task.FromResult<LateSuccessResult?>(new LateSuccessResult(
+            delivery.Id, delivery.CampaignId, previous, delivery.TransitionCount, delivery.UpdatedAt, delivery.CompletedAt));
+    }
+
+    private readonly HashSet<Guid> _lateApplied = [];
 }
 
 internal sealed class FakeMessageSender : IMessageSender
