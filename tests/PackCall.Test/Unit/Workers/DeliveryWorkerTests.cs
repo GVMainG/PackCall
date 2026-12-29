@@ -878,11 +878,39 @@ public class DeliveryWorkerTests
         Assert.Equal(1, processor.CaptureCalls);
     }
 
-    private sealed class GraceProcessor : IDeliveryProcessingService
+    [Fact]
+    public async Task Worker_StopAsync_GraceCoversParallelCalls()
+    {
+        var processor = new GraceProcessor(parallel: true);
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton(processor)
+            .AddScoped<IDeliveryProcessingService>(services => services.GetRequiredService<GraceProcessor>())
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(WorkerOptions(parallelism: 2, batchSize: 1)), logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (processor.EnteredCount < 2)
+            await Task.Delay(10, deadline.Token);
+        var stop = worker.StopAsync(CancellationToken.None);
+        await Task.Delay(150);
+        var calls = processor.CaptureCalls;
+        await Task.Delay(150);
+        // Новые захваты прекращены во всех циклах, начатые вызовы допущены до общего срока.
+        Assert.Equal(calls, processor.CaptureCalls);
+        processor.Release.TrySetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(processor.Cancelled);
+    }
+
+    private sealed class GraceProcessor(bool parallel = false) : IDeliveryProcessingService
     {
         private int _captured;
         public int CaptureCalls;
         public bool Cancelled;
+        public int EnteredCount;
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -891,7 +919,7 @@ public class DeliveryWorkerTests
             IReadOnlySet<OperatorKey>? allowed = null)
         {
             CaptureCalls++;
-            if (Interlocked.Exchange(ref _captured, 1) != 0)
+            if (!parallel && Interlocked.Exchange(ref _captured, 1) != 0)
                 return Task.FromResult<IReadOnlyList<Delivery>>([]);
             var now = DateTime.UtcNow;
             var delivery = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", now);
@@ -901,6 +929,7 @@ public class DeliveryWorkerTests
 
         public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
         {
+            Interlocked.Increment(ref EnteredCount);
             Entered.TrySetResult();
             try
             {
