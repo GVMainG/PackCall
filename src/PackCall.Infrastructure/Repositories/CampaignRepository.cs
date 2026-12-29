@@ -1,7 +1,9 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PackCall.Core;
 using PackCall.Core.Entities;
+using PackCall.Core.Exceptions;
 using PackCall.Core.Repositorys;
 
 namespace PackCall.Infrastructure.Repositories;
@@ -14,6 +16,11 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         dbContext.Campaigns
             .AsNoTracking()
             .SingleOrDefaultAsync(campaign => campaign.Id == id, ct);
+
+    /// <inheritdoc/>
+    public Task<Campaign?> GetByIdempotencyKeyAsync(string key, CancellationToken ct) =>
+        dbContext.Campaigns.AsNoTracking()
+            .SingleOrDefaultAsync(campaign => campaign.IdempotencyKey == key, ct);
 
     /// <inheritdoc/>
     public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
@@ -72,7 +79,15 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         db.Campaigns.Add(campaign);
         db.CampaignChannels.AddRange(channels.Select(channel => new CampaignChannel(campaign.Id, channel,
             operators?.GetValueOrDefault(channel))));
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "ix_campaigns_idempotency_key" })
+        {
+            throw new CampaignIdempotencyKeyTakenException(exception);
+        }
 
         if (contactIds is null)
         {
@@ -251,4 +266,10 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         await dbContext.Campaigns
             .Where(campaign => campaign.Id == id && campaign.Status == CampaignStatus.Forming)
             .ExecuteDeleteAsync(ct);
+
+    /// <inheritdoc/>
+    public async Task<bool> TryCancelFormingAsync(Guid id, CancellationToken ct) =>
+        await dbContext.Campaigns
+            .Where(campaign => campaign.Id == id && campaign.Status == CampaignStatus.Forming)
+            .ExecuteDeleteAsync(ct) == 1;
 }

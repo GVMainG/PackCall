@@ -54,7 +54,12 @@ namespace PackCall.Infrastructure
                 entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.StartedAt).HasColumnName("started_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.CompletedAt).HasColumnName("completed_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.IdempotencyKey).HasColumnName("idempotency_key").HasMaxLength(255);
+                entity.Property(e => e.IdempotencyFingerprint).HasColumnName("idempotency_fingerprint").HasMaxLength(64);
                 entity.HasIndex(e => e.Status).HasDatabaseName("ix_campaigns_status");
+                // Ключ живёт только пока существует кампания; удаление освобождает ключ.
+                entity.HasIndex(e => e.IdempotencyKey).IsUnique().HasDatabaseName("ix_campaigns_idempotency_key")
+                    .HasFilter("idempotency_key IS NOT NULL");
 
                 // Для удобной пагинации и филтрации по времени создания.
                 entity.HasIndex(e => e.CreatedAt).HasDatabaseName("ix_campaigns_created_at");

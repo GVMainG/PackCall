@@ -96,6 +96,11 @@
       cardStatus() { return this.card.data ? this.card.data.campaign.status : null; },
       formation() { return this.card.data ? this.card.data.formation : null; },
       stats() { return this.card.data ? this.card.data.deliveries : null; },
+      formingDuration() {
+        if (this.cardStatus !== 'Forming' || !this.card.data || !this.card.data.campaign.createdAt) return null;
+        const seconds = Math.max(0, Math.floor((Date.now() - new Date(this.card.data.campaign.createdAt).getTime()) / 1000));
+        return seconds < 60 ? seconds + ' с' : Math.floor(seconds / 60) + ' мин ' + (seconds % 60) + ' с';
+      },
       canDelete() { return ['Forming', 'Draft', 'Completed', 'Failed'].includes(this.cardStatus); },
       barSent() { return this.stats && this.stats.total > 0 ? 100 * this.stats.sent / this.stats.total : 0; },
       barFailed() { return this.stats && this.stats.total > 0 ? 100 * this.stats.failed / this.stats.total : 0; },
@@ -608,6 +613,34 @@
         if (this.cardStatus === 'Forming') lines.push('Формирование ещё не завершено.');
         this.openDialog('Удалить кампанию?', lines, 'Удалить', true, () => this.runDelete());
       },
+      askCancel() {
+        this.openDialog('Отменить формирование?',
+          ['Кампания: ' + this.card.data.campaign.name,
+           'Незавершённая кампания будет удалена вместе с доставками.'],
+          'Отменить формирование', true, () => this.runCancel());
+      },
+      async runCancel() {
+        const id = this.route.id;
+        const r = await Api.post('/api/campaigns/' + id + '/cancel');
+        this.dialog.busy = false;
+        this.closeDialog();
+        if (r.ok) {
+          this.setNotice('info', 'Формирование отменено: кампания удалена (204).');
+          location.hash = '#/campaigns';
+        } else if (r.kind === 'network') {
+          this.unknownWriteNotice();
+          this.loadCard(id);
+        } else if (r.status === 409) {
+          this.setNotice('error', 'Кампания больше не формируется. Показано фактическое состояние.');
+          this.loadCard(id);
+        } else if (r.status === 404) {
+          this.setNotice('info', 'Кампания уже удалена.');
+          location.hash = '#/campaigns';
+        } else {
+          this.setNotice('error', Api.problemText(r));
+          this.loadCard(id);
+        }
+      },
       commandErrorText(r) {
         let text = Api.problemText(r);
         const operators = Api.fieldErrors(r).operators;
@@ -705,9 +738,11 @@
             <div class="page-head">
               <h1>{{ card.data.campaign.name }}</h1>
               <span :class="['tag', campaignTagClass(cardStatus)]">{{ campaignStatusText(cardStatus) }}</span>
+              <span v-if="formingDuration" id="forming-duration" class="note">Формируется: {{ formingDuration }}</span>
             </div>
             <div class="actions">
               <button type="button" class="outline" id="refresh-card" :disabled="card.loading" @click="refreshCard">Обновить</button>
+              <button v-if="cardStatus === 'Forming'" type="button" id="cancel-forming" class="danger" @click="askCancel">Отменить формирование</button>
               <a v-if="cardStatus === 'Draft'" class="btn outline" :href="'#/campaigns/' + route.id + '/edit'">Изменить</a>
               <button v-if="cardStatus === 'Draft'" type="button" id="start-campaign" @click="askStart">Запустить</button>
               <button v-if="cardStatus === 'InProgress'" type="button" id="pause-campaign" @click="askPause">Приостановить</button>

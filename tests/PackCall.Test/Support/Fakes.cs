@@ -28,12 +28,16 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     public Action? AfterCreate { get; set; }
     public Action? OnTryUpdateStatus { get; set; }
     public Action<Campaign, Guid[]?, IReadOnlyList<string>>? OnCreateSnapshot { get; set; }
+    public Func<Task>? BeforePublishDraft { get; set; }
 
     public Task<Campaign?> GetAsync(Guid id, CancellationToken ct)
     {
         OnGet?.Invoke();
         return Task.FromResult(_store.GetValueOrDefault(id));
     }
+
+    public Task<Campaign?> GetByIdempotencyKeyAsync(string key, CancellationToken ct) =>
+        Task.FromResult(_store.Values.SingleOrDefault(campaign => campaign.IdempotencyKey == key));
 
     public Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
         Task.FromResult(_snapshots.GetValueOrDefault(id).Channels ?? []);
@@ -84,6 +88,9 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     {
         ct.ThrowIfCancellationRequested();
         OnCreateSnapshot?.Invoke(campaign, contactIds, channels);
+        if (campaign.IdempotencyKey is not null
+            && _store.Values.Any(existing => existing.IdempotencyKey == campaign.IdempotencyKey))
+            throw new CampaignIdempotencyKeyTakenException(new InvalidOperationException("Ключ занят."));
         var contacts = _contacts ?? throw new NotSupportedException("Для формирования нужен справочник контактов.");
         var selected = contacts.Items.Where(contact => contactIds is null || contactIds.Contains(contact.Id)).ToArray();
         if (contactIds is not null && selected.Length != contactIds.Length)
@@ -113,8 +120,12 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         return Task.FromResult(deliveries.Length);
     }
 
-    public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
-        TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
+    public async Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct)
+    {
+        if (BeforePublishDraft is not null)
+            await BeforePublishDraft();
+        return await TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
+    }
 
     public Task<bool> TryUpdateDraftDetailsAsync(Campaign campaign, CancellationToken ct)
     {
@@ -216,6 +227,14 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     {
         if (_statuses.TryGetValue(id, out var status) && status == CampaignStatus.Forming)
             await DeleteIfInactiveAsync(id, ct);
+    }
+
+    public async Task<bool> TryCancelFormingAsync(Guid id, CancellationToken ct)
+    {
+        if (!_statuses.TryGetValue(id, out var status) || status != CampaignStatus.Forming)
+            return false;
+        await DeleteIfInactiveAsync(id, ct);
+        return true;
     }
 }
 

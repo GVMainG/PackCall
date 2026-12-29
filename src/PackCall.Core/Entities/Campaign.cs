@@ -15,10 +15,21 @@ public sealed class Campaign
     public DateTime? UpdatedAt { get; private set; }
     public DateTime? StartedAt { get; private set; }
     public DateTime? CompletedAt { get; private set; }
+    public string? IdempotencyKey { get; private set; }
+    public string? IdempotencyFingerprint { get; private set; }
 
     public ICollection<Delivery> Deliveries { get; private set; } = new List<Delivery>();
 
     private Campaign() { }
+
+    /// <summary>Закрепляет ключ идемпотентности и отпечаток запроса до сохранения кампании.</summary>
+    public void AttachIdempotency(string key, string fingerprint)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fingerprint);
+        IdempotencyKey = key;
+        IdempotencyFingerprint = fingerprint;
+    }
 
     /// <summary>Создаёт кампанию в статусе черновика с новым идентификатором и датами создания.</summary>
     public static Campaign Create(string name, string messageText)

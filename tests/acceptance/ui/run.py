@@ -1334,6 +1334,56 @@ async def main():
             assert formation["selectedContactCount"] == total
         await check("S28-search", s28)
 
+        # --- S29 отмена формирования: длительность, кнопка, гонка с Draft (#146) ---
+        async def s29():
+            sid = str(uuid.uuid4())
+            created = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            card_state = {"status": "Forming"}
+            def card():
+                return {"campaign": {"id": sid, "name": "Отмена формирования", "messageText": "Текст",
+                                     "status": card_state["status"], "createdAt": created, "updatedAt": None,
+                                     "startedAt": None, "completedAt": None},
+                        "deliveries": {"total": 0, "waiting": 0, "inProgress": 0, "sent": 0, "failed": 0},
+                        "formation": {"selectedContactCount": 1, "channels": ["email"],
+                                      "createdDeliveryCount": 0, "skippedDeliveryCount": None}}
+            async def card_route(route):
+                await route.fulfill(status=200, content_type="application/json", body=json.dumps(card()))
+            await page.route("**/api/campaigns/" + sid, card_route)
+            try:
+                await goto("#/campaigns/" + sid)
+                await wait_text(".page-head .tag", "Формируется")
+                await wait_selector("#cancel-forming")
+                assert "мин" in await page.locator("#forming-duration").text_content()
+                # Отмена выигрывает: 204 и возврат к списку.
+                async def cancel_ok(route):
+                    await route.fulfill(status=204, body="")
+                await page.route("**/api/campaigns/" + sid + "/cancel", cancel_ok)
+                await page.click("#cancel-forming")
+                await wait_selector("#dialog-confirm")
+                await page.click("#dialog-confirm")
+                await wait_text("#notice", "Формирование отменено")
+                assert await current_hash() == "#/campaigns"
+                await page.unroute("**/api/campaigns/" + sid + "/cancel")
+                # Отмена проигрывает: 409, карточка перечитана и показывает фактический Draft.
+                card_state["status"] = "Forming"
+                async def cancel_conflict(route):
+                    card_state["status"] = "Draft"
+                    await route.fulfill(status=409, content_type="application/problem+json",
+                                        body=json.dumps({"status": 409, "title": "Операция недоступна в текущем состоянии"}))
+                await page.route("**/api/campaigns/" + sid + "/cancel", cancel_conflict)
+                await goto("#/campaigns/" + sid)
+                await wait_text(".page-head .tag", "Формируется")
+                await page.click("#cancel-forming")
+                await wait_selector("#dialog-confirm")
+                await page.click("#dialog-confirm")
+                await wait_text(".page-head .tag", "Черновик")
+                assert "больше не формируется" in await page.locator("#notice").text_content()
+                assert await page.locator("#cancel-forming").count() == 0
+            finally:
+                await page.unroute("**/api/campaigns/" + sid)
+                await page.unroute("**/api/campaigns/" + sid + "/cancel")
+        await check("S29-cancel-forming", s29)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()
@@ -1375,6 +1425,7 @@ async def main():
             recipients = [r["url"] for r in requests_log if "/api/recipients" in r["url"]]
             assert ("GET", "/api/operators") in pairs, "панель не читала каталог операторов"
             assert ("POST", "/api/contacts/import") in pairs, "панель не импортировала контакты"
+            assert ("POST", "/api/campaigns/{id}/cancel") in pairs, "панель не отменяла формирование"
             results["okr1"] = {"expected": len(EXPECTED_PAIRS), "matched": len(EXPECTED_PAIRS) - len(missing),
                                "missing": [list(p) for p in missing],
                                "pairs": sorted(list(p) for p in pairs),
