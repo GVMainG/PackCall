@@ -7,6 +7,8 @@ namespace PackCall.Core.Repositorys
     {
         /// <summary>Возвращает кампанию по идентификатору или null, если она не найдена.</summary>
         Task<Campaign?> GetAsync(Guid id, CancellationToken ct);
+        /// <summary>Возвращает кампанию с этим ключом идемпотентности или null.</summary>
+        Task<Campaign?> GetByIdempotencyKeyAsync(string key, CancellationToken ct);
         /// <summary>Возвращает кампанию со статистикой доставок и итогами формирования в одном снимке или null.</summary>
         Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct);
         /// <summary>Возвращает каналы, сохранённые в снимке кампании.</summary>
@@ -39,6 +41,8 @@ namespace PackCall.Core.Repositorys
         Task<CampaignDeleteResult> DeleteIfInactiveAsync(Guid id, CancellationToken ct);
         /// <summary>Удаляет кампанию в статусе Forming, если она существует.</summary>
         Task DeleteIfFormingAsync(Guid id, CancellationToken ct);
+        /// <summary>Атомарно удаляет кампанию, только если она ещё Forming; false — статус изменился или кампания исчезла.</summary>
+        Task<bool> TryCancelFormingAsync(Guid id, CancellationToken ct);
     }
 
     /// <summary>Перечисляет исходы удаления неактивной кампании: не найдена, удалена, ещё активна.</summary>

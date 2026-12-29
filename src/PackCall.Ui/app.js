@@ -3,6 +3,7 @@
 (function () {
   'use strict';
   const Api = window.PackCallApi;
+  const Import = window.PackCallImport;
 
   const CAMPAIGN_STATUS = {
     Forming: 'Формируется', Draft: 'Черновик', InProgress: 'Идёт отправка',
@@ -41,6 +42,7 @@
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
     if (parts[0] === 'contacts') {
       if (parts[1] === 'new') return { view: 'contact-new', id: null };
+      if (parts[1] === 'import') return { view: 'contacts-import', id: null };
       if (parts[1]) return { view: 'contact', id: parts[1] };
       return { view: 'contacts', id: null };
     }
@@ -63,33 +65,44 @@
       return {
         route: parseRoute(),
         pageSizes: PAGE_SIZES,
+        environment: null,
         notice: { text: null, kind: 'info', refresh: false },
         dialog: { title: '', lines: [], confirmLabel: '', danger: false, busy: false, action: null },
         campaigns: emptyList(),
         card: { data: null, loading: false, loaded: false, error: null, notFound: false },
         deliveries: Object.assign(emptyList(), { open: false }),
         delivery: { data: null, loading: false, error: null, notFound: false },
-        contacts: emptyList(),
+        contacts: Object.assign(emptyList(), { search: '', channel: '' }),
         channels: { list: [], loading: false, loaded: false, error: null },
         operatorCatalog: { list: [], loading: false, loaded: false, error: null },
         contactForm: {
           ready: false, loading: false, error: null, notFound: false, busy: false,
           displayName: '', addresses: {}, original: [], errors: {}, generalError: null
         },
+        contactImport: {
+          fileName: null, records: null, packetList: [], busy: false, parseError: null,
+          error: null, interrupted: false, done: false, importedCount: 0, skipped: [], nextPacket: 0
+        },
         draft: {
           ready: false, loading: false, error: null, notFound: false, busy: false,
           name: '', messageText: '', original: null, channels: [], operators: {}, operatorsOpen: false,
           selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
         },
-        picker: emptyList(),
+        picker: Object.assign(emptyList(), { search: '', channel: '' }),
         seq: { campaigns: 0, card: 0, deliveries: 0, delivery: 0, contacts: 0, contact: 0, channels: 0, operators: 0, picker: 0, draft: 0 }
       };
     },
     computed: {
-      section() { return ['contacts', 'contact', 'contact-new'].includes(this.route.view) ? 'contacts' : 'campaigns'; },
+      section() { return ['contacts', 'contact', 'contact-new', 'contacts-import'].includes(this.route.view) ? 'contacts' : 'campaigns'; },
+      environmentLabel() { return this.environment ? 'Окружение: ' + this.environment : 'Окружение неизвестно'; },
       cardStatus() { return this.card.data ? this.card.data.campaign.status : null; },
       formation() { return this.card.data ? this.card.data.formation : null; },
       stats() { return this.card.data ? this.card.data.deliveries : null; },
+      formingDuration() {
+        if (this.cardStatus !== 'Forming' || !this.card.data || !this.card.data.campaign.createdAt) return null;
+        const seconds = Math.max(0, Math.floor((Date.now() - new Date(this.card.data.campaign.createdAt).getTime()) / 1000));
+        return seconds < 60 ? seconds + ' с' : Math.floor(seconds / 60) + ' мин ' + (seconds % 60) + ' с';
+      },
       canDelete() { return ['Forming', 'Draft', 'Completed', 'Failed'].includes(this.cardStatus); },
       barSent() { return this.stats && this.stats.total > 0 ? 100 * this.stats.sent / this.stats.total : 0; },
       barFailed() { return this.stats && this.stats.total > 0 ? 100 * this.stats.failed / this.stats.total : 0; },
@@ -118,10 +131,15 @@
     },
     mounted() {
       window.addEventListener('hashchange', () => { this.route = parseRoute(); });
+      this.loadEnvironment();
       this.onRoute(this.route);
     },
     methods: {
       /* --- Общее --- */
+      async loadEnvironment() {
+        const r = await Api.get('/api/environment');
+        this.environment = r.ok && r.data && r.data.environment ? r.data.environment : null;
+      },
       fmtDate(value) {
         if (value === null || value === undefined || value === '') return '—';
         const date = new Date(value);
@@ -147,7 +165,7 @@
       onRoute(route, keepNotice) {
         if (this.$refs.dialog && this.$refs.dialog.open) this.$refs.dialog.close();
         this.dialog.busy = false;
-        if (!keepNotice && ['campaign-new', 'campaign-edit', 'contact-new'].includes(route.view)) {
+        if (!keepNotice && ['campaign-new', 'campaign-edit', 'contact-new', 'contacts-import'].includes(route.view)) {
           this.notice = { text: null, kind: 'info', refresh: false };
         }
         this.$nextTick(() => { if (this.$refs.main) this.$refs.main.focus({ preventScroll: true }); });
@@ -164,7 +182,8 @@
             this.delivery = { data: null, loading: false, error: null, notFound: false };
             this.loadDelivery(route.id);
             break;
-          case 'contacts': this.loadContacts(); break;
+          case 'contacts': this.loadChannels(); this.loadContacts(); break;
+          case 'contacts-import': this.resetContactImport(); break;
           case 'contact':
             this.resetContactForm();
             this.loadChannels();
@@ -270,10 +289,16 @@
       },
 
       /* --- Контакты --- */
+      contactsQuery(state) {
+        let query = '';
+        if (state.search.trim()) query += '&search=' + encodeURIComponent(state.search.trim());
+        if (state.channel) query += '&channel=' + encodeURIComponent(state.channel);
+        return query;
+      },
       async loadContacts() {
         const seq = ++this.seq.contacts;
         this.contacts.loading = true; this.contacts.error = null;
-        const r = await Api.get('/api/contacts?pageNumber=' + this.contacts.pageNumber + '&pageSize=' + this.contacts.pageSize);
+        const r = await Api.get('/api/contacts?pageNumber=' + this.contacts.pageNumber + '&pageSize=' + this.contacts.pageSize + this.contactsQuery(this.contacts));
         if (seq !== this.seq.contacts) return;
         this.contacts.loading = false;
         if (r.ok) this.applyPage(this.contacts, r.data);
@@ -283,6 +308,7 @@
         this.contacts.pageNumber = change.page; this.contacts.pageSize = change.size;
         this.loadContacts();
       },
+      searchContacts() { this.contacts.pageNumber = 1; this.loadContacts(); },
       async loadChannels() {
         const seq = ++this.seq.channels;
         this.channels.loading = true; this.channels.error = null;
@@ -397,6 +423,56 @@
         this.contactForm.generalError = text || null;
       },
 
+      /* --- Контакты: импорт файла --- */
+      resetContactImport() {
+        this.contactImport = {
+          fileName: null, records: null, packetList: [], busy: false, parseError: null,
+          error: null, interrupted: false, done: false, importedCount: 0, skipped: [], nextPacket: 0
+        };
+      },
+      async onImportFile(event) {
+        const file = event.target.files && event.target.files[0];
+        this.resetContactImport();
+        if (!file) return;
+        this.contactImport.fileName = file.name;
+        try {
+          const text = await file.text();
+          const records = file.name.toLowerCase().endsWith('.csv') ? Import.parseCsv(text) : Import.parseJson(text);
+          if (records.length === 0) throw new Error('Файл не содержит записей.');
+          this.contactImport.records = records;
+          this.contactImport.packetList = Import.packets(records);
+        } catch (e) {
+          this.contactImport.parseError = e.message;
+        }
+        // Повторный выбор того же файла должен снова запускать разбор.
+        event.target.value = '';
+      },
+      async runImport() {
+        const state = this.contactImport;
+        if (state.busy || !state.packetList.length) return;
+        state.busy = true; state.error = null; state.interrupted = false; state.done = false;
+        while (state.nextPacket < state.packetList.length) {
+          const packet = state.packetList[state.nextPacket];
+          const r = await Api.post('/api/contacts/import', packet);
+          if (!r.ok) {
+            state.busy = false; state.interrupted = true;
+            state.error = (r.kind === 'network'
+              ? 'Связь с сервером потеряна на пакете ' + (state.nextPacket + 1) + '.'
+              : Api.problemText(r)) + ' Импорт не завершён. Подтверждённые контакты сохранены; повтор не создаёт дублей.';
+            return;
+          }
+          state.importedCount += r.data.importedCount;
+          for (const skip of r.data.skipped || []) state.skipped.push(skip);
+          state.nextPacket++;
+        }
+        state.busy = false; state.done = true;
+        this.loadContacts();
+      },
+      importAddressText(contact) {
+        if (!contact) return '—';
+        return (contact.channels || []).map(c => (c.channel || '?') + ' · ' + (c.address == null ? '' : c.address)).join('; ') || '—';
+      },
+
       /* --- Черновик кампании --- */
       resetDraft() {
         this.draft = {
@@ -404,12 +480,12 @@
           name: '', messageText: '', original: null, channels: [], operators: {}, operatorsOpen: false,
           selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
         };
-        this.picker = Object.assign(emptyList(), { pageSize: this.picker.pageSize });
+        this.picker = Object.assign(emptyList(), { pageSize: this.picker.pageSize, search: '', channel: '' });
       },
       async loadPicker() {
         const seq = ++this.seq.picker;
         this.picker.loading = true; this.picker.error = null;
-        const r = await Api.get('/api/contacts?pageNumber=' + this.picker.pageNumber + '&pageSize=' + this.picker.pageSize);
+        const r = await Api.get('/api/contacts?pageNumber=' + this.picker.pageNumber + '&pageSize=' + this.picker.pageSize + this.contactsQuery(this.picker));
         if (seq !== this.seq.picker) return;
         this.picker.loading = false;
         if (r.ok) this.applyPage(this.picker, r.data);
@@ -419,6 +495,7 @@
         this.picker.pageNumber = change.page; this.picker.pageSize = change.size;
         this.loadPicker();
       },
+      searchPicker() { this.picker.pageNumber = 1; this.loadPicker(); },
       togglePick(id, checked) {
         if (checked) this.draft.picked[id] = true;
         else delete this.draft.picked[id];
@@ -523,15 +600,18 @@
         const c = this.card.data.campaign, f = this.formation, s = this.stats;
         const lines = [
           'Кампания: ' + c.name,
+          'Окружение: ' + (this.environment || 'неизвестно'),
+          'Сообщение: ' + c.messageText,
           'Каналы: ' + (f.channels.length ? f.channels.join(', ') : 'нет данных'),
           'Контактов: ' + f.selectedContactCount,
+          'Планируемый охват: ' + f.plannedReachCount,
           'Отправок всего: ' + s.total
         ];
         if (withRemaining) lines.push('Осталось отправок (в очереди и в работе): ' + (s.waiting + s.inProgress));
         if (s.total === 0) lines.push('Отправок нет: кампания может завершиться сразу после запуска.');
         return lines;
       },
-      askStart() { this.openDialog('Запустить кампанию?', this.commandLines(false), 'Запустить', false, () => this.runCommand('start')); },
+      askStart() { this.openDialog('Запустить кампанию?', this.commandLines(false), 'Отправить', false, () => this.runCommand('start')); },
       askResume() { this.openDialog('Продолжить отправку?', this.commandLines(true), 'Продолжить', false, () => this.runCommand('resume')); },
       askPause() {
         this.openDialog('Приостановить отправку?',
@@ -542,6 +622,34 @@
         const lines = ['Кампания: ' + this.card.data.campaign.name, 'Отправки кампании будут удалены вместе с ней.'];
         if (this.cardStatus === 'Forming') lines.push('Формирование ещё не завершено.');
         this.openDialog('Удалить кампанию?', lines, 'Удалить', true, () => this.runDelete());
+      },
+      askCancel() {
+        this.openDialog('Отменить формирование?',
+          ['Кампания: ' + this.card.data.campaign.name,
+           'Незавершённая кампания будет удалена вместе с доставками.'],
+          'Отменить формирование', true, () => this.runCancel());
+      },
+      async runCancel() {
+        const id = this.route.id;
+        const r = await Api.post('/api/campaigns/' + id + '/cancel');
+        this.dialog.busy = false;
+        this.closeDialog();
+        if (r.ok) {
+          this.setNotice('info', 'Формирование отменено: кампания удалена (204).');
+          location.hash = '#/campaigns';
+        } else if (r.kind === 'network') {
+          this.unknownWriteNotice();
+          this.loadCard(id);
+        } else if (r.status === 409) {
+          this.setNotice('error', 'Кампания больше не формируется. Показано фактическое состояние.');
+          this.loadCard(id);
+        } else if (r.status === 404) {
+          this.setNotice('info', 'Кампания уже удалена.');
+          location.hash = '#/campaigns';
+        } else {
+          this.setNotice('error', Api.problemText(r));
+          this.loadCard(id);
+        }
       },
       commandErrorText(r) {
         let text = Api.problemText(r);
@@ -587,6 +695,7 @@
       <header class="top">
         <div class="container top-inner">
           <a class="brand" href="#/campaigns">PackCall</a>
+          <span class="tag" id="environment-badge">{{ environmentLabel }}</span>
           <nav aria-label="Разделы панели">
             <a id="nav-campaigns" href="#/campaigns" :aria-current="section === 'campaigns' ? 'page' : null">Кампании</a>
             <a id="nav-contacts" href="#/contacts" :aria-current="section === 'contacts' ? 'page' : null">Контакты</a>
@@ -640,9 +749,11 @@
             <div class="page-head">
               <h1>{{ card.data.campaign.name }}</h1>
               <span :class="['tag', campaignTagClass(cardStatus)]">{{ campaignStatusText(cardStatus) }}</span>
+              <span v-if="formingDuration" id="forming-duration" class="note">Формируется: {{ formingDuration }}</span>
             </div>
             <div class="actions">
               <button type="button" class="outline" id="refresh-card" :disabled="card.loading" @click="refreshCard">Обновить</button>
+              <button v-if="cardStatus === 'Forming'" type="button" id="cancel-forming" class="danger" @click="askCancel">Отменить формирование</button>
               <a v-if="cardStatus === 'Draft'" class="btn outline" :href="'#/campaigns/' + route.id + '/edit'">Изменить</a>
               <button v-if="cardStatus === 'Draft'" type="button" id="start-campaign" @click="askStart">Запустить</button>
               <button v-if="cardStatus === 'InProgress'" type="button" id="pause-campaign" @click="askPause">Приостановить</button>
@@ -750,15 +861,30 @@
         <section v-if="route.view === 'contacts'">
           <div class="page-head">
             <h1>Контакты</h1>
-            <a class="btn" id="new-contact" href="#/contacts/new">Новый контакт</a>
+            <div class="page-head-actions">
+              <a class="btn outline" id="import-contacts" href="#/contacts/import">Импорт</a>
+              <a class="btn" id="new-contact" href="#/contacts/new">Новый контакт</a>
+            </div>
           </div>
           <p v-if="contacts.loading && !contacts.loaded" role="status">Загрузка…</p>
           <div v-if="contacts.error" class="error-block" role="alert">
             <p>{{ contacts.error }}</p>
             <button type="button" class="outline compact" @click="loadContacts()">Повторить чтение</button>
           </div>
+          <div class="filter-bar">
+            <label>Поиск
+              <input id="contacts-search" type="search" v-model="contacts.search" placeholder="Имя, email или chat ID"
+                     autocomplete="off" @change="searchContacts" @keydown.enter.prevent="searchContacts">
+            </label>
+            <label>Канал
+              <select id="contacts-channel" v-model="contacts.channel" @change="searchContacts">
+                <option value="">Все</option>
+                <option v-for="key in channels.list" :key="key" :value="key">{{ channelLabel(key) }}</option>
+              </select>
+            </label>
+          </div>
           <template v-if="contacts.loaded">
-            <p v-if="contacts.items.length === 0 && !contacts.error">Контактов пока нет.</p>
+            <p v-if="contacts.items.length === 0 && !contacts.error">{{ contacts.search.trim() || contacts.channel ? 'Ничего не найдено. Измените запрос.' : 'Контактов пока нет.' }}</p>
             <ul v-else class="rows" id="contacts-list">
               <li v-for="c in contacts.items" :key="c.id">
                 <a class="row-link" :href="'#/contacts/' + c.id">
@@ -770,6 +896,45 @@
             <pager :page="contacts.pageNumber" :page-size="contacts.pageSize" :total-pages="contacts.totalPages"
                    :total-count="contacts.totalCount" :sizes="pageSizes" @change="changeContactsPage"></pager>
           </template>
+        </section>
+
+        <section v-if="route.view === 'contacts-import'" class="limit">
+          <a class="back" href="#/contacts">← Контакты</a>
+          <h1>Импорт контактов</h1>
+          <div class="box">
+            <label for="import-file">Файл JSON или CSV</label>
+            <input id="import-file" type="file" accept=".json,.csv,application/json,text/csv"
+                   :disabled="contactImport.busy" @change="onImportFile">
+            <p class="note">JSON: массив записей вида {"displayName":"Имя","channels":[{"channel":"email","address":"адрес"}]}.
+              CSV: заголовок displayName,email,telegram; пустая клетка означает отсутствие адреса.
+              Номера записей считаются от первой записи файла; пакеты до 10 000 отправляются последовательно.</p>
+            <p v-if="contactImport.parseError" class="error" role="alert" id="import-parse-error">{{ contactImport.parseError }}</p>
+            <template v-if="contactImport.packetList.length">
+              <p id="import-summary">Файл: {{ contactImport.fileName }}. Записей: {{ contactImport.records.length }}. Пакетов: {{ contactImport.packetList.length }}.</p>
+              <div class="form-actions">
+                <button type="button" id="run-import" :disabled="contactImport.busy" @click="runImport">
+                  {{ contactImport.busy ? 'Импорт…' : (contactImport.interrupted ? 'Продолжить импорт' : 'Импортировать') }}
+                </button>
+              </div>
+            </template>
+            <p v-if="contactImport.busy" role="status" id="import-progress">Пакет {{ contactImport.nextPacket + 1 }} из {{ contactImport.packetList.length }}…</p>
+            <div v-if="contactImport.error" class="error-block" role="alert" id="import-error">
+              <p>{{ contactImport.error }}</p>
+            </div>
+            <template v-if="contactImport.done || contactImport.interrupted">
+              <p id="import-result">Сохранено контактов: {{ contactImport.importedCount }}. Пропущено записей: {{ contactImport.skipped.length }}.{{ contactImport.done ? ' Импорт завершён.' : ' Импорт не завершён.' }}</p>
+              <table v-if="contactImport.skipped.length" id="import-skipped">
+                <thead><tr><th>№ записи</th><th>Исходные значения</th><th>Причины</th></tr></thead>
+                <tbody>
+                  <tr v-for="s in contactImport.skipped" :key="s.recordNumber">
+                    <td>{{ s.recordNumber }}</td>
+                    <td>{{ s.contact ? (s.contact.displayName ? s.contact.displayName + ' · ' : '') + importAddressText(s.contact) : '—' }}</td>
+                    <td>{{ s.reasons.join(' ') }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </template>
+          </div>
         </section>
 
         <section v-if="route.view === 'contact' || route.view === 'contact-new'" class="limit">
@@ -863,8 +1028,21 @@
               <p v-if="draftFieldError('selection') || draftFieldError('contactIds')" class="field-error" role="alert">{{ draftFieldError('selection') }} {{ draftFieldError('contactIds') }}</p>
               <div v-if="draft.selection === 'manual'" id="contact-picker">
                 <p class="note" id="picked-count">Выбрано контактов: {{ pickedCount }}</p>
+                <div class="filter-bar">
+                  <label>Поиск
+                    <input id="picker-search" type="search" v-model="picker.search" placeholder="Имя, email или chat ID"
+                           autocomplete="off" @change="searchPicker" @keydown.enter.prevent="searchPicker">
+                  </label>
+                  <label>Канал
+                    <select id="picker-channel" v-model="picker.channel" @change="searchPicker">
+                      <option value="">Все</option>
+                      <option v-for="key in channels.list" :key="key" :value="key">{{ channelLabel(key) }}</option>
+                    </select>
+                  </label>
+                </div>
                 <p v-if="picker.loading && !picker.loaded" role="status">Загрузка…</p>
-                <p v-if="picker.loaded && picker.totalCount === 0 && !picker.error">Контактов пока нет. Добавьте их в разделе <a href="#/contacts">Контакты</a>.</p>
+                <p v-if="picker.loaded && picker.totalCount === 0 && !picker.error && (picker.search.trim() || picker.channel)">Ничего не найдено. Измените запрос.</p>
+                <p v-else-if="picker.loaded && picker.totalCount === 0 && !picker.error">Контактов пока нет. Добавьте их в разделе <a href="#/contacts">Контакты</a>.</p>
                 <div v-if="picker.error" class="error-block" role="alert">
                   <p>{{ picker.error }}</p>
                   <button type="button" class="outline compact" @click="loadPicker()">Повторить чтение</button>

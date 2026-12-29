@@ -17,15 +17,17 @@ public interface ICampaignService
     /// При формировании доставок кампания имеет статус Forming и недоступна для изменения
     /// или запуска. После формирования доставок статус становится Draft.
     /// При ошибке или отмене создания предпринимается попытка удалить частичную кампанию.
-    /// Каждый вызов создаёт новую кампанию; повторный запрос не дедуплицируется.
+    /// Без ключа идемпотентности каждый вызов создаёт новую кампанию. С ключом повтор совпадающего
+    /// запроса возвращает прежнюю кампанию (включая стадию Forming), а изменённый запрос даёт конфликт.
     /// </remarks>
     /// <exception cref="ArgumentException">Выборка контактов или каналов некорректна.</exception>
     /// <exception cref="CampaignFormationException">Не удалось сформировать кампанию.</exception>
     /// <exception cref="CampaignContactsNotFoundException">Один или несколько выбранных контактов отсутствуют.</exception>
     /// <exception cref="CampaignRouteAmbiguousException">Канал имеет несколько включённых операторов без явного выбора.</exception>
+    /// <exception cref="CampaignIdempotencyConflictException">Ключ уже использован с другим запросом.</exception>
     Task<Campaign> CreateCampaignAsync(string name, string messageText,
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct,
-        IReadOnlyList<(string Channel, string Name)>? operators = null);
+        IReadOnlyList<(string Channel, string Name)>? operators = null, string? idempotencyKey = null);
 
     /// <summary>Изменяет название и сообщение черновика и возвращает сохранённую кампанию.</summary>
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
@@ -37,6 +39,15 @@ public interface ICampaignService
     /// <returns>True, если кампания удалена; false, если она не найдена.</returns>
     /// <exception cref="InvalidOperationException">Кампания находится в обработке или приостановлена.</exception>
     Task<bool> DeleteCampaignAsync(Guid campaignId, CancellationToken ct);
+
+    /// <summary>Отменяет формирование: удаляет кампанию, только если она ещё Forming.</summary>
+    /// <remarks>
+    /// Проверка статуса атомарна: если формирование уже завершилось, черновик сохраняется.
+    /// При отмене незавершённая кампания удаляется вместе с доставками.
+    /// </remarks>
+    /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
+    /// <exception cref="DomainException">Кампания больше не формируется.</exception>
+    Task CancelFormingAsync(Guid campaignId, CancellationToken ct);
 
     /// <summary>Запускает черновик; повторный запуск запущенной кампании не изменяет даты или доставки.</summary>
     /// <remarks>

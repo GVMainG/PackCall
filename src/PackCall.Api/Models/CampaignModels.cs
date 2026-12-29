@@ -119,8 +119,10 @@ public sealed record DeliveryStatisticsResponse(
 
 /// <summary>Итоги формирования по сохранённым контактам, каналам и доставкам.</summary>
 /// <param name="SkippedDeliveryCount">Число выбранных пар без доставки. В статусе Forming равно null.</param>
+/// <param name="PlannedReachCount">Уникальные контакты хотя бы с одной созданной доставкой.</param>
 public sealed record CampaignFormationResponse(
-    long SelectedContactCount, IReadOnlyList<string> Channels, int CreatedDeliveryCount, long? SkippedDeliveryCount);
+    long SelectedContactCount, IReadOnlyList<string> Channels, int CreatedDeliveryCount, long? SkippedDeliveryCount,
+    long PlannedReachCount);
 
 /// <summary>Кампания со статистикой доставок и итогами формирования.</summary>
 public sealed record CampaignDetailsResponse(

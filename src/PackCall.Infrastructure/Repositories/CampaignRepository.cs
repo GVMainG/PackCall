@@ -1,7 +1,9 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PackCall.Core;
 using PackCall.Core.Entities;
+using PackCall.Core.Exceptions;
 using PackCall.Core.Repositorys;
 
 namespace PackCall.Infrastructure.Repositories;
@@ -16,6 +18,11 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             .SingleOrDefaultAsync(campaign => campaign.Id == id, ct);
 
     /// <inheritdoc/>
+    public Task<Campaign?> GetByIdempotencyKeyAsync(string key, CancellationToken ct) =>
+        dbContext.Campaigns.AsNoTracking()
+            .SingleOrDefaultAsync(campaign => campaign.IdempotencyKey == key, ct);
+
+    /// <inheritdoc/>
     public async Task<CampaignDetails?> GetDetailsAsync(Guid id, CancellationToken ct)
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -26,8 +33,11 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         var contacts = await dbContext.CampaignContacts.LongCountAsync(contact => contact.CampaignId == id, ct);
         var channels = await GetChannelsAsync(id, ct);
         var deliveries = await CountDeliveriesAsync(id, ct);
+        // Планируемый охват: уникальные контакты хотя бы с одной созданной доставкой.
+        var reach = await dbContext.Deliveries.Where(delivery => delivery.CampaignId == id)
+            .Select(delivery => delivery.ContactId).Distinct().LongCountAsync(ct);
         await transaction.CommitAsync(ct);
-        return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray());
+        return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray(), reach);
     }
 
     /// <summary>Считает доставки кампании по статусам для статистики.</summary>
@@ -72,7 +82,15 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         db.Campaigns.Add(campaign);
         db.CampaignChannels.AddRange(channels.Select(channel => new CampaignChannel(campaign.Id, channel,
             operators?.GetValueOrDefault(channel))));
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "ix_campaigns_idempotency_key" })
+        {
+            throw new CampaignIdempotencyKeyTakenException(exception);
+        }
 
         if (contactIds is null)
         {
@@ -251,4 +269,10 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         await dbContext.Campaigns
             .Where(campaign => campaign.Id == id && campaign.Status == CampaignStatus.Forming)
             .ExecuteDeleteAsync(ct);
+
+    /// <inheritdoc/>
+    public async Task<bool> TryCancelFormingAsync(Guid id, CancellationToken ct) =>
+        await dbContext.Campaigns
+            .Where(campaign => campaign.Id == id && campaign.Status == CampaignStatus.Forming)
+            .ExecuteDeleteAsync(ct) == 1;
 }

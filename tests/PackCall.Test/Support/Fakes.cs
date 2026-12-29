@@ -28,12 +28,16 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     public Action? AfterCreate { get; set; }
     public Action? OnTryUpdateStatus { get; set; }
     public Action<Campaign, Guid[]?, IReadOnlyList<string>>? OnCreateSnapshot { get; set; }
+    public Func<Task>? BeforePublishDraft { get; set; }
 
     public Task<Campaign?> GetAsync(Guid id, CancellationToken ct)
     {
         OnGet?.Invoke();
         return Task.FromResult(_store.GetValueOrDefault(id));
     }
+
+    public Task<Campaign?> GetByIdempotencyKeyAsync(string key, CancellationToken ct) =>
+        Task.FromResult(_store.Values.SingleOrDefault(campaign => campaign.IdempotencyKey == key));
 
     public Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
         Task.FromResult(_snapshots.GetValueOrDefault(id).Channels ?? []);
@@ -54,8 +58,11 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0)
             : _deliveries.CountStatuses(id);
         var (contacts, channels) = _snapshots.GetValueOrDefault(id);
+        var reach = _deliveries is null ? 0
+            : _deliveries.Items.Where(delivery => delivery.CampaignId == id)
+                .Select(delivery => delivery.ContactId).Distinct().LongCount();
         return new CampaignDetails(campaign, counts, contacts?.LongLength ?? 0,
-            channels?.Order(StringComparer.Ordinal).ToArray() ?? []);
+            channels?.Order(StringComparer.Ordinal).ToArray() ?? [], reach);
     }
 
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct)
@@ -84,6 +91,9 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
     {
         ct.ThrowIfCancellationRequested();
         OnCreateSnapshot?.Invoke(campaign, contactIds, channels);
+        if (campaign.IdempotencyKey is not null
+            && _store.Values.Any(existing => existing.IdempotencyKey == campaign.IdempotencyKey))
+            throw new CampaignIdempotencyKeyTakenException(new InvalidOperationException("Ключ занят."));
         var contacts = _contacts ?? throw new NotSupportedException("Для формирования нужен справочник контактов.");
         var selected = contacts.Items.Where(contact => contactIds is null || contactIds.Contains(contact.Id)).ToArray();
         if (contactIds is not null && selected.Length != contactIds.Length)
@@ -113,8 +123,12 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         return Task.FromResult(deliveries.Length);
     }
 
-    public Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct) =>
-        TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
+    public async Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct)
+    {
+        if (BeforePublishDraft is not null)
+            await BeforePublishDraft();
+        return await TryUpdateStatusAsync(campaign, CampaignStatus.Forming, ct);
+    }
 
     public Task<bool> TryUpdateDraftDetailsAsync(Campaign campaign, CancellationToken ct)
     {
@@ -217,6 +231,14 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         if (_statuses.TryGetValue(id, out var status) && status == CampaignStatus.Forming)
             await DeleteIfInactiveAsync(id, ct);
     }
+
+    public async Task<bool> TryCancelFormingAsync(Guid id, CancellationToken ct)
+    {
+        if (!_statuses.TryGetValue(id, out var status) || status != CampaignStatus.Forming)
+            return false;
+        await DeleteIfInactiveAsync(id, ct);
+        return true;
+    }
 }
 
 internal sealed class FakeContactRepository : IContactRepository
@@ -227,9 +249,13 @@ internal sealed class FakeContactRepository : IContactRepository
         Task.FromResult(ReadContacts(channel).SingleOrDefault(contact => contact.Id == id));
 
     public Task<PageResult<Contact>> GetContactsAsync(
-        int pageNumber, int pageSize, CancellationToken ct, string? channel = null)
+        int pageNumber, int pageSize, CancellationToken ct, string? channel = null, string? search = null)
     {
-        var contacts = ReadContacts(channel).OrderBy(contact => contact.Id).ToList();
+        var contacts = ReadContacts(channel)
+            .Where(contact => search is null
+                || (contact.DisplayName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)
+                || contact.Channels.Any(address => address.Address.Contains(search, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(contact => contact.Id).ToList();
         var offset = (int)Math.Min((pageNumber - 1L) * pageSize, contacts.Count);
         return Task.FromResult(new PageResult<Contact>(contacts.Skip(offset).Take(pageSize).ToList(), contacts.Count));
     }
@@ -244,6 +270,26 @@ internal sealed class FakeContactRepository : IContactRepository
         EnsureUnique(recipient.Id, recipient.Channels);
         Items.Add(recipient);
         return Task.FromResult(recipient);
+    }
+
+    public Task<IReadOnlyList<bool>> ImportAsync(IReadOnlyList<Contact> contacts, CancellationToken ct)
+    {
+        var saved = new bool[contacts.Count];
+        for (var index = 0; index < contacts.Count; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                EnsureUnique(contacts[index].Id, contacts[index].Channels);
+                Items.Add(contacts[index]);
+                saved[index] = true;
+            }
+            catch (ContactAddressConflictException)
+            {
+                saved[index] = false;
+            }
+        }
+        return Task.FromResult<IReadOnlyList<bool>>(saved);
     }
 
     public Task<Contact?> ReplaceAddressesAsync(Guid id,

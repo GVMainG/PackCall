@@ -66,7 +66,10 @@ public sealed class CampaignChannelOperatorMigrationTests : IAsyncLifetime
         await migrator.MigrateAsync(Candidate);
 
         Assert.Equal(Candidate, (await db.Database.GetAppliedMigrationsAsync()).Last());
-        var campaigns = await db.Campaigns.AsNoTracking().OrderBy(campaign => campaign.Id).ToArrayAsync();
+        // Проекция без колонок идемпотентности: они появляются позже проверяемой миграции.
+        var campaigns = await db.Campaigns.AsNoTracking().OrderBy(campaign => campaign.Id)
+            .Select(campaign => new { campaign.Id, campaign.Status, campaign.StartedAt, campaign.CompletedAt })
+            .ToArrayAsync();
         Assert.Equal(3, campaigns.Length);
         Assert.Equal(new[] { 1, 4, 2 }, campaigns.Select(campaign => (int)campaign.Status));
         Assert.NotNull(campaigns[0].StartedAt);

@@ -1135,6 +1135,310 @@ async def main():
             assert "operators" not in body or all(p["channel"] != "email" for p in body["operators"])
         await check("S24-operator-recheck-auto", s24)
 
+        # --- S25 импорт JSON: файл 10 001 записи, номера пропусков, повтор без дублей (#144) ---
+        async def s25():
+            records = []
+            for n in range(1, 10002):
+                if n == 1:
+                    records.append({"channels": [{"channel": "email", "address": "bad"}]})
+                elif n == 9999:
+                    records.append({"channels": [{"channel": "email", "address": "import2@example.test"}]})
+                elif n == 10001:
+                    records.append({"channels": [{"channel": "telegram", "address": "0"}]})
+                else:
+                    records.append({"displayName": "Импорт " + str(n),
+                                    "channels": [{"channel": "email", "address": "import" + str(n) + "@example.test"}]})
+            path = RUN / "import-10001.json"
+            path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+            before = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
+            await goto("#/contacts/import")
+            await wait_selector("#import-file")
+            await page.set_input_files("#import-file", str(path))
+            await wait_text("#import-summary", "Записей: 10001")
+            await wait_text("#import-summary", "Пакетов: 2")
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт завершён", timeout=240)
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 9998" in text and "Пропущено записей: 3" in text
+            numbers = await page.locator("#import-skipped tbody tr td:first-child").all_text_contents()
+            assert numbers == ["1", "9999", "10001"], "номера пропусков: " + str(numbers)
+            reasons = await page.locator("#import-skipped tbody tr td:last-child").all_text_contents()
+            assert all(r.strip() for r in reasons)
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 9998
+            packets = [json.loads(r["post_data"])["firstRecordNumber"] for r in requests_log
+                       if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/contacts/import"]
+            assert packets == [1, 10001], "панель отправила пакеты не последовательно: " + str(packets)
+            # Повторная загрузка того же файла после потери ответа не создаёт дублей.
+            await page.set_input_files("#import-file", str(path))
+            await wait_text("#import-summary", "Записей: 10001")
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт завершён", timeout=240)
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 0" in text and "Пропущено записей: 10001" in text
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 9998
+        await check("S25-import-json", s25)
+
+        # --- S26 импорт CSV: кавычки и запятые, ошибки и дубли с номерами записей (#144) ---
+        async def s26():
+            csv_text = ("displayName,email,telegram\n"
+                        "\"Ким, Анна\",csv-anna@example.test,\n"
+                        "Без адреса,,\n"
+                        "Дубль,csv-anna@example.test,\n"
+                        "Ошибка,not-an-email,\n"
+                        "\"Чат \"\"42\"\"\",,42\n")
+            path = RUN / "import.csv"
+            path.write_text(csv_text, encoding="utf-8")
+            before = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
+            await goto("#/contacts/import")
+            await wait_selector("#import-file")
+            await page.set_input_files("#import-file", str(path))
+            await wait_text("#import-summary", "Записей: 5")
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт завершён")
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 2" in text and "Пропущено записей: 3" in text
+            numbers = await page.locator("#import-skipped tbody tr td:first-child").all_text_contents()
+            assert numbers == ["2", "3", "4"], "номера пропусков CSV: " + str(numbers)
+            body = await page.locator("#import-skipped").text_content()
+            assert "Дубль" in body and "Ошибка" in body and "Без адреса" in body
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 2
+            posts = [r for r in requests_log
+                     if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/contacts/import"]
+            sent = json.loads(posts[-1]["post_data"])["contacts"]
+            assert sent[0]["displayName"] == "Ким, Анна"
+            assert sent[1]["channels"] == []
+            assert sent[4]["displayName"] == 'Чат "42"'
+            assert sent[4]["channels"] == [{"channel": "telegram", "address": "42"}]
+        await check("S26-import-csv", s26)
+
+        # --- S27 потеря ответа пакета: подтверждённые данные сохранены, продолжение без дублей (#144) ---
+        async def s27():
+            records = [{"channels": [{"channel": "email", "address": "s27-" + str(n) + "@example.test"}]}
+                       for n in range(1, 10002)]
+            path = RUN / "import-s27.json"
+            path.write_text(json.dumps(records), encoding="utf-8")
+            before = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
+            await goto("#/contacts/import")
+            await wait_selector("#import-file")
+            await page.set_input_files("#import-file", str(path))
+            await wait_text("#import-summary", "Пакетов: 2")
+
+            async def lose_second(route):
+                body = route.request.post_data or ""
+                if '"firstRecordNumber":10001' in body:
+                    await route.fetch()   # сервер получил и сохранил пакет
+                    await route.abort()   # браузер ответа не получил
+                else:
+                    await route.continue_()
+            await page.route(re.compile(r"/api/contacts/import$"), lose_second)
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт не завершён", timeout=240)
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 10000" in text
+            assert "потеряна" in await page.locator("#import-error").text_content()
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 10001
+            await page.unroute(re.compile(r"/api/contacts/import$"))
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт завершён", timeout=240)
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 10000" in text and "Пропущено записей: 1" in text
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 10001
+        await check("S27-import-interrupt", s27)
+
+        # --- S28 поиск и фильтр канала в справочнике и форме кампании (#145) ---
+        async def s28():
+            status, _, contact = api_call("POST", "contacts", {
+                "displayName": "Поиск Два",
+                "channels": [{"channel": "email", "address": "search-two@example.test"},
+                             {"channel": "telegram", "address": "777001"}]})
+            assert status == 201
+            cid = contact["id"]
+            # Справочник: поиск по каждому адресу возвращает один и тот же контакт.
+            await goto("#/contacts")
+            await wait_selector("#contacts-search")
+            await page.fill("#contacts-search", "search-two@example.test")
+            await page.locator("#contacts-search").press("Enter")
+            await wait_text("#contacts-list", "Поиск Два")
+            assert await page.locator("#contacts-list a").first.get_attribute("href") == "#/contacts/" + cid
+            await page.fill("#contacts-search", "777001")
+            await page.locator("#contacts-search").press("Enter")
+            await wait_text("#contacts-list", "Поиск Два")
+            assert await page.locator("#contacts-list a").first.get_attribute("href") == "#/contacts/" + cid
+            assert await page.locator("#contacts-list li").count() == 1
+            # Фильтр канала вместе с поиском: контакт с двумя каналами виден в обоих каналах.
+            await page.select_option("#contacts-channel", "telegram")
+            await wait_text("#contacts-list", "Поиск Два")
+            await page.fill("#contacts-search", "search-two@example.test")
+            await page.locator("#contacts-search").press("Enter")
+            await page.select_option("#contacts-channel", "email")
+            await wait_text("#contacts-list", "Поиск Два")
+            assert await page.locator("#contacts-list li").count() == 1
+            await page.fill("#contacts-search", "")
+            await page.locator("#contacts-search").press("Enter")
+            await page.select_option("#contacts-channel", "")
+            # Форма кампании: поиск по обоим адресам, ручной выбор сохраняется при смене запроса.
+            await goto("#/campaigns/new")
+            await wait_selector("#picker-search")
+            await page.fill("#picker-search", "search-two@example.test")
+            await page.locator("#picker-search").press("Enter")
+            await wait_text("#contact-picker", "Поиск Два")
+            await page.locator("#contact-picker .pick input").first.check()
+            await wait_text("#picked-count", "Выбрано контактов: 1")
+            await page.fill("#picker-search", "777001")
+            await page.locator("#picker-search").press("Enter")
+            await wait_text("#contact-picker", "Поиск Два")
+            assert await page.locator("#contact-picker .pick input").first.is_checked()
+            await page.select_option("#picker-channel", "telegram")
+            await wait_text("#contact-picker", "Поиск Два")
+            await page.select_option("#picker-channel", "")
+            await page.fill("#picker-search", "нет такого контакта")
+            await page.locator("#picker-search").press("Enter")
+            await wait_text("#contact-picker", "Ничего не найдено")
+            assert (await page.locator("#picked-count").text_content()).strip() == "Выбрано контактов: 1"
+            await page.fill("#picker-search", "search-two@example.test")
+            await page.locator("#picker-search").press("Enter")
+            await wait_text("#contact-picker", "Поиск Два")
+            assert await page.locator("#contact-picker .pick input").first.is_checked()
+            # Ручной черновик: снимок адреса сохраняется после смены адреса контакта.
+            await page.fill("#campaign-name", "Поиск ручной")
+            await page.fill("#campaign-text", "Текст поиска")
+            await page.check("#channel-email")
+            await page.locator("#operators-details summary").click()
+            await page.select_option("#operator-email", "EmailMockAgnostic")
+            await page.click("#save-draft")
+            await wait_text(".page-head h1", "Поиск ручной")
+            manual_id = UUID_RE.search(await current_hash()).group(0)
+            formation = api_call("GET", "campaigns/" + manual_id)[2]["formation"]
+            assert formation["selectedContactCount"] == 1 and formation["createdDeliveryCount"] == 1
+            delivery = api_call("GET", "campaigns/" + manual_id + "/deliveries?pageSize=10")[2]["items"][0]
+            assert delivery["recipientId"] == cid and delivery["recipientEmail"] == "search-two@example.test"
+            assert api_call("PATCH", "contacts/" + cid, {
+                "channels": [{"channel": "email", "address": "changed@example.test"},
+                             {"channel": "telegram", "address": "777001"}]})[0] == 200
+            after = api_call("GET", "campaigns/" + manual_id + "/deliveries?pageSize=10")[2]["items"][0]
+            assert after["recipientEmail"] == "search-two@example.test"
+            # Выбор всего справочника: снимок включает все контакты, поиск не ограничивает режим all.
+            await goto("#/campaigns/new")
+            await wait_selector("#selection-all")
+            await page.check("#selection-all")
+            await page.fill("#campaign-name", "Поиск весь справочник")
+            await page.fill("#campaign-text", "Текст поиска")
+            await page.check("#channel-email")
+            await page.locator("#operators-details summary").click()
+            await page.select_option("#operator-email", "EmailMockAgnostic")
+            total = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
+            await page.click("#save-draft")
+            await wait_text(".page-head h1", "Поиск весь справочник", timeout=120)
+            all_id = UUID_RE.search(await current_hash()).group(0)
+            formation = api_call("GET", "campaigns/" + all_id)[2]["formation"]
+            assert formation["selectedContactCount"] == total
+        await check("S28-search", s28)
+
+        # --- S29 отмена формирования: длительность, кнопка, гонка с Draft (#146) ---
+        async def s29():
+            sid = str(uuid.uuid4())
+            created = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            card_state = {"status": "Forming"}
+            def card():
+                return {"campaign": {"id": sid, "name": "Отмена формирования", "messageText": "Текст",
+                                     "status": card_state["status"], "createdAt": created, "updatedAt": None,
+                                     "startedAt": None, "completedAt": None},
+                        "deliveries": {"total": 0, "waiting": 0, "inProgress": 0, "sent": 0, "failed": 0},
+                        "formation": {"selectedContactCount": 1, "channels": ["email"],
+                                      "createdDeliveryCount": 0, "skippedDeliveryCount": None}}
+            async def card_route(route):
+                await route.fulfill(status=200, content_type="application/json", body=json.dumps(card()))
+            await page.route("**/api/campaigns/" + sid, card_route)
+            try:
+                await goto("#/campaigns/" + sid)
+                await wait_text(".page-head .tag", "Формируется")
+                await wait_selector("#cancel-forming")
+                assert "мин" in await page.locator("#forming-duration").text_content()
+                # Отмена выигрывает: 204 и возврат к списку.
+                async def cancel_ok(route):
+                    await route.fulfill(status=204, body="")
+                await page.route("**/api/campaigns/" + sid + "/cancel", cancel_ok)
+                await page.click("#cancel-forming")
+                await wait_selector("#dialog-confirm")
+                await page.click("#dialog-confirm")
+                await wait_text("#notice", "Формирование отменено")
+                assert await current_hash() == "#/campaigns"
+                await page.unroute("**/api/campaigns/" + sid + "/cancel")
+                # Отмена проигрывает: 409, карточка перечитана и показывает фактический Draft.
+                card_state["status"] = "Forming"
+                async def cancel_conflict(route):
+                    card_state["status"] = "Draft"
+                    await route.fulfill(status=409, content_type="application/problem+json",
+                                        body=json.dumps({"status": 409, "title": "Операция недоступна в текущем состоянии"}))
+                await page.route("**/api/campaigns/" + sid + "/cancel", cancel_conflict)
+                await goto("#/campaigns/" + sid)
+                await wait_text(".page-head .tag", "Формируется")
+                await page.click("#cancel-forming")
+                await wait_selector("#dialog-confirm")
+                await page.click("#dialog-confirm")
+                await wait_text(".page-head .tag", "Черновик")
+                assert "больше не формируется" in await page.locator("#notice").text_content()
+                assert await page.locator("#cancel-forming").count() == 0
+            finally:
+                await page.unroute("**/api/campaigns/" + sid)
+                await page.unroute("**/api/campaigns/" + sid + "/cancel")
+        await check("S29-cancel-forming", s29)
+
+        # --- S30 окружение и одно окно подтверждения: охват 2 из 3 (#147) ---
+        async def s30():
+            mark = len(requests_log)
+            await goto("#/campaigns")
+            await wait_text("#environment-badge", "Окружение: test")
+            for channels in (
+                [{"channel": "email", "address": "reach-two@example.test"}, {"channel": "telegram", "address": "900301"}],
+                [{"channel": "email", "address": "reach-one@example.test"}],
+                [{"channel": "telegram", "address": "900302"}],
+            ):
+                status, _, _ = api_call("POST", "contacts", {"channels": channels})
+                assert status == 201
+            await goto("#/campaigns/new")
+            await wait_selector("#campaign-name")
+            await page.fill("#campaign-name", "Охват 2 из 3")
+            await page.fill("#campaign-text", "Текст охвата")
+            await page.check("#channel-email")
+            await page.locator("#operators-details summary").click()
+            await page.select_option("#operator-email", "EmailMockAgnostic")
+            for addr in ("reach-two@example.test", "reach-one@example.test", "900302"):
+                await page.fill("#picker-search", addr)
+                await page.locator("#picker-search").press("Enter")
+                await wait_text("#contact-picker", addr)
+                await page.locator("#contact-picker .pick input").first.check()
+            await wait_text("#picked-count", "Выбрано контактов: 3")
+            # Enter в поиске не отправляет форму черновика.
+            assert await current_hash() == "#/campaigns/new"
+            assert not any(r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns"
+                           for r in requests_log[mark:])
+            await page.click("#save-draft")
+            await wait_text(".page-head h1", "Охват 2 из 3")
+            cid = UUID_RE.search(await current_hash()).group(0)
+            await page.click("#start-campaign")
+            await wait_selector("dialog[open]")
+            lines = " ".join(await page.locator(".dialog-line").all_text_contents())
+            assert "Охват 2 из 3" in lines and "Окружение: test" in lines and "Текст охвата" in lines
+            assert "Контактов: 3" in lines and "Планируемый охват: 2" in lines
+            assert (await page.locator("#dialog-confirm").text_content()).strip() == "Отправить"
+            # Отмена сохраняет черновик без запуска.
+            await page.locator("dialog button", has_text="Отмена").click()
+            await asyncio.sleep(0.3)
+            assert not any(r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns/" + cid + "/start"
+                           for r in requests_log[mark:])
+            assert (await page.locator(".page-head .tag").text_content()).strip() == "Черновик"
+            # Одно подтверждение запускает одну кампанию.
+            await page.click("#start-campaign")
+            await wait_selector("dialog[open]")
+            await page.click("#dialog-confirm")
+            await wait_text("#notice", "Сервер подтвердил состояние")
+            await wait_campaign_status({"Завершена"})
+            starts = [r for r in requests_log
+                      if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns/" + cid + "/start"]
+            assert len(starts) == 1
+        await check("S30-confirmation-reach", s30)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()
@@ -1175,6 +1479,9 @@ async def main():
             missing = [p for p in EXPECTED_PAIRS if p not in pairs]
             recipients = [r["url"] for r in requests_log if "/api/recipients" in r["url"]]
             assert ("GET", "/api/operators") in pairs, "панель не читала каталог операторов"
+            assert ("POST", "/api/contacts/import") in pairs, "панель не импортировала контакты"
+            assert ("POST", "/api/campaigns/{id}/cancel") in pairs, "панель не отменяла формирование"
+            assert ("GET", "/api/environment") in pairs, "панель не читала окружение"
             results["okr1"] = {"expected": len(EXPECTED_PAIRS), "matched": len(EXPECTED_PAIRS) - len(missing),
                                "missing": [list(p) for p in missing],
                                "pairs": sorted(list(p) for p in pairs),

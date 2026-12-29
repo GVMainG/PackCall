@@ -34,7 +34,7 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
 
         return Ok(new CampaignDetailsResponse(details.Campaign.ToResponse(), details.Deliveries.ToResponse(),
             new CampaignFormationResponse(details.SelectedContactCount, details.Channels,
-                details.Deliveries.Total, details.SkippedDeliveryCount)));
+                details.Deliveries.Total, details.SkippedDeliveryCount, details.PlannedReachCount)));
     }
 
     /// <summary>Создаёт кампанию и доставки для выбранных контактов и каналов.</summary>
@@ -46,9 +46,15 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
         "Повторяющиеся UUID и каналы учитываются один раз. Снимок включает контакты без адреса выбранного канала. " +
         "Необязательное поле operators задаёт явный выбор оператора парами channel/name для каналов из channels. " +
         "Без явного выбора канал требует единственного включённого оператора; несколько включённых дают 400 с диагностикой. " +
-        "Черновик допускается и без включённых операторов; старт такой кампании отклоняется с 409.")]
+        "Черновик допускается и без включённых операторов; старт такой кампании отклоняется с 409. " +
+        "Необязательный заголовок Idempotency-Key (1–255 символов) защищает от повторного создания: " +
+        "повтор совпадающего запроса возвращает прежнюю кампанию, включая стадию Forming; " +
+        "изменённый запрос с тем же ключом получает 409. Без ключа каждый запрос создаёт новую кампанию.")]
     [ProducesResponseType<CampaignResponse>(StatusCodes.Status201Created,
-        Description = "Кампания в Draft после завершения формирования, включая случай без доставок.")]
+        Description = "Кампания в Draft после завершения формирования, включая случай без доставок. " +
+            "При повторе с тем же Idempotency-Key возвращается прежняя кампания, возможно ещё в Forming.")]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict,
+        Description = "Ключ идемпотентности уже использован с другим запросом.")]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json",
         Description = "Ошибка формата, валидации или отсутствующий контакт. Причина указана в errors. " +
             "Ключ errors регистронезависим: «Operators» — модельная валидация формата, «operators» — сервисные ошибки " +
@@ -56,13 +62,17 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status500InternalServerError, "application/problem+json",
         Description = "Ошибка при формировании кампании.")]
     public async Task<ActionResult<CampaignResponse>> CreateCampaign(
-        CreateCampaignRequest request, CancellationToken ct)
+        CreateCampaignRequest request, CancellationToken ct,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
     {
+        // Пробельное значение заголовка привязка модели трактует как отсутствие ключа.
+        if (idempotencyKey is { Length: > 255 })
+            throw new ArgumentException("Ключ идемпотентности должен содержать не более 255 символов.");
         try
         {
             var campaign = await campaigns.CreateCampaignAsync(request.Name, request.MessageText,
                 request.ContactIds, request.Channels, ct,
-                request.Operators?.Select(selection => (selection.Channel, selection.Name)).ToArray());
+                request.Operators?.Select(selection => (selection.Channel, selection.Name)).ToArray(), idempotencyKey);
             return CreatedAtAction(nameof(GetCampaign), new { id = campaign.Id }, campaign.ToResponse());
         }
         catch (CampaignContactsNotFoundException)
@@ -165,6 +175,18 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> DeleteCampaign(Guid id, CancellationToken ct) =>
         await campaigns.DeleteCampaignAsync(id, ct) ? NoContent() : NotFound();
+
+    /// <summary>Отменяет формирование кампании: удаляет её, только если она ещё Forming.</summary>
+    [HttpPost("{id:guid}/cancel")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict,
+        Description = "Кампания больше не формируется: черновик сохранён либо кампания удалена.")]
+    public async Task<IActionResult> CancelForming(Guid id, CancellationToken ct)
+    {
+        await campaigns.CancelFormingAsync(id, ct);
+        return NoContent();
+    }
 
     /// <summary>Возвращает страницу доставок кампании.</summary>
     [HttpGet("{id:guid}/deliveries")]

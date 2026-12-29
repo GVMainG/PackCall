@@ -23,6 +23,74 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyList<bool>> ImportAsync(IReadOnlyList<Contact> contacts, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(contacts);
+        if (contacts.Count == 0)
+            return [];
+
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var pairs = contacts.SelectMany(contact => contact.Channels)
+            .Select(channel => (channel.Channel, channel.Address)).Distinct().ToArray();
+        var channels = pairs.Select(pair => pair.Channel).Distinct().ToArray();
+        var addresses = pairs.Select(pair => pair.Address).Distinct().ToArray();
+        var occupied = (await db.ContactChannels.AsNoTracking()
+            .Where(row => channels.Contains(row.Channel) && addresses.Contains(row.Address))
+            .Select(row => new { row.Channel, row.Address }).ToListAsync(ct))
+            .Select(row => (row.Channel, row.Address)).ToHashSet();
+
+        var saved = new bool[contacts.Count];
+        var pending = new List<(int Index, Contact Contact)>();
+        for (var index = 0; index < contacts.Count; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var contact = contacts[index];
+            if (contact.Channels.Any(channel => occupied.Contains((channel.Channel, channel.Address))))
+                continue;
+            foreach (var channel in contact.Channels)
+                occupied.Add((channel.Channel, channel.Address));
+            saved[index] = true;
+            pending.Add((index, contact));
+        }
+
+        if (pending.Count == 0)
+            return saved;
+        db.Contacts.AddRange(pending.Select(item => item.Contact));
+        try
+        {
+            await SaveAsync(db, ct);
+        }
+        catch (ContactAddressConflictException)
+        {
+            // Конкурентная запись заняла адрес после предварительной проверки: сохраняем по одной записи.
+            db.ChangeTracker.Clear();
+            foreach (var (index, contact) in pending)
+            {
+                ct.ThrowIfCancellationRequested();
+                db.Contacts.Add(contact);
+                try
+                {
+                    await SaveAsync(db, ct);
+                }
+                catch (ContactAddressConflictException)
+                {
+                    saved[index] = false;
+                }
+                Detach(db, contact);
+            }
+        }
+        return saved;
+    }
+
+    /// <summary>Снимает контакт и его адреса с отслеживания, чтобы пакет не удерживал их в трекере.</summary>
+    private static void Detach(AppDbContext db, Contact contact)
+    {
+        db.Entry(contact).State = EntityState.Detached;
+        foreach (var channel in contact.Channels)
+            db.Entry(channel).State = EntityState.Detached;
+    }
+
+    /// <inheritdoc/>
     public async Task<Contact?> ReplaceAddressesAsync(Guid id,
         IEnumerable<(string Channel, string? Address)> addresses, CancellationToken ct)
     {
@@ -83,14 +151,14 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
 
     /// <inheritdoc/>
     public Task<Contact?> GetContactAsync(Guid id, CancellationToken ct, string? channel = null) =>
-        ReadContacts(channel).Include(contact => contact.Channels)
+        ReadContacts(channel, null).Include(contact => contact.Channels)
             .SingleOrDefaultAsync(contact => contact.Id == id, ct);
 
     /// <inheritdoc/>
     public async Task<PageResult<Contact>> GetContactsAsync(
-        int pageNumber, int pageSize, CancellationToken ct, string? channel = null)
+        int pageNumber, int pageSize, CancellationToken ct, string? channel = null, string? search = null)
     {
-        var query = ReadContacts(channel);
+        var query = ReadContacts(channel, search);
         var totalCount = await query.CountAsync(ct);
         var offset = (pageNumber - 1L) * pageSize;
         if (offset >= totalCount)
@@ -101,12 +169,20 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         return new PageResult<Contact>(items, totalCount);
     }
 
-    /// <summary>Строит запрос контактов без отслеживания, при заданном канале только с этим каналом.</summary>
-    private IQueryable<Contact> ReadContacts(string? channel)
+    /// <summary>Строит запрос контактов без отслеживания: канал ограничивает наличием канала, поиск — вхождением в имя или адрес.</summary>
+    private IQueryable<Contact> ReadContacts(string? channel, string? search)
     {
         var contacts = dbContext.Contacts.AsNoTracking();
-        return channel is null
-            ? contacts
-            : contacts.Where(contact => contact.Channels.Any(address => address.Channel == channel));
+        if (channel is not null)
+            contacts = contacts.Where(contact => contact.Channels.Any(address => address.Channel == channel));
+        if (search is not null)
+        {
+            // Спецсимволы LIKE экранируются: поиск трактует запрос буквально.
+            var pattern = "%" + search.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+            contacts = contacts.Where(contact =>
+                (contact.DisplayName != null && EF.Functions.ILike(contact.DisplayName, pattern, "\\")) ||
+                contact.Channels.Any(address => EF.Functions.ILike(address.Address, pattern, "\\")));
+        }
+        return contacts;
     }
 }

@@ -90,7 +90,16 @@
         "tags": [
           "Campaigns"
         ],
-        "description": "Поля name, messageText, selection и channels обязательны. Имя и текст должны содержать непробельные символы. В режиме all поле contactIds отсутствует или равно null. В режиме contactIds требуется непустой массив существующих UUID. Допустимые каналы возвращает GET /api/channels. С каналом telegram текст ограничен 4096 кодовыми точками Unicode включительно. Повторяющиеся UUID и каналы учитываются один раз. Снимок включает контакты без адреса выбранного канала. Необязательное поле operators задаёт явный выбор оператора парами channel/name для каналов из channels. Без явного выбора канал требует единственного включённого оператора; несколько включённых дают 400 с диагностикой. Черновик допускается и без включённых операторов; старт такой кампании отклоняется с 409.",
+        "description": "Поля name, messageText, selection и channels обязательны. Имя и текст должны содержать непробельные символы. В режиме all поле contactIds отсутствует или равно null. В режиме contactIds требуется непустой массив существующих UUID. Допустимые каналы возвращает GET /api/channels. С каналом telegram текст ограничен 4096 кодовыми точками Unicode включительно. Повторяющиеся UUID и каналы учитываются один раз. Снимок включает контакты без адреса выбранного канала. Необязательное поле operators задаёт явный выбор оператора парами channel/name для каналов из channels. Без явного выбора канал требует единственного включённого оператора; несколько включённых дают 400 с диагностикой. Черновик допускается и без включённых операторов; старт такой кампании отклоняется с 409. Необязательный заголовок Idempotency-Key (1–255 символов) защищает от повторного создания: повтор совпадающего запроса возвращает прежнюю кампанию, включая стадию Forming; изменённый запрос с тем же ключом получает 409. Без ключа каждый запрос создаёт новую кампанию.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -113,7 +122,7 @@
         },
         "responses": {
           "201": {
-            "description": "Кампания в Draft после завершения формирования, включая случай без доставок.",
+            "description": "Кампания в Draft после завершения формирования, включая случай без доставок. При повторе с тем же Idempotency-Key возвращается прежняя кампания, возможно ещё в Forming.",
             "headers": {
               "Location": {
                 "description": "URL деталей созданной кампании.",
@@ -138,6 +147,26 @@
               "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CampaignResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Ключ идемпотентности уже использован с другим запросом.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -649,6 +678,69 @@
         }
       }
     },
+    "/api/campaigns/{id}/cancel": {
+      "post": {
+        "tags": [
+          "Campaigns"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Кампания больше не формируется: черновик сохранён либо кампания удалена.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/campaigns/{id}/deliveries": {
       "get": {
         "tags": [
@@ -889,6 +981,21 @@
               "format": "int32",
               "default": 20
             }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -914,6 +1021,75 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/contacts/import": {
+      "post": {
+        "tags": [
+          "Contacts"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportContactsRequest"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportContactsRequest"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportContactsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportContactsResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportContactsResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportContactsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1136,6 +1312,35 @@
               "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environment": {
+      "get": {
+        "tags": [
+          "Environment"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentResponse"
                 }
               }
             }
@@ -1416,7 +1621,8 @@
           "selectedContactCount",
           "channels",
           "createdDeliveryCount",
-          "skippedDeliveryCount"
+          "skippedDeliveryCount",
+          "plannedReachCount"
         ],
         "type": "object",
         "properties": {
@@ -1446,6 +1652,14 @@
             "pattern": "^-?(?:0|[1-9]\\d*)$",
             "type": [
               "null",
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "plannedReachCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
               "integer",
               "string"
             ],
@@ -1805,6 +2019,150 @@
       },
       "DeliveryStatus": {
         "type": "integer"
+      },
+      "EnvironmentResponse": {
+        "required": [
+          "environment"
+        ],
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string"
+          }
+        }
+      },
+      "ImportChannelRequest": {
+        "required": [
+          "channel",
+          "address"
+        ],
+        "type": "object",
+        "properties": {
+          "channel": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "address": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ImportContactRequest": {
+        "required": [
+          "channels"
+        ],
+        "type": "object",
+        "properties": {
+          "channels": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ImportChannelRequest"
+            }
+          },
+          "displayName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ImportContactsRequest": {
+        "required": [
+          "contacts"
+        ],
+        "type": "object",
+        "properties": {
+          "contacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportContactRequest"
+            }
+          },
+          "firstRecordNumber": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32",
+            "default": 1
+          }
+        }
+      },
+      "ImportContactsResponse": {
+        "required": [
+          "importedCount",
+          "skippedCount",
+          "skipped"
+        ],
+        "type": "object",
+        "properties": {
+          "importedCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "skippedCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportSkippedRecordResponse"
+            }
+          }
+        }
+      },
+      "ImportSkippedRecordResponse": {
+        "required": [
+          "recordNumber",
+          "contact",
+          "reasons"
+        ],
+        "type": "object",
+        "properties": {
+          "recordNumber": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "contact": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ImportContactRequest"
+              }
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "OperatorResponse": {
         "required": [
@@ -2183,6 +2541,9 @@
     },
     {
       "name": "Deliveries"
+    },
+    {
+      "name": "Environment"
     },
     {
       "name": "Operators"

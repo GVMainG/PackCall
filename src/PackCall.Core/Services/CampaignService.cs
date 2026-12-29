@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
@@ -30,11 +32,23 @@ public sealed class CampaignService(
     /// <inheritdoc/>
     public async Task<Campaign> CreateCampaignAsync(string name, string messageText,
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct,
-        IReadOnlyList<(string Channel, string Name)>? operators = null)
+        IReadOnlyList<(string Channel, string Name)>? operators = null, string? idempotencyKey = null)
     {
         var (contacts, channelSnapshot, selectedOperators) = ValidateSelection(contactIds, channels, operators, ct);
         ValidateMessage(messageText, channelSnapshot);
+        var fingerprint = idempotencyKey is null
+            ? null
+            : RequestFingerprint(name, messageText, contacts, channelSnapshot, selectedOperators);
+        if (idempotencyKey is not null)
+        {
+            var replay = await campaignRepository.GetByIdempotencyKeyAsync(idempotencyKey, ct);
+            if (replay is not null)
+                return ReplayOrConflict(replay, fingerprint);
+        }
+
         var campaign = CreateFormingCampaign(name, messageText);
+        if (idempotencyKey is not null)
+            campaign.AttachIdempotency(idempotencyKey, fingerprint!);
         try
         {
             if (await campaignRepository.CreateWithSnapshotAsync(campaign, contacts, channelSnapshot, ct, selectedOperators))
@@ -46,6 +60,14 @@ public sealed class CampaignService(
                     throw new InvalidOperationException("Не удалось перевести формируемую кампанию в черновик.");
                 return campaign;
             }
+        }
+        catch (CampaignIdempotencyKeyTakenException)
+        {
+            // Конкурентный запрос с тем же ключом опередил создание: возвращаем его кампанию, даже в Forming.
+            var replay = await campaignRepository.GetByIdempotencyKeyAsync(idempotencyKey!, CancellationToken.None);
+            if (replay is not null)
+                return ReplayOrConflict(replay, fingerprint);
+            throw new DomainException("Ключ идемпотентности освобождён конкурентным удалением. Повторите запрос.");
         }
         catch (Exception creationError)
         {
@@ -65,6 +87,24 @@ public sealed class CampaignService(
         }
 
         throw new CampaignContactsNotFoundException();
+    }
+
+    /// <summary>Возвращает прежнюю кампанию при совпадении отпечатка запроса; иначе бросает конфликт ключа.</summary>
+    private static Campaign ReplayOrConflict(Campaign existing, string? fingerprint) =>
+        existing.IdempotencyFingerprint == fingerprint ? existing : throw new CampaignIdempotencyConflictException();
+
+    /// <summary>Отпечаток нормализованного запроса: порядок ID и каналов не меняет совпадение.</summary>
+    private static string RequestFingerprint(string name, string messageText, Guid[]? contacts,
+        List<string> channels, Dictionary<string, string>? operators)
+    {
+        var canonical = string.Join('\n',
+            name,
+            messageText,
+            contacts is null ? "all" : string.Join(',', contacts.Order()),
+            string.Join(',', channels.Order(StringComparer.Ordinal)),
+            string.Join(',', (operators ?? []).OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                .Select(pair => pair.Key + '=' + pair.Value)));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 
     /// <summary>Проверяет выборку контактов, каналов и операторов, возвращая снимок для создания кампании.</summary>
@@ -193,6 +233,17 @@ public sealed class CampaignService(
         if (result == CampaignDeleteResult.Active)
             throw new InvalidOperationException("Нельзя удалить запущенную или приостановленную кампанию.");
         return result == CampaignDeleteResult.Deleted;
+    }
+
+    /// <inheritdoc/>
+    public async Task CancelFormingAsync(Guid campaignId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (await campaignRepository.TryCancelFormingAsync(campaignId, ct))
+            return;
+        // Проигравшая отмена: черновик уже опубликован либо кампания удалена другим запросом.
+        await GetRequiredCampaignAsync(campaignId, ct);
+        throw new DomainException("Кампания больше не формируется. Повторите операцию.");
     }
 
     /// <inheritdoc/>

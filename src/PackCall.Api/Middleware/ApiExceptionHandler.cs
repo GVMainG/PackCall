@@ -28,6 +28,7 @@ internal sealed class ApiExceptionHandler(Serilog.ILogger logger) : IExceptionHa
             RecipientAlreadyExistsException => (StatusCodes.Status409Conflict, "Получатель с таким email уже существует"),
             ChannelOperatorUnavailableException => (StatusCodes.Status409Conflict, "Оператор канала недоступен"),
             CampaignRouteAmbiguousException => (StatusCodes.Status400BadRequest, "Неоднозначный выбор оператора"),
+            CampaignIdempotencyConflictException => (StatusCodes.Status409Conflict, "Ключ идемпотентности уже использован с другим запросом"),
             DomainException or InvalidOperationException =>
                 (StatusCodes.Status409Conflict, "Операция недоступна в текущем состоянии"),
             _ => (0, null)
