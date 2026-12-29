@@ -1319,6 +1319,35 @@
         }
       }
     },
+    "/api/environment": {
+      "get": {
+        "tags": [
+          "Environment"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/operators": {
       "get": {
         "tags": [
@@ -1592,7 +1621,8 @@
           "selectedContactCount",
           "channels",
           "createdDeliveryCount",
-          "skippedDeliveryCount"
+          "skippedDeliveryCount",
+          "plannedReachCount"
         ],
         "type": "object",
         "properties": {
@@ -1622,6 +1652,14 @@
             "pattern": "^-?(?:0|[1-9]\\d*)$",
             "type": [
               "null",
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "plannedReachCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
               "integer",
               "string"
             ],
@@ -1981,6 +2019,17 @@
       },
       "DeliveryStatus": {
         "type": "integer"
+      },
+      "EnvironmentResponse": {
+        "required": [
+          "environment"
+        ],
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string"
+          }
+        }
       },
       "ImportChannelRequest": {
         "required": [
@@ -2492,6 +2541,9 @@
     },
     {
       "name": "Deliveries"
+    },
+    {
+      "name": "Environment"
     },
     {
       "name": "Operators"

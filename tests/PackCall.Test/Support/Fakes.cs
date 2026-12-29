@@ -58,8 +58,11 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0)
             : _deliveries.CountStatuses(id);
         var (contacts, channels) = _snapshots.GetValueOrDefault(id);
+        var reach = _deliveries is null ? 0
+            : _deliveries.Items.Where(delivery => delivery.CampaignId == id)
+                .Select(delivery => delivery.ContactId).Distinct().LongCount();
         return new CampaignDetails(campaign, counts, contacts?.LongLength ?? 0,
-            channels?.Order(StringComparer.Ordinal).ToArray() ?? []);
+            channels?.Order(StringComparer.Ordinal).ToArray() ?? [], reach);
     }
 
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct)

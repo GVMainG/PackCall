@@ -1384,6 +1384,56 @@ async def main():
                 await page.unroute("**/api/campaigns/" + sid + "/cancel")
         await check("S29-cancel-forming", s29)
 
+        # --- S30 окружение и одно окно подтверждения: охват 2 из 3 (#147) ---
+        async def s30():
+            await goto("#/campaigns")
+            await wait_text("#environment-badge", "Окружение: test")
+            for channels in (
+                [{"channel": "email", "address": "reach-two@example.test"}, {"channel": "telegram", "address": "900301"}],
+                [{"channel": "email", "address": "reach-one@example.test"}],
+                [{"channel": "telegram", "address": "900302"}],
+            ):
+                status, _, _ = api_call("POST", "contacts", {"channels": channels})
+                assert status == 201
+            await goto("#/campaigns/new")
+            await wait_selector("#campaign-name")
+            await page.fill("#campaign-name", "Охват 2 из 3")
+            await page.fill("#campaign-text", "Текст охвата")
+            await page.check("#channel-email")
+            await page.locator("#operators-details summary").click()
+            await page.select_option("#operator-email", "EmailMockAgnostic")
+            for addr in ("reach-two@example.test", "reach-one@example.test", "900302"):
+                await page.fill("#picker-search", addr)
+                await page.locator("#picker-search").press("Enter")
+                await wait_text("#contact-picker", addr)
+                await page.locator("#contact-picker .pick input").first.check()
+            await wait_text("#picked-count", "Выбрано контактов: 3")
+            await page.click("#save-draft")
+            await wait_text(".page-head h1", "Охват 2 из 3")
+            cid = UUID_RE.search(await current_hash()).group(0)
+            await page.click("#start-campaign")
+            await wait_selector("dialog[open]")
+            lines = " ".join(await page.locator(".dialog-line").all_text_contents())
+            assert "Охват 2 из 3" in lines and "Окружение: test" in lines and "Текст охвата" in lines
+            assert "Контактов: 3" in lines and "Планируемый охват: 2" in lines
+            assert (await page.locator("#dialog-confirm").text_content()).strip() == "Отправить"
+            # Отмена сохраняет черновик без запуска.
+            await page.locator("dialog button", has_text="Отмена").click()
+            await asyncio.sleep(0.3)
+            assert not any(r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns/" + cid + "/start"
+                           for r in requests_log)
+            assert (await page.locator(".page-head .tag").text_content()).strip() == "Черновик"
+            # Одно подтверждение запускает одну кампанию.
+            await page.click("#start-campaign")
+            await wait_selector("dialog[open]")
+            await page.click("#dialog-confirm")
+            await wait_text("#notice", "Сервер подтвердил состояние")
+            await wait_campaign_status({"Завершена"})
+            starts = [r for r in requests_log
+                      if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns/" + cid + "/start"]
+            assert len(starts) == 1
+        await check("S30-confirmation-reach", s30)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()
@@ -1426,6 +1476,7 @@ async def main():
             assert ("GET", "/api/operators") in pairs, "панель не читала каталог операторов"
             assert ("POST", "/api/contacts/import") in pairs, "панель не импортировала контакты"
             assert ("POST", "/api/campaigns/{id}/cancel") in pairs, "панель не отменяла формирование"
+            assert ("GET", "/api/environment") in pairs, "панель не читала окружение"
             results["okr1"] = {"expected": len(EXPECTED_PAIRS), "matched": len(EXPECTED_PAIRS) - len(missing),
                                "missing": [list(p) for p in missing],
                                "pairs": sorted(list(p) for p in pairs),

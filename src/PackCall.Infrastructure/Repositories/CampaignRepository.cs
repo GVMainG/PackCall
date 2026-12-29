@@ -33,8 +33,11 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         var contacts = await dbContext.CampaignContacts.LongCountAsync(contact => contact.CampaignId == id, ct);
         var channels = await GetChannelsAsync(id, ct);
         var deliveries = await CountDeliveriesAsync(id, ct);
+        // Планируемый охват: уникальные контакты хотя бы с одной созданной доставкой.
+        var reach = await dbContext.Deliveries.Where(delivery => delivery.CampaignId == id)
+            .Select(delivery => delivery.ContactId).Distinct().LongCountAsync(ct);
         await transaction.CommitAsync(ct);
-        return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray());
+        return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray(), reach);
     }
 
     /// <summary>Считает доставки кампании по статусам для статистики.</summary>

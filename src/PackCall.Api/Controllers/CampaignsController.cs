@@ -34,7 +34,7 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
 
         return Ok(new CampaignDetailsResponse(details.Campaign.ToResponse(), details.Deliveries.ToResponse(),
             new CampaignFormationResponse(details.SelectedContactCount, details.Channels,
-                details.Deliveries.Total, details.SkippedDeliveryCount)));
+                details.Deliveries.Total, details.SkippedDeliveryCount, details.PlannedReachCount)));
     }
 
     /// <summary>Создаёт кампанию и доставки для выбранных контактов и каналов.</summary>

@@ -65,6 +65,7 @@
       return {
         route: parseRoute(),
         pageSizes: PAGE_SIZES,
+        environment: null,
         notice: { text: null, kind: 'info', refresh: false },
         dialog: { title: '', lines: [], confirmLabel: '', danger: false, busy: false, action: null },
         campaigns: emptyList(),
@@ -93,6 +94,7 @@
     },
     computed: {
       section() { return ['contacts', 'contact', 'contact-new', 'contacts-import'].includes(this.route.view) ? 'contacts' : 'campaigns'; },
+      environmentLabel() { return this.environment ? 'Окружение: ' + this.environment : 'Окружение неизвестно'; },
       cardStatus() { return this.card.data ? this.card.data.campaign.status : null; },
       formation() { return this.card.data ? this.card.data.formation : null; },
       stats() { return this.card.data ? this.card.data.deliveries : null; },
@@ -129,10 +131,15 @@
     },
     mounted() {
       window.addEventListener('hashchange', () => { this.route = parseRoute(); });
+      this.loadEnvironment();
       this.onRoute(this.route);
     },
     methods: {
       /* --- Общее --- */
+      async loadEnvironment() {
+        const r = await Api.get('/api/environment');
+        this.environment = r.ok && r.data && r.data.environment ? r.data.environment : null;
+      },
       fmtDate(value) {
         if (value === null || value === undefined || value === '') return '—';
         const date = new Date(value);
@@ -593,15 +600,18 @@
         const c = this.card.data.campaign, f = this.formation, s = this.stats;
         const lines = [
           'Кампания: ' + c.name,
+          'Окружение: ' + (this.environment || 'неизвестно'),
+          'Сообщение: ' + c.messageText,
           'Каналы: ' + (f.channels.length ? f.channels.join(', ') : 'нет данных'),
           'Контактов: ' + f.selectedContactCount,
+          'Планируемый охват: ' + f.plannedReachCount,
           'Отправок всего: ' + s.total
         ];
         if (withRemaining) lines.push('Осталось отправок (в очереди и в работе): ' + (s.waiting + s.inProgress));
         if (s.total === 0) lines.push('Отправок нет: кампания может завершиться сразу после запуска.');
         return lines;
       },
-      askStart() { this.openDialog('Запустить кампанию?', this.commandLines(false), 'Запустить', false, () => this.runCommand('start')); },
+      askStart() { this.openDialog('Запустить кампанию?', this.commandLines(false), 'Отправить', false, () => this.runCommand('start')); },
       askResume() { this.openDialog('Продолжить отправку?', this.commandLines(true), 'Продолжить', false, () => this.runCommand('resume')); },
       askPause() {
         this.openDialog('Приостановить отправку?',
@@ -685,6 +695,7 @@
       <header class="top">
         <div class="container top-inner">
           <a class="brand" href="#/campaigns">PackCall</a>
+          <span class="tag" id="environment-badge">{{ environmentLabel }}</span>
           <nav aria-label="Разделы панели">
             <a id="nav-campaigns" href="#/campaigns" :aria-current="section === 'campaigns' ? 'page' : null">Кампании</a>
             <a id="nav-contacts" href="#/contacts" :aria-current="section === 'contacts' ? 'page' : null">Контакты</a>
