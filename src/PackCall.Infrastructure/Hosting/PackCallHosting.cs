@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -42,11 +43,16 @@ public static class PackCallHosting
     }
 
     /// <summary>Регистрирует шлюз схемы и последовательный запуск служб хоста.</summary>
-    public static IServiceCollection AddSchemaGate(this IServiceCollection services, PackCallEnvironment environment)
+    public static IServiceCollection AddSchemaGate(this IServiceCollection services, PackCallEnvironment environment,
+        TimeSpan? waitTimeout = null)
     {
         services.AddSingleton(typeof(PackCallEnvironment), environment);
         services.Configure<HostOptions>(options => options.ServicesStartConcurrently = false);
-        services.AddHostedService<SchemaGate>();
+        services.AddHostedService(provider => new SchemaGate(
+            provider.GetRequiredService<IDbContextFactory<AppDbContext>>(),
+            provider.GetRequiredService<IHostApplicationLifetime>(),
+            provider.GetRequiredService<ILogger>(),
+            environment, waitTimeout));
         return services;
     }
 }

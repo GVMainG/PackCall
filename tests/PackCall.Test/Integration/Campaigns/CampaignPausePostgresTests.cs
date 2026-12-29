@@ -109,7 +109,7 @@ public class CampaignPausePostgresTests : PostgresTestBase
         var details = await campaigns.GetCampaignDetailsAsync(id, CancellationToken.None);
         Assert.NotNull(details);
         Assert.Equal(CampaignStatus.Paused, details.Campaign.Status);
-        Assert.Equal(new DeliveryStatusCounts(Total: 4, Waiting: 3, InProgress: 0, Sent: 1, Failed: 0),
+        Assert.Equal(new DeliveryStatusCounts(Total: 4, Waiting: 3, InProgress: 0, Sent: 1, Failed: 0, Unknown: 0, Cancelled: 0),
             details.Deliveries);
         Assert.Empty(await processing.CaptureBatchAsync(10, "worker-2", TimeSpan.FromSeconds(90), CancellationToken.None));
 

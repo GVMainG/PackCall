@@ -12,6 +12,8 @@ namespace PackCall.Core.Journaling;
 /// <param name="WorkerId">Идентификатор воркера; заполняется для захвата.</param>
 /// <param name="OccurredAt">Время события в UTC.</param>
 /// <param name="OperatorResult">Результат вызова оператора канала, если вызов выполнялся.</param>
+/// <param name="TransitionNo">Номер перехода доставки, выделенный вместе с изменением состояния.</param>
+/// <param name="AttemptNo">Номер попытки, к которой относится переход; null до регистрации попытки.</param>
 public sealed record StatusChangeEntry(
     Guid CampaignId,
     Guid DeliveryId,
@@ -19,4 +21,6 @@ public sealed record StatusChangeEntry(
     DeliveryStatus NewStatus,
     string? WorkerId,
     DateTime OccurredAt,
-    string? OperatorResult);
+    string? OperatorResult,
+    int? TransitionNo = null,
+    int? AttemptNo = null);

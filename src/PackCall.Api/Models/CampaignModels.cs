@@ -115,7 +115,7 @@ public sealed record CampaignResponse(
 
 /// <summary>Количество доставок кампании по статусам.</summary>
 public sealed record DeliveryStatisticsResponse(
-    int Total, int Waiting, int InProgress, int Sent, int Failed);
+    int Total, int Waiting, int InProgress, int Sent, int Failed, int Unknown, int Cancelled);
 
 /// <summary>Итоги формирования по сохранённым контактам, каналам и доставкам.</summary>
 /// <param name="SkippedDeliveryCount">Число выбранных пар без доставки. В статусе Forming равно null.</param>

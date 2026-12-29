@@ -25,7 +25,8 @@ sealed class Sm6Controls
     public static void Register(IServiceCollection services, string scenario, Func<IMessageSender> createSender)
     {
         if (scenario is not ("timeout" or "exception" or "cancellation" or "mismatch" or "rejection"
-            or "worker-loss" or "recovery" or "stale-result"))
+            or "worker-loss" or "recovery" or "stale-result" or "limit" or "late-success" or "stale-rejection"
+            or "journal-failure" or "toxi-timeout" or "toxi-down"))
             throw new InvalidOperationException("Unknown SM-6 scenario");
 
         services.RemoveAllKeyed<IMessageSender>(ContactChannel.Email);
@@ -45,7 +46,13 @@ sealed class Sm6Controls
 
     // Recovery keeps running while capture waits, exposing the released row in Waiting.
     public bool CanCapture => (Scenario != "recovery" && Volatile.Read(ref _attempts) == 0) || Exists("allow-recapture");
-    public int LastAttempt => Scenario is "rejection" or "worker-loss" or "recovery" or "stale-result" ? 1 : 2;
+    public int LastAttempt => Scenario switch
+    {
+        "rejection" or "worker-loss" or "recovery" or "stale-result" or "late-success" or "stale-rejection"
+            or "journal-failure" => 1,
+        "limit" => 3,
+        _ => 2
+    };
 
     public int StartAttempt() => Interlocked.Increment(ref _attempts);
 
@@ -149,7 +156,11 @@ sealed class Sm6Sender(Sm6Controls controls, IMessageSender inner) : IMessageSen
         // Only SIGKILL ends the first Worker's held result, even after its lease token cancels.
         if (controls.Scenario == "worker-loss")
             await Task.Delay(Timeout.InfiniteTimeSpan, CancellationToken.None);
+        else if (controls.Scenario == "late-success")
+            await controls.WaitForAsync("allow-late-result", CancellationToken.None);
         else if (controls.Scenario == "recovery")
+            await controls.WaitForAsync("allow-result", ct);
+        else if (controls.Scenario == "stale-rejection")
             await controls.WaitForAsync("allow-result", ct);
         return result;
     }
@@ -167,8 +178,12 @@ sealed class Sm6Sender(Sm6Controls controls, IMessageSender inner) : IMessageSen
                     throw new InvalidOperationException("Expected lease cancellation");
                 case "rejection":
                     return SendResult.Failure("SimulatedOperatorRejected");
+                case "stale-rejection":
+                    return SendResult.Failure("SimulatedOperatorRejected");
             }
         }
+        if (controls.Scenario == "limit" && attempt <= 3)
+            throw new InvalidOperationException("SM-6 scripted operator exception");
         return await inner.SendAsync(request, ct);
     }
 

@@ -150,13 +150,22 @@ public class DeliveryProcessingServiceTests
         var campaign = CreateStartedCampaign();
         var delivery = AddWaitingDelivery(campaign);
         delivery.SetCapturedForTest("worker-1", DateTime.UtcNow.AddMinutes(2));
-        _deliveryRepository.CompleteHandler = () => outcome switch
+        // Отказ оператора: устаревшее закрепление не даёт права ни на terminal, ни на поздний успех.
+        _sender.Handler = _ => SendResult.Failure("declined");
+        var lease = delivery.LockExpiresAt!.Value;
+        _deliveryRepository.CompleteHandler = outcome switch
         {
-            "error" => throw new InvalidOperationException("storage failure"),
-            "cancelled" => throw new OperationCanceledException(),
-            _ => Task.FromResult(false)
+            // Неприменённый коммит: перечитывание видит InProgress, повтор записи исчерпывает срок.
+            "error" => () => { delivery.RevertTerminalForTest("worker-1", lease); throw new InvalidOperationException("storage failure"); },
+            "cancelled" => () => throw new OperationCanceledException(),
+            _ => () => Task.FromResult(false)
         };
-        var operation = () => _service.ProcessAsync(delivery, CancellationToken.None);
+        var service = outcome == "error"
+            ? new DeliveryProcessingService(_deliveryRepository, _campaignRepository,
+                (channel, _) => channel == ContactChannel.Email ? _sender : null, _journal,
+                persistRetryTimeout: TimeSpan.FromSeconds(1))
+            : _service;
+        var operation = () => service.ProcessAsync(delivery, CancellationToken.None);
         if (outcome == "error") await Assert.ThrowsAsync<InvalidOperationException>(operation);
         else if (outcome == "cancelled") await Assert.ThrowsAsync<OperationCanceledException>(operation);
         else await operation();
@@ -176,5 +185,126 @@ public class DeliveryProcessingServiceTests
         Assert.Null(delivery.CompletedAt);
         Assert.Empty(_journal.Entries);
         Assert.Equal(0, _deliveryRepository.PendingChecks);
+    }
+
+    [Fact]
+    public async Task Process_WhenLeaseExpired_DoesNotRegisterOrSend()
+    {
+        var delivery = AddWaitingDelivery(CreateStartedCampaign());
+        delivery.SetCapturedForTest("worker-1", DateTime.UtcNow.AddSeconds(-5));
+
+        await _service.ProcessAsync(delivery, CancellationToken.None);
+
+        Assert.Empty(_sender.Requests);
+        Assert.Empty(_journal.Entries);
+        Assert.Equal(0, delivery.AttemptCount);
+        Assert.Equal(DeliveryStatus.InProgress, delivery.DeliveryStatus);
+    }
+
+    [Fact]
+    public async Task ReleaseExpiredLocks_RegisteredAttemptWithoutOutcome_CountsOneUnknown()
+    {
+        var campaign = CreateStartedCampaign();
+        var registered = AddWaitingDelivery(campaign);
+        var unregistered = AddWaitingDelivery(campaign);
+        var now = DateTime.UtcNow;
+        registered.SetCapturedForTest("worker-dead", now.AddSeconds(-5), now);
+        registered.SetAttemptCountersForTest(attemptCount: 1);
+        unregistered.SetCapturedForTest("worker-dead", now.AddSeconds(-5), now);
+
+        Assert.Equal(2, await _service.ReleaseExpiredLocksAsync(CancellationToken.None));
+
+        Assert.Equal(DeliveryStatus.Waiting, registered.DeliveryStatus);
+        Assert.Equal(1, registered.UnknownCount);
+        Assert.Equal(1, registered.OutcomeCount);
+        Assert.Equal(0, unregistered.UnknownCount);
+        Assert.Equal(0, unregistered.AttemptCount);
+        // Повторное восстановление не удваивает счётчики.
+        Assert.Equal(0, await _service.ReleaseExpiredLocksAsync(CancellationToken.None));
+        Assert.Equal(1, registered.UnknownCount);
+    }
+
+    [Fact]
+    public async Task Process_RejectionAfterUnknown_ContinuesRetryWithinLimit()
+    {
+        var campaign = CreateStartedCampaign();
+        var delivery = AddWaitingDelivery(campaign);
+        delivery.SetCapturedForTest("worker-1", DateTime.UtcNow.AddMinutes(2));
+        delivery.SetAttemptCountersForTest(attemptCount: 1, outcomeCount: 1, unknownCount: 1);
+        _sender.Handler = _ => SendResult.Failure("declined");
+
+        await _service.ProcessAsync(delivery, CancellationToken.None);
+
+        Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus);
+        Assert.Equal(2, delivery.UnknownCount);
+        Assert.NotNull(delivery.NextAttemptAt);
+        Assert.DoesNotContain(_journal.Entries, entry => entry.NewStatus == DeliveryStatus.Failed);
+        Assert.Equal(CampaignStatus.InProgress, campaign.Status);
+    }
+
+    [Fact]
+    public async Task Process_RejectionAtUnknownLimit_CompletesDeliveryAsUnknown()
+    {
+        var campaign = CreateStartedCampaign();
+        var delivery = AddWaitingDelivery(campaign);
+        delivery.SetCapturedForTest("worker-1", DateTime.UtcNow.AddMinutes(2));
+        delivery.SetAttemptCountersForTest(attemptCount: 2, outcomeCount: 2, unknownCount: 2);
+        _sender.Handler = _ => SendResult.Failure("declined");
+
+        await _service.ProcessAsync(delivery, CancellationToken.None);
+
+        Assert.Equal(DeliveryStatus.Unknown, delivery.DeliveryStatus);
+        Assert.Equal(3, delivery.UnknownCount);
+        Assert.Null(delivery.NextAttemptAt);
+        Assert.Null(delivery.WorkerId);
+        Assert.Equal(CampaignStatus.Completed, campaign.Status);
+    }
+
+    [Fact]
+    public async Task CaptureBatch_WritesJournalAsOneBatchWithTransitionNumbers()
+    {
+        var campaign = CreateStartedCampaign();
+        AddWaitingDelivery(campaign);
+        AddWaitingDelivery(campaign);
+
+        var captured = await _service.CaptureBatchAsync(10, "worker-1", TimeSpan.FromMinutes(2), CancellationToken.None);
+
+        Assert.Equal(2, captured.Count);
+        Assert.Equal(1, _journal.BatchCount);
+        Assert.Equal(2, _journal.Entries.Count);
+        Assert.All(_journal.Entries, entry => Assert.Equal(1, entry.TransitionNo));
+        Assert.All(_journal.Entries, entry => Assert.Null(entry.AttemptNo));
+    }
+
+    [Fact]
+    public async Task ReleaseExpiredLocks_WritesJournalAsOneBatch()
+    {
+        var campaign = CreateStartedCampaign();
+        var first = AddWaitingDelivery(campaign);
+        var second = AddWaitingDelivery(campaign);
+        var now = DateTime.UtcNow;
+        first.SetCapturedForTest("worker-dead", now.AddSeconds(-5), now);
+        second.SetCapturedForTest("worker-dead", now.AddSeconds(-5), now);
+
+        Assert.Equal(2, await _service.ReleaseExpiredLocksAsync(CancellationToken.None));
+
+        Assert.Equal(1, _journal.BatchCount);
+        Assert.Equal(2, _journal.Entries.Count);
+        Assert.All(_journal.Entries, entry => Assert.Equal(1, entry.TransitionNo));
+    }
+
+    [Fact]
+    public async Task JournalFailure_DoesNotBlockProcessingOrCancelResult()
+    {
+        var campaign = CreateStartedCampaign();
+        var delivery = AddWaitingDelivery(campaign);
+        _journal.Fail = true;
+
+        var captured = Assert.Single(await _service.CaptureBatchAsync(1, "worker-1", TimeSpan.FromMinutes(2), CancellationToken.None));
+        await _service.ProcessAsync(captured, CancellationToken.None);
+
+        Assert.Equal(DeliveryStatus.Sent, delivery.DeliveryStatus);
+        Assert.Equal(CampaignStatus.Completed, campaign.Status);
+        Assert.Single(_sender.Requests);
     }
 }

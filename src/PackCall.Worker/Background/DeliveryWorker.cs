@@ -1,12 +1,16 @@
 using System.Collections.Frozen;
 using PackCall.Core.Diagnostics;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using PackCall.Core;
 using PackCall.Core.Entities;
+using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
+using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 using ILogger = Serilog.ILogger;
 
@@ -22,12 +26,18 @@ public sealed class DeliveryWorker : BackgroundService
     private readonly TimeProvider _timeProvider;
     private readonly IChannelOperatorAvailability? _operators;
     private readonly IOperatorCatalog? _catalog;
+    private readonly DbAvailabilityGate _gate;
+    private readonly PackCallEnvironment _environment;
+    private readonly CancellationTokenSource _drainCts = new();
+    private readonly CancellationTokenSource _callsCts = new();
+    private readonly List<Task> _loops = [];
 
     public DeliveryWorker(
         IServiceScopeFactory scopeFactory,
         IOptions<DeliveryWorkerOptions> options,
         ILogger logger, WorkerIdentity? identity = null, TimeProvider? timeProvider = null,
-        IChannelOperatorAvailability? operators = null, IOperatorCatalog? catalog = null)
+        IChannelOperatorAvailability? operators = null, IOperatorCatalog? catalog = null,
+        DbAvailabilityGate? gate = null, PackCallEnvironment environment = PackCallEnvironment.Test)
     {
         _scopeFactory = scopeFactory;
         _options = options.Value;
@@ -43,6 +53,8 @@ public sealed class DeliveryWorker : BackgroundService
         _timeProvider = timeProvider ?? TimeProvider.System;
         _operators = operators;
         _catalog = catalog;
+        _gate = gate ?? new DbAvailabilityGate();
+        _environment = environment;
     }
 
     /// <summary>Запускает циклы обработки доставок по группам маршрутов и отдельный цикл восстановления.</summary>
@@ -55,7 +67,53 @@ public sealed class DeliveryWorker : BackgroundService
         // Готовые группы фиксируются один раз на запуск: каталог, фактическая готовность пар и признак изоляции маршрута.
         var lanes = BuildLaneGroups();
         var processing = lanes.Select((groups, lane) => RunLoopAsync(lane, stoppingToken, groups));
-        await Task.WhenAll(processing.Append(RunLoopAsync(processingLane: null, stoppingToken, [])));
+        _loops.AddRange(processing
+            .Append(RunLoopAsync(processingLane: null, stoppingToken, []))
+            .Append(RunProbeAsync(stoppingToken)));
+        await Task.WhenAll(_loops);
+    }
+
+    /// <summary>
+    /// Штатная остановка: новые попытки прекращаются, начатые вызовы получают общий срок,
+    /// затем запись результатов — свой срок без продления закреплений.
+    /// </summary>
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        _drainCts.Cancel();
+        try
+        {
+            await Task.WhenAll(_loops).WaitAsync(_options.ShutdownCallTimeout, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            // Общий срок вызовов истёк: прерываем оставшиеся вызовы и даём срок на запись.
+            _callsCts.Cancel();
+            try
+            {
+                await Task.WhenAll(_loops).WaitAsync(_options.ShutdownWriteTimeout, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            await base.StopAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>Освобождает источники отмены остановки.</summary>
+    public override void Dispose()
+    {
+        _drainCts.Dispose();
+        _callsCts.Dispose();
+        base.Dispose();
     }
 
     /// <summary>Строит группы маршрутов по циклам обработки с учётом готовности и изоляции пар.</summary>
@@ -133,6 +191,13 @@ public sealed class DeliveryWorker : BackgroundService
             {
                 try
                 {
+                    if (_drainCts.IsCancellationRequested)
+                        break;
+                    if (!_gate.IsAvailable)
+                    {
+                        await Task.Delay(_options.IdleDelay, ct);
+                        continue;
+                    }
                     await using var scope = _scopeFactory.CreateAsyncScope();
                     var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
                     var released = await processor.ReleaseExpiredLocksAsync(ct);
@@ -147,6 +212,8 @@ public sealed class DeliveryWorker : BackgroundService
                 }
                 catch (Exception exception)
                 {
+                    if (IsConnectionLoss(exception))
+                        _gate.MarkUnavailable();
                     _logger.Error(exception, "Ошибка прохода recovery: возврат просроченных доставок и сверка кампаний");
                     try
                     {
@@ -163,11 +230,18 @@ public sealed class DeliveryWorker : BackgroundService
 
         var laneNumber = processingLane.Value;
         var cursor = 0;
-        while (!ct.IsCancellationRequested)
-        {
-            try
+            while (!ct.IsCancellationRequested)
             {
-                var capturedAny = false;
+                try
+                {
+                    if (_drainCts.IsCancellationRequested)
+                        break;
+                    if (!_gate.IsAvailable)
+                    {
+                        await Task.Delay(_options.IdleDelay, ct);
+                        continue;
+                    }
+                    var capturedAny = false;
                 for (var visited = 0; visited < groups.Count; visited++)
                 {
                     var allowed = groups[cursor];
@@ -184,6 +258,8 @@ public sealed class DeliveryWorker : BackgroundService
                     foreach (var delivery in captured)
                     {
                         ct.ThrowIfCancellationRequested();
+                        if (_drainCts.IsCancellationRequested)
+                            break;
                         await ProcessCapturedAsync(processor, leaseClock, delivery, ct);
                     }
                     capturedAny = true;
@@ -198,6 +274,8 @@ public sealed class DeliveryWorker : BackgroundService
             }
             catch (Exception exception)
             {
+                if (IsConnectionLoss(exception))
+                    _gate.MarkUnavailable();
                 _logger.Error(exception, "Ошибка обработки доставок. WorkerId={WorkerId}, Lane={Lane}",
                     _workerId, laneNumber);
                 try
@@ -211,6 +289,51 @@ public sealed class DeliveryWorker : BackgroundService
             }
         }
     }
+
+    /// <summary>Проверяет восстановленную связь с БД, схему и окружение перед возобновлением захватов.</summary>
+    private async Task RunProbeAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(_options.ErrorDelay, ct);
+                if (_drainCts.IsCancellationRequested)
+                    break;
+                if (_gate.IsAvailable)
+                    continue;
+                await using var scope = _scopeFactory.CreateAsyncScope();
+                var factory = scope.ServiceProvider.GetService<IDbContextFactory<AppDbContext>>();
+                if (factory is null)
+                    continue;
+                var clock = scope.ServiceProvider.GetRequiredService<ILeaseClock>();
+                await clock.GetUtcNowAsync(ct);
+                await using var db = await factory.CreateDbContextAsync(ct);
+                if (await SchemaGate.VerifyAsync(db, _environment, ct))
+                {
+                    _gate.MarkAvailable();
+                    _logger.Information("Связь с БД восстановлена; схема и окружение проверены");
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception exception) when (exception is PackCallConfigurationException or InvalidOperationException)
+            {
+                // Чужое окружение или неизвестная миграция несовместимы с этой сборкой: Worker останавливается.
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.Warning("Проверка восстановленной связи с БД не удалась ({ExceptionType})", exception.GetType().Name);
+            }
+        }
+    }
+
+    /// <summary>Отличает потерю связи с БД от ошибки SQL на доступном сервере.</summary>
+    internal static bool IsConnectionLoss(Exception exception) =>
+        exception is NpgsqlException and not PostgresException or TimeoutException;
 
     /// <summary>Обрабатывает захваченную доставку с проверкой остатка закрепления и записью метрик.</summary>
     private async Task ProcessCapturedAsync(
@@ -251,7 +374,7 @@ public sealed class DeliveryWorker : BackgroundService
             }
 
             // Запрашиваем отмену обработки при остановке воркера или исчерпании оставшегося времени.
-            using var leaseCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var leaseCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, _callsCts.Token);
             leaseCancellation.CancelAfter(remaining);
             try
             {

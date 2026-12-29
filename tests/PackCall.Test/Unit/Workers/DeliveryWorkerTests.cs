@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Operators;
 using PackCall.Worker.Background;
@@ -710,10 +711,13 @@ public class DeliveryWorkerTests
         public void Dispose() => recorder.Disposed.Add(marker.Id);
     }
 
-    private sealed class RecordingProcessor(bool firstSendFails = false, bool coreOnlyFailure = false) : IDeliveryProcessingService
+    private sealed class RecordingProcessor(bool firstSendFails = false, bool coreOnlyFailure = false,
+        bool captureConnectionLoss = false) : IDeliveryProcessingService
     {
         private int _captured;
         private Guid _failedDeliveryId;
+
+        public int CaptureCalls;
 
         public TaskCompletionSource<string> Processed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -727,6 +731,9 @@ public class DeliveryWorkerTests
             int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
             IReadOnlySet<OperatorKey>? allowed = null)
         {
+            CaptureCalls++;
+            if (captureConnectionLoss)
+                throw new NpgsqlException("injected_connection_loss");
             RequestedBatchSize = batchSize;
             RequestedAllowed = allowed;
             if (Interlocked.Exchange(ref _captured, 1) != 0)
@@ -765,6 +772,179 @@ public class DeliveryWorkerTests
     }
 
     private sealed class CoreOnlySendException() : SendException("CoreOnlyFailure", Outcome.Protocol);
+
+    [Fact]
+    public async Task Worker_StopsCaptureAndRecoveryWhileDbUnavailable()
+    {
+        var processor = new RecordingProcessor();
+        var gate = new DbAvailabilityGate();
+        gate.MarkUnavailable();
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton(processor)
+            .AddScoped<IDeliveryProcessingService>(services => services.GetRequiredService<RecordingProcessor>())
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(WorkerOptions(parallelism: 1, batchSize: 1)), logger, gate: gate);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await Task.Delay(150);
+            Assert.Equal(0, processor.CaptureCalls);
+            Assert.False(processor.Recovered.Task.IsCompleted);
+            gate.MarkAvailable();
+            await processor.Processed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Worker_MarksDbUnavailableOnConnectionLossAndStopsCapture()
+    {
+        var processor = new RecordingProcessor(captureConnectionLoss: true);
+        var gate = new DbAvailabilityGate();
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton(processor)
+            .AddScoped<IDeliveryProcessingService>(services => services.GetRequiredService<RecordingProcessor>())
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(WorkerOptions(parallelism: 1, batchSize: 1)), logger, gate: gate);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (gate.IsAvailable)
+                await Task.Delay(10, deadline.Token);
+            var calls = processor.CaptureCalls;
+            await Task.Delay(150);
+            // Новые захваты прекращены до проверенного восстановления связи.
+            Assert.Equal(calls, processor.CaptureCalls);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Worker_StopAsync_GivesStartedCallGraceAndStopsNewCaptures()
+    {
+        var processor = new GraceProcessor();
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton(processor)
+            .AddScoped<IDeliveryProcessingService>(services => services.GetRequiredService<GraceProcessor>())
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(WorkerOptions(parallelism: 1, batchSize: 1)), logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        await processor.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var stop = worker.StopAsync(CancellationToken.None);
+        await Task.Delay(150);
+        // Новые захваты прекращены, начатый вызов ещё допущен до общего срока.
+        Assert.Equal(1, processor.CaptureCalls);
+        Assert.False(stop.IsCompleted);
+        processor.Release.TrySetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(processor.Cancelled);
+    }
+
+    [Fact]
+    public async Task Worker_StopAsync_InterruptsCallsAfterCommonDeadline()
+    {
+        var processor = new GraceProcessor();
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton(processor)
+            .AddScoped<IDeliveryProcessingService>(services => services.GetRequiredService<GraceProcessor>())
+            .BuildServiceProvider();
+        var options = WorkerOptions(parallelism: 1, batchSize: 1);
+        options.ShutdownCallTimeout = TimeSpan.FromMilliseconds(200);
+        options.ShutdownWriteTimeout = TimeSpan.FromMilliseconds(100);
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(options), logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        await processor.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(processor.Cancelled);
+        Assert.Equal(1, processor.CaptureCalls);
+    }
+
+    [Fact]
+    public async Task Worker_StopAsync_GraceCoversParallelCalls()
+    {
+        var processor = new GraceProcessor(parallel: true);
+        using var provider = new ServiceCollection().AddSingleton<ILeaseClock>(new TestLeaseClock())
+            .AddSingleton(processor)
+            .AddScoped<IDeliveryProcessingService>(services => services.GetRequiredService<GraceProcessor>())
+            .BuildServiceProvider();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var worker = new DeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(WorkerOptions(parallelism: 2, batchSize: 1)), logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (processor.EnteredCount < 2)
+            await Task.Delay(10, deadline.Token);
+        var stop = worker.StopAsync(CancellationToken.None);
+        await Task.Delay(150);
+        var calls = processor.CaptureCalls;
+        await Task.Delay(150);
+        // Новые захваты прекращены во всех циклах, начатые вызовы допущены до общего срока.
+        Assert.Equal(calls, processor.CaptureCalls);
+        processor.Release.TrySetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(processor.Cancelled);
+    }
+
+    private sealed class GraceProcessor(bool parallel = false) : IDeliveryProcessingService
+    {
+        private int _captured;
+        public int CaptureCalls;
+        public bool Cancelled;
+        public int EnteredCount;
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null)
+        {
+            CaptureCalls++;
+            if (!parallel && Interlocked.Exchange(ref _captured, 1) != 0)
+                return Task.FromResult<IReadOnlyList<Delivery>>([]);
+            var now = DateTime.UtcNow;
+            var delivery = DeliveryTestData.CreateDelivery(Guid.NewGuid(), Guid.NewGuid(), "user@example.com", now);
+            delivery.SetCapturedForTest(workerId, now + lockDuration, now);
+            return Task.FromResult<IReadOnlyList<Delivery>>([delivery]);
+        }
+
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
+        {
+            Interlocked.Increment(ref EnteredCount);
+            Entered.TrySetResult();
+            try
+            {
+                await Release.Task.WaitAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                Cancelled = true;
+                throw;
+            }
+        }
+
+        public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => Task.FromResult(0);
+        public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
+    }
 
     private sealed class MutableOperators : IChannelOperatorAvailability
     {

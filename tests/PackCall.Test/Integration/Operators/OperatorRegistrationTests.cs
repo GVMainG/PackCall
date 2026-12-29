@@ -174,7 +174,7 @@ public class OperatorRegistrationPostgresTests : PostgresTestBase
             using var body = await JsonDocument.ParseAsync(context.Request.Body);
             Assert.Equal(42L, body.RootElement.GetProperty("chat_id").GetInt64());
             context.Response.ContentType = "application/json";
-            await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1}}""");
+            await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1,"chat":{"id":42}}}""");
         });
         var services = new ServiceCollection();
         AddServices(services);

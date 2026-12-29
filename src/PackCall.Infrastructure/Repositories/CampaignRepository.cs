@@ -52,7 +52,8 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         int Count(DeliveryStatus status) => counts.FirstOrDefault(item => item.Status == status)?.Count ?? 0;
         return new DeliveryStatusCounts(counts.Sum(item => item.Count),
             Count(DeliveryStatus.Waiting), Count(DeliveryStatus.InProgress),
-            Count(DeliveryStatus.Sent), Count(DeliveryStatus.Failed));
+            Count(DeliveryStatus.Sent), Count(DeliveryStatus.Failed),
+            Count(DeliveryStatus.Unknown), Count(DeliveryStatus.Cancelled));
     }
 
     /// <inheritdoc/>

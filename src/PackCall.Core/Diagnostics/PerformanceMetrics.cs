@@ -16,7 +16,7 @@ public enum Outcome
     Success, Error, Cancelled, Accepted, Rejected, Validation, Service, Protocol,
     Transport, Timeout, Other, Applied, NotApplied, TerminalPathComplete,
     StaleResult, PausedRelease, PausedNoRelease, LeaseSkipped, InvalidCapture,
-    Sent, Failed, Host, Lease, Deferred
+    Sent, Failed, Host, Lease, Deferred, Unknown
 }
 
 /// <summary>Перечисляет назначения обработки для меток метрик: захват, терминал, восстановление и пауза.</summary>

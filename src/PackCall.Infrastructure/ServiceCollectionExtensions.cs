@@ -5,6 +5,7 @@ using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
+using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Journaling;
 using PackCall.Infrastructure.Repositories;
 using PackCall.Infrastructure.Sending;
@@ -32,6 +33,8 @@ namespace PackCall.Infrastructure
             // Конструктор DeliveryRepository требует availability: регистрация на уровне репозиториев
             // покрывает все пути, включая AddCampaignManagement без операторного пути.
             services.TryAddSingleton<IChannelOperatorAvailability, KeyedChannelOperatorAvailability>();
+            // Политика повторов по умолчанию; Worker привязывает секцию DeliveryRetry и проверяет её на старте.
+            services.AddOptions<DeliveryRetryOptions>();
             return services
                 .AddScoped<ICampaignRepository, CampaignRepository>()
                 .AddScoped<IContactRepository, ContactRepository>()

@@ -164,12 +164,15 @@ public class OperatorPostgresTests : PostgresTestBase
         await using var scope=_provider!.CreateAsyncScope();
         var service=WithSender(scope.ServiceProvider,sender);
         var delivery=Assert.Single(await service.CaptureBatchAsync(1,"worker-A",TimeSpan.FromSeconds(90),default));
-        var before=Snapshot(await ReadDelivery(delivery.Id)); var journal=await Journal(delivery.Id);
+        var before=SnapshotExceptUpdatedAt(await ReadDelivery(delivery.Id)); var journal=await Journal(delivery.Id);
         var error=await Record.ExceptionAsync(() => service.ProcessAsync(delivery,default));
         var expected=failure switch { "422"=>typeof(TestOperatorValidationException), "500"=>typeof(TestOperatorServiceException),
             "timeout"=>typeof(TestOperatorTimeoutException), "disconnect" or "refused"=>typeof(TestOperatorTransportException), _=>typeof(TestOperatorProtocolException) };
         Assert.IsType(expected,error);
-        Assert.Equal(before,Snapshot(await ReadDelivery(delivery.Id))); Assert.Equal(journal,await Journal(delivery.Id));
+        // Регистрация попытки до вызова законно меняет UpdatedAt; закрепление и исход сохраняются.
+        var after=await ReadDelivery(delivery.Id);
+        Assert.Equal(before,SnapshotExceptUpdatedAt(after)); Assert.Equal(journal,await Journal(delivery.Id));
+        Assert.Equal(1,after.AttemptCount); Assert.Equal(0,after.UnknownCount);
         Assert.False(await service.CompleteCampaignIfFinishedAsync(delivery.CampaignId,default));
         var window = measurements.Close()!;
         var category = failure switch { "422" => Outcome.Validation, "500" => Outcome.Service,
@@ -258,6 +261,9 @@ public class OperatorPostgresTests : PostgresTestBase
         await Task.Delay(600); ct.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing);
         Assert.Equal(1,await service.ReleaseExpiredLocksAsync(default));
+        // Политика повторов назначает задержку; сдвигаем её для немедленного повторного захвата.
+        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE deliveries SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE id = {old.Id}");
         var next=Assert.Single(await service.CaptureBatchAsync(1,"new",TimeSpan.FromSeconds(90),default));
         var actual=WithSender(scope.ServiceProvider,new MockEmailSender(simulateErrors: false));
         await actual.ProcessAsync(next,default);

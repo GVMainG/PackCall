@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ SCENARIOS = (
     ("mismatch", "http", "TestOperatorProtocolException"),
     ("rejection", "inprocess", "SimulatedOperatorRejected"),
 )
-WAITING, IN_PROGRESS, SENT, FAILED = 0, 1, 2, -1
+WAITING, IN_PROGRESS, SENT, FAILED, UNKNOWN, CANCELLED = 0, 1, 2, -1, 3, 4
 CAMPAIGN_RUNNING = 1
 COMPLETED = 2
 EMAIL_ADDRESS = "sm6@example.test"
@@ -106,7 +107,7 @@ class Stand:
 
     def start(self):
         self.compose("build", "migrator", "api", "probe", timeout=1200)
-        self.compose("up", "-d", "--wait", "db", "http", timeout=120)
+        self.compose("up", "-d", "--wait", "db", "http", "toxiproxy", timeout=120)
         self.compose("up", "-d", "api", timeout=120)
         port = self.compose("port", "api", "8080").rsplit(":", 1)[1]
         self.api_root = f"http://127.0.0.1:{port}/api/"
@@ -135,6 +136,34 @@ class Stand:
                      "-e", f"SM6_CASE={scenario}", "probe")
         return worker
 
+    def toxi_api(self, method, path, body=None):
+        port = self.compose("port", "toxiproxy", "8474").rsplit(":", 1)[1]
+        request = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
+                                        data=None if body is None else json.dumps(body).encode(),
+                                        headers={"Content-Type": "application/json"}, method=method)
+        with urllib.request.urlopen(request, timeout=10) as response:
+            payload = response.read()
+            return json.loads(payload) if payload else None
+
+    def toxi_create_proxy(self):
+        try:
+            self.toxi_api("POST", "/proxies",
+                          {"name": "email", "listen": "0.0.0.0:18080", "upstream": "http:8000", "enabled": True})
+        except urllib.error.HTTPError as error:
+            if error.code != 409:
+                raise
+
+    def toxi_add_latency(self, milliseconds):
+        self.toxi_api("POST", "/proxies/email/toxics",
+                      {"name": "latency", "type": "latency", "stream": "downstream",
+                       "attributes": {"latency": milliseconds}})
+
+    def toxi_remove_latency(self):
+        self.toxi_api("DELETE", "/proxies/email/toxics/latency")
+
+    def toxi_set_enabled(self, enabled):
+        self.toxi_api("PATCH", "/proxies/email", {"enabled": enabled})
+
     def snapshot(self, campaign_id):
         return json.loads(self.sql(f"""
             SELECT json_build_object(
@@ -157,6 +186,11 @@ def delivery(snapshot):
 
 def journal(snapshot):
     return [(row["previous_status"], row["new_status"], row["operator_result"]) for row in snapshot["journal"]]
+
+
+def check_transition_numbers(snapshot):
+    numbers = [row["transition_no"] for row in snapshot["journal"]]
+    require(numbers == list(range(1, len(numbers) + 1)), "Journal transition numbers are not sequential")
 
 
 def check_attempt(mark, delivery_id, attempt, outcome=None, lease_cancelled=False):
@@ -187,13 +221,18 @@ def check_active_lease(snapshot, worker):
             "Expected an active campaign and lease")
 
 
+def new_campaign(stand, name, text):
+    campaign_id = UUID(stand.api("campaigns", {
+        "name": name, "messageText": text, "selection": "all", "channels": ["email"],
+    })["id"])
+    stand.api(f"campaigns/{campaign_id}/start", {})
+    return campaign_id
+
+
 def run_case(stand, scenario, mode, outcome):
     folder = stand.output / "control" / scenario
     folder.mkdir()
-    campaign_id = UUID(stand.api("campaigns", {
-        "name": f"SM-6 A {scenario}", "messageText": scenario, "selection": "all", "channels": ["email"],
-    })["id"])
-    stand.api(f"campaigns/{campaign_id}/start", {})
+    campaign_id = new_campaign(stand, f"SM-6 A {scenario}", scenario)
     worker = stand.start_probe(scenario, "-d", "-e", f"TEST_SENDER_MODE={mode}")
 
     first = marker(folder, 1, "entered")
@@ -206,6 +245,7 @@ def run_case(stand, scenario, mode, outcome):
     expected_journal = [(WAITING, IN_PROGRESS, None)]
     check_active_lease(captured, worker)
     require(journal(captured) == expected_journal, "Unexpected journal at first capture")
+    check_transition_numbers(captured)
     check_attempt(first, delivery_id, 1)
     (folder / "allow-attempt-1").touch()
     check_attempt(marker(folder, 1, "finished"), delivery_id, 1, outcome, lease_cancelled=scenario == "cancellation")
@@ -225,7 +265,8 @@ def run_case(stand, scenario, mode, outcome):
 
         def released():
             snapshot = stand.snapshot(campaign_id)
-            return snapshot if delivery(snapshot)["delivery_status"] == WAITING and len(snapshot["journal"]) >= 2 else None
+            row = delivery(snapshot)
+            return snapshot if row["delivery_status"] == WAITING and len(snapshot["journal"]) >= 2 else None
 
         recovered = wait_for(released, f"{scenario}: Waiting with recovery journal")
         save(folder / "recovered.json", recovered)
@@ -237,6 +278,13 @@ def run_case(stand, scenario, mode, outcome):
         require(datetime.fromisoformat(released_row["updated_at"]) >= datetime.fromisoformat(original["lock_expires_at"]),
                 "Recovery ran before the original lease expired")
         require(journal(recovered) == expected_journal[:2], "Unexpected recovery journal")
+        # Зарегистрированная попытка без исхода расходует одну неопределённость и назначает повтор.
+        require(released_row["attempt_count"] == 1 and released_row["unknown_count"] == 1
+                and released_row["outcome_count"] == 1, "Recovery did not account the registered attempt")
+        require(released_row["next_attempt_at"] is not None
+                and datetime.fromisoformat(released_row["next_attempt_at"]) > datetime.fromisoformat(recovered["db_now"]),
+                "Recovery did not schedule the next attempt")
+        check_transition_numbers(recovered)
 
         (folder / "allow-recapture").touch()
         check_attempt(marker(folder, 2, "entered"), delivery_id, 2)
@@ -246,6 +294,7 @@ def run_case(stand, scenario, mode, outcome):
         require(datetime.fromisoformat(delivery(retry)["lock_expires_at"]) > datetime.fromisoformat(original["lock_expires_at"]),
                 "Retry did not acquire a fresh lease")
         require(journal(retry) == expected_journal, "Unexpected retry journal")
+        require(delivery(retry)["attempt_count"] == 2, "Retry did not register the second attempt")
         (folder / "allow-attempt-2").touch()
         check_attempt(marker(folder, 2, "finished"), delivery_id, 2, "accepted")
         if mode == "http":
@@ -271,6 +320,13 @@ def run_case(stand, scenario, mode, outcome):
                     and row["worker_id"] == (None if row["new_status"] == WAITING else worker)
                     for row in final["journal"]),
             "Unexpected terminal journal")
+    check_transition_numbers(final)
+    if terminal == SENT:
+        require(result["attempt_count"] == 2 and result["unknown_count"] == 1 and result["outcome_count"] == 2,
+                "Unexpected attempt counters after retry")
+    else:
+        require(result["attempt_count"] == 1 and result["unknown_count"] == 0 and result["outcome_count"] == 1,
+                "Unexpected attempt counters after rejection")
     last_attempt = 1 if terminal == FAILED else 2
     expected_markers = {f"attempt-{attempt}-{phase}.json" for attempt in range(1, last_attempt + 1)
                         for phase in ("entered", "finished")}
@@ -281,11 +337,136 @@ def run_case(stand, scenario, mode, outcome):
             "terminal": "Sent" if terminal == SENT else "Failed", "campaign": "Completed"}
 
 
+def run_limit(stand, report):
+    folder = stand.output / "control" / "limit"
+    folder.mkdir()
+    campaign_id = new_campaign(stand, "SM-6 A limit", "limit")
+    worker = stand.start_probe("limit", "-d")
+    delivery_id = None
+    expected_journal = []
+    for attempt in range(1, 4):
+        (folder / f"allow-attempt-{attempt}").touch()
+        entered = marker(folder, attempt, "entered")
+        if delivery_id is None:
+            delivery_id = entered["deliveryId"]
+            captured = stand.snapshot(campaign_id)
+            save(folder / "captured.json", captured)
+        check_attempt(entered, delivery_id, attempt)
+        check_attempt(marker(folder, attempt, "finished"), delivery_id, attempt, "InvalidOperationException")
+        expected_journal.append((WAITING, IN_PROGRESS, None))
+
+        def recovered():
+            snapshot = stand.snapshot(campaign_id)
+            row = delivery(snapshot)
+            if attempt < 3:
+                return snapshot if row["delivery_status"] == WAITING and row["unknown_count"] == attempt else None
+            return snapshot if row["delivery_status"] == UNKNOWN and row["unknown_count"] == 3 else None
+
+        state = wait_for(recovered, f"limit: recovery after attempt {attempt}", timeout=60)
+        save(folder / f"recovered-{attempt}.json", state)
+        expected_journal.append((IN_PROGRESS, WAITING if attempt < 3 else UNKNOWN, None))
+        require(journal(state) == expected_journal, f"Unexpected journal after attempt {attempt}")
+        check_transition_numbers(state)
+        if attempt < 3:
+            (folder / "allow-recapture").touch()
+
+    def completed():
+        snapshot = stand.snapshot(campaign_id)
+        return snapshot if snapshot["campaign_status"] == COMPLETED else None
+
+    final = wait_for(completed, "limit: campaign completion after Unknown", timeout=60)
+    save(folder / "final.json", final)
+    stand.command(["docker", "stop", "--time", "10", worker])
+    row = delivery(final)
+    require(row["delivery_status"] == UNKNOWN and row["attempt_count"] == 3 and row["unknown_count"] == 3
+            and row["outcome_count"] == 3 and row["completed_at"] is not None and row["next_attempt_at"] is None,
+            "Limit did not produce terminal Unknown")
+    require(not (folder / "attempt-4-entered.json").exists(), "Fourth attempt started after the limit")
+    require(journal(final) == expected_journal, "Unexpected terminal journal after limit")
+    check_transition_numbers(final)
+    print("PASS limit: three unknown outcomes, terminal Unknown, campaign Completed", flush=True)
+    return {"result": "passed", "attempts": 3, "unknown_count": 3, "terminal": "Unknown", "campaign": "Completed"}
+
+
+def run_toxi(stand, scenario):
+    folder = stand.output / "control" / scenario
+    folder.mkdir()
+    (folder / "allow-attempt-1").touch()
+    stand.toxi_create_proxy()
+    if scenario == "toxi-timeout":
+        stand.toxi_add_latency(5000)
+    else:
+        stand.toxi_set_enabled(False)
+    # Текст сценария совпадает с папкой отметок фикстуры; обрыв TCP проверяется отсутствием запроса.
+    campaign_id = new_campaign(stand, f"SM-6 A {scenario}", scenario)
+    worker = stand.start_probe(scenario, "-d", "-e", "TEST_SENDER_MODE=http",
+                               "-e", "TEST_OPERATOR_URL=http://toxiproxy:18080/")
+    first = marker(folder, 1, "entered")
+    captured = stand.snapshot(campaign_id)
+    save(folder / "captured.json", captured)
+    delivery_id = delivery(captured)["id"]
+    check_attempt(first, delivery_id, 1)
+    expected_outcome = "TestOperatorTimeoutException" if scenario == "toxi-timeout" else "TestOperatorTransportException"
+    check_attempt(marker(folder, 1, "finished"), delivery_id, 1, expected_outcome)
+
+    if scenario == "toxi-timeout":
+        # Запрос дошёл до оператора, ответ задержан сетью сверх срока адаптера.
+        wire1 = wait_for(lambda: read_json(folder / "http-1.json") if (folder / "http-1.json").exists() else None,
+                         "toxi-timeout: operator request", timeout=20)
+        require(wire1["delivery_id"] == delivery_id and wire1["response"] is None,
+                "Toxiproxy latency did not delay the operator response")
+        stand.toxi_remove_latency()
+    else:
+        # Обрыв TCP: оператор не получил запрос вообще.
+        time.sleep(2)
+        require(not (folder / "http-1.json").exists(), "Operator received a request during TCP disconnect")
+        stand.toxi_set_enabled(True)
+
+    def released():
+        snapshot = stand.snapshot(campaign_id)
+        row = delivery(snapshot)
+        return snapshot if row["delivery_status"] == WAITING and row["unknown_count"] == 1 else None
+
+    recovered = wait_for(released, f"{scenario}: recovery after network fault", timeout=60)
+    save(folder / "recovered.json", recovered)
+    (folder / "allow-recapture").touch()
+    check_attempt(marker(folder, 2, "entered"), delivery_id, 2)
+    (folder / "allow-attempt-2").touch()
+    check_attempt(marker(folder, 2, "finished"), delivery_id, 2, "accepted")
+    # При обрыве TCP первый фактический запрос оператора — вторая попытка Worker.
+    wire_attempt = 2 if scenario == "toxi-timeout" else 1
+    wire = wait_for(lambda: read_json(folder / f"http-{wire_attempt}.json")
+                    if (folder / f"http-{wire_attempt}.json").exists() else None, f"{scenario}: retry wire", timeout=20)
+    require(wire == {"delivery_id": delivery_id, "status": 200, "content_type": "application/json",
+                     "response": {"result": "accepted", "code": "AcceptedByProvider"}},
+            "Unexpected operator response on retry")
+
+    def completed():
+        snapshot = stand.snapshot(campaign_id)
+        return snapshot if snapshot["campaign_status"] == COMPLETED and delivery(snapshot)["delivery_status"] == SENT else None
+
+    final = wait_for(completed, f"{scenario}: Sent and Completed", timeout=60)
+    save(folder / "final.json", final)
+    stand.command(["docker", "stop", "--time", "10", worker])
+    row = delivery(final)
+    require(row["attempt_count"] == 2 and row["unknown_count"] == 1 and row["outcome_count"] == 2,
+            "Unexpected counters after network fault")
+    check_transition_numbers(final)
+    print(f"PASS {scenario}: network fault recovered, Sent, campaign Completed", flush=True)
+    return {"result": "passed", "fault": "latency" if scenario == "toxi-timeout" else "tcp_disconnect",
+            "operator_received_first_attempt": scenario == "toxi-timeout", "terminal": "Sent", "campaign": "Completed"}
+
+
 def run_a(stand, report):
     for scenario, mode, outcome in SCENARIOS:
         report["current_case"] = scenario
         report["cases"][scenario] = run_case(stand, scenario, mode, outcome)
-    require(len(report["cases"]) == 5, "Expected four unknown outcomes and one confirmed rejection")
+    report["current_case"] = "limit"
+    report["cases"]["limit"] = run_limit(stand, report)
+    for scenario in ("toxi-timeout", "toxi-down"):
+        report["current_case"] = scenario
+        report["cases"][scenario] = run_toxi(stand, scenario)
+    require(len(report["cases"]) == 8, "Expected five base cases, the limit case and two network faults")
     report.pop("current_case")
     report.update(false_sent=0, false_failed=0)
 

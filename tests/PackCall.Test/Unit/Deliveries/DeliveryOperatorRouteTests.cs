@@ -109,6 +109,8 @@ public class DeliveryOperatorRouteTests
         var sender = new FakeMessageSender();
         var processor = new DeliveryProcessingService(deliveries, campaigns, (_, _) => sender, journal);
 
+        // Устаревший отказ не даёт права на запись; подтверждённый успех применялся бы как поздний.
+        sender.Handler = _ => SendResult.Failure("LateRejected");
         await processor.ProcessAsync(delivery, default);
 
         Assert.Single(sender.Requests);

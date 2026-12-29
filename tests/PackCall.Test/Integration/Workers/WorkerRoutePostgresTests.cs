@@ -584,6 +584,13 @@ public class WorkerRoutePostgresTests : PostgresTestBase
                 return waiting.DeliveryStatus == DeliveryStatus.Waiting && waiting.WorkerId is null &&
                     waiting.Operator == LocalName;
             });
+            // Политика повторов назначает задержку 30–36 секунд; сдвигаем её, чтобы не ждать в тесте.
+            await using (var scope = _provider!.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE deliveries SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE id = {deliveryId}");
+            }
 
             var successSender = new FakeMessageSender();
             await using var successProvider = BuildLateProvider(successSender, () => { });
@@ -740,6 +747,18 @@ public class WorkerRoutePostgresTests : PostgresTestBase
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 await db.Database.ExecuteSqlInterpolatedAsync(
                     $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {deliveryId}");
+            }
+            // Политика повторов назначает задержку 30–36 секунд; сдвигаем её, чтобы не ждать в тесте.
+            await WaitUntilAsync(async () =>
+            {
+                var row = await ReadDelivery(deliveryId);
+                return row.DeliveryStatus == DeliveryStatus.Waiting && row.NextAttemptAt is not null;
+            });
+            await using (var scope = _provider!.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE deliveries SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE id = {deliveryId}");
             }
             await WaitUntilAsync(async () => (await ReadDelivery(deliveryId)).DeliveryStatus == DeliveryStatus.Sent);
             await WaitForSentJournalAsync(deliveryId);
@@ -936,6 +955,9 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {old.Id}");
         Assert.Equal(1, await processor.ReleaseExpiredLocksAsync(default));
+        // Политика повторов назначает задержку; сдвигаем её для немедленного повторного захвата.
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE deliveries SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE id = {old.Id}");
         var next = Assert.Single(await processor.CaptureBatchAsync(1, "new", Lease, default));
         Assert.Equal(old.Id, next.Id);
         Assert.Equal(LocalName, next.Operator);
@@ -1039,7 +1061,12 @@ public class WorkerRoutePostgresTests : PostgresTestBase
                 await context.Response.WriteAsync("""{"ok":false,"error_code":429,"parameters":{"retry_after":2}}""");
                 return;
             }
-            await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1}}""");
+            using var body = await JsonDocument.ParseAsync(context.Request.Body);
+            await context.Response.WriteAsync(JsonSerializer.Serialize(new
+            {
+                ok = true,
+                result = new { message_id = 1, chat = new { id = body.RootElement.GetProperty("chat_id").GetInt64() } }
+            }));
         });
 
         // Два Worker одного бота: отдельные отправители и адаптеры, общий store и строка telegram_bot_quotas.

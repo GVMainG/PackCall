@@ -3,6 +3,7 @@ using PackCall.Core.Exceptions;
 using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
+using PackCall.Infrastructure.Hosting;
 
 namespace PackCall.Core.Test;
 
@@ -55,7 +56,7 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         if (campaign is null)
             return null;
 
-        var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0)
+        var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0, 0, 0)
             : _deliveries.CountStatuses(id);
         var (contacts, channels) = _snapshots.GetValueOrDefault(id);
         var reach = _deliveries is null ? 0
@@ -369,7 +370,9 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
             counts.GetValueOrDefault(DeliveryStatus.Waiting),
             counts.GetValueOrDefault(DeliveryStatus.InProgress),
             counts.GetValueOrDefault(DeliveryStatus.Sent),
-            counts.GetValueOrDefault(DeliveryStatus.Failed));
+            counts.GetValueOrDefault(DeliveryStatus.Failed),
+            counts.GetValueOrDefault(DeliveryStatus.Unknown),
+            counts.GetValueOrDefault(DeliveryStatus.Cancelled));
     }
 
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
@@ -386,6 +389,8 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
                 break;
             if (delivery.DeliveryStatus != DeliveryStatus.Waiting)
                 continue;
+            if (delivery.NextAttemptAt > now)
+                continue;
             if (Catalog is not null && (routes!.Length == 0 || !routes.Any(route => route.Channel == delivery.Channel &&
                     (delivery.Operator is null
                         ? Catalog.LegacyOwner(delivery.Channel) is { } owner
@@ -401,10 +406,25 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
                 continue;
 
             delivery.SetCapturedForTest(workerId, now + lockDuration, now);
+            delivery.CountTransitionForTest();
             captured.Add(delivery);
         }
 
         return Task.FromResult<IReadOnlyList<Delivery>>(captured);
+    }
+
+    public Task<int?> RegisterAttemptAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct)
+    {
+        var delivery = _store.SingleOrDefault(row => row.Id == deliveryId &&
+            row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId &&
+            row.LockExpiresAt == lockExpiresAt && lockExpiresAt > DateTime.UtcNow &&
+            (row.Campaign is null || row.Campaign.Status == CampaignStatus.InProgress));
+        if (delivery is null)
+            return Task.FromResult<int?>(null);
+        // Как и SQL-репозиторий, фейк не трогает сущность в памяти: номер применяет сервис.
+        // Одно закрепление регистрирует одну попытку: повторная регистрация возвращает тот же номер.
+        return Task.FromResult<int?>(delivery.AttemptCount > delivery.OutcomeCount
+            ? delivery.AttemptCount : delivery.AttemptCount + 1);
     }
 
     public Task<IReadOnlyList<Delivery>> ReleaseExpiredLocksAsync(CancellationToken ct)
@@ -413,8 +433,31 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         var released = _store.Where(d => d.DeliveryStatus == DeliveryStatus.InProgress &&
             d.LockExpiresAt is not null && d.LockExpiresAt <= now).ToList();
         foreach (var delivery in released)
-            delivery.SetWaitingForTest(now);
+        {
+            if (delivery.AttemptCount > delivery.OutcomeCount)
+                delivery.ApplyUncertainOutcomeForTest(now, Retry);
+            else
+            {
+                delivery.SetWaitingForTest(now);
+                delivery.CountTransitionForTest();
+                delivery.SetNextAttemptForTest(null);
+            }
+        }
         return Task.FromResult<IReadOnlyList<Delivery>>(released);
+    }
+
+    public DeliveryRetryOptions Retry { get; set; } = new();
+
+    public Task<Delivery?> TryRecordUncertainRejectionAsync(
+        Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct)
+    {
+        var delivery = _store.SingleOrDefault(row => row.Id == deliveryId &&
+            row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId &&
+            row.LockExpiresAt == lockExpiresAt && lockExpiresAt > DateTime.UtcNow);
+        if (delivery is null)
+            return Task.FromResult<Delivery?>(null);
+        delivery.ApplyUncertainOutcomeForTest(DateTime.UtcNow, Retry);
+        return Task.FromResult<Delivery?>(delivery);
     }
 
     public Task<Delivery?> ReleaseCapturedAsync(
@@ -423,6 +466,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         var delivery = _store.SingleOrDefault(row => row.Id == deliveryId &&
             row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId && row.LockExpiresAt == lockExpiresAt);
         delivery?.SetWaitingForTest(now);
+        delivery?.CountTransitionForTest();
         return Task.FromResult(delivery);
     }
 
@@ -434,13 +478,20 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
             row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId &&
             row.LockExpiresAt == lockExpiresAt && lockExpiresAt > now);
         delivery?.SetCapturedForTest(workerId, now + retryAfter, now);
+        delivery?.SetOutcomeForTest();
         return Task.FromResult(delivery is not null);
     }
 
     public Func<Task<bool>>? CompleteHandler { get; set; }
     public int PendingChecks { get; private set; }
-    public Task<bool> TryCompleteAsync(Delivery delivery, string? workerId, DateTime? lockExpiresAt, CancellationToken ct) =>
-        CompleteHandler?.Invoke() ?? Task.FromResult(workerId is not null && lockExpiresAt > DateTime.UtcNow);
+    public async Task<bool> TryCompleteAsync(Delivery delivery, string? workerId, DateTime? lockExpiresAt, CancellationToken ct)
+    {
+        var applied = CompleteHandler is not null ? await CompleteHandler()
+            : workerId is not null && lockExpiresAt > DateTime.UtcNow;
+        if (applied)
+            delivery.SetOutcomeForTest();
+        return applied;
+    }
 
     public Task<bool> HasPendingDeliveriesAsync(Guid campaignId, CancellationToken ct)
     {
@@ -449,6 +500,25 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         return Task.FromResult(_store.Any(d => d.CampaignId == campaignId &&
             d.DeliveryStatus is DeliveryStatus.Waiting or DeliveryStatus.InProgress));
     }
+
+    // Фейк не хранит журнал: пропуски проверяются интеграционными тестами на PostgreSQL.
+    public Task<IReadOnlyList<DeliveryJournalGap>> GetJournalGapsAsync(Guid campaignId, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<DeliveryJournalGap>>([]);
+
+    public Task<LateSuccessResult?> TryApplyLateSuccessAsync(Guid deliveryId, int attemptNo, CancellationToken ct)
+    {
+        var delivery = _store.SingleOrDefault(row => row.Id == deliveryId);
+        if (delivery is null || attemptNo < 1 || attemptNo > delivery.AttemptCount ||
+            !_lateApplied.Add(deliveryId))
+            return Task.FromResult<LateSuccessResult?>(null);
+        var previous = delivery.DeliveryStatus;
+        var now = DateTime.UtcNow;
+        delivery.SetLateSentForTest(now, attemptNo);
+        return Task.FromResult<LateSuccessResult?>(new LateSuccessResult(
+            delivery.Id, delivery.CampaignId, previous, delivery.TransitionCount, delivery.UpdatedAt, delivery.CompletedAt));
+    }
+
+    private readonly HashSet<Guid> _lateApplied = [];
 }
 
 internal sealed class FakeMessageSender : IMessageSender
@@ -471,11 +541,21 @@ internal sealed class FakeJournal : IDeliveryStatusJournal
     public bool Fail { get; set; }
     public Action? OnAppend { get; set; }
     public List<StatusChangeEntry> Entries { get; } = new();
+    public int BatchCount { get; private set; }
     public Task AppendAsync(StatusChangeEntry entry, CancellationToken ct)
     {
         OnAppend?.Invoke();
         if (Fail) throw new IOException("secret-canary");
         Entries.Add(entry);
+        return Task.CompletedTask;
+    }
+
+    public Task AppendBatchAsync(IReadOnlyList<StatusChangeEntry> entries, CancellationToken ct)
+    {
+        OnAppend?.Invoke();
+        if (Fail) throw new IOException("secret-canary");
+        BatchCount++;
+        Entries.AddRange(entries);
         return Task.CompletedTask;
     }
 }

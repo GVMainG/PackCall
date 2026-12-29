@@ -13,6 +13,8 @@ public sealed class DeliveryStatusContractTests
     [InlineData(DeliveryStatus.InProgress, 1)]
     [InlineData(DeliveryStatus.Sent, 2)]
     [InlineData(DeliveryStatus.Failed, -1)]
+    [InlineData(DeliveryStatus.Unknown, 3)]
+    [InlineData(DeliveryStatus.Cancelled, 4)]
     public void DeliveryStatusIntValuesMatch(DeliveryStatus status, int value) =>
         Assert.Equal(value, (int)status);
 
@@ -28,9 +30,11 @@ public sealed class DeliveryStatusContractTests
 
     [Theory]
     [InlineData(DeliveryStatus.Waiting, DeliveryStatus.InProgress)]
-    [InlineData(DeliveryStatus.InProgress, DeliveryStatus.Waiting, DeliveryStatus.Sent, DeliveryStatus.Failed)]
+    [InlineData(DeliveryStatus.InProgress, DeliveryStatus.Waiting, DeliveryStatus.Sent, DeliveryStatus.Failed, DeliveryStatus.Unknown)]
     [InlineData(DeliveryStatus.Sent)]
     [InlineData(DeliveryStatus.Failed)]
+    [InlineData(DeliveryStatus.Unknown)]
+    [InlineData(DeliveryStatus.Cancelled)]
     [InlineData((DeliveryStatus)99)]
     public void DeliveryTransitionsMatchContract(DeliveryStatus from, params DeliveryStatus[] targets)
     {

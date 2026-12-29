@@ -27,11 +27,27 @@ namespace PackCall.Core.Repositorys
             IReadOnlySet<OperatorKey>? allowed = null);
 
         /// <summary>
+        /// Регистрирует следующую попытку только при действующем закреплении и запущенной кампании.
+        /// Подтверждение регистрации служит границей права на вызов оператора.
+        /// </summary>
+        /// <returns>Номер зарегистрированной попытки или null, если право не подтверждено.</returns>
+        Task<int?> RegisterAttemptAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct);
+
+        /// <summary>
         /// Атомарно возвращает доставки со статусом "Отправляется" и истёкшим сроком закрепления
-        /// в статус "Ожидает", очищая идентификатор воркера и срок закрепления.
-        /// Возвращает возвращённые доставки.
+        /// в статус "Ожидает" либо в конечный "Исход неизвестен" при исчерпании лимита неопределённых исходов.
+        /// Зарегистрированная попытка без исхода расходует одну неопределённость и назначает время повтора.
+        /// Возвращает затронутые доставки.
         /// </summary>
         Task<IReadOnlyList<Delivery>> ReleaseExpiredLocksAsync(CancellationToken ct);
+
+        /// <summary>
+        /// Фиксирует отказ при оставшейся неопределённости прежней попытки: расходует лимит повторов
+        /// и назначает следующий повтор либо конечный Unknown. Только для действующего закрепления.
+        /// </summary>
+        /// <returns>Обновлённая доставка или null, если закрепление уже изменилось.</returns>
+        Task<Delivery?> TryRecordUncertainRejectionAsync(
+            Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct);
 
         /// <summary>Возвращает неотправленную доставку в Waiting только при совпадении владельца и срока закрепления.</summary>
         /// <returns>Освобождённая доставка или null, если закрепление уже изменилось.</returns>
@@ -52,6 +68,18 @@ namespace PackCall.Core.Repositorys
         /// Проверяет, есть ли у кампании доставки в статусах "Ожидает" или "Отправляется".
         /// </summary>
         Task<bool> HasPendingDeliveriesAsync(Guid campaignId, CancellationToken ct);
+
+        /// <summary>
+        /// Выявляет пропуски журнала: доставки, у которых число переходов больше максимального номера в журнале.
+        /// </summary>
+        Task<IReadOnlyList<DeliveryJournalGap>> GetJournalGapsAsync(Guid campaignId, CancellationToken ct);
+
+        /// <summary>
+        /// Применяет проверенный поздний успех зарегистрированной попытки без действующего закрепления.
+        /// Не понижает Sent и не удваивает счётчики; повторное подтверждение идемпотентно.
+        /// </summary>
+        /// <returns>Результат записи или null, если доставка уже Sent, попытка неизвестна или доставка удалена.</returns>
+        Task<LateSuccessResult?> TryApplyLateSuccessAsync(Guid deliveryId, int attemptNo, CancellationToken ct);
 
     }
 }

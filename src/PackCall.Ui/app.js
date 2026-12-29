@@ -10,10 +10,11 @@
     Paused: 'На паузе', Completed: 'Завершена', Failed: 'Ошибка'
   };
   const DELIVERY_STATUS = {
-    Waiting: 'В очереди', InProgress: 'В работе', Sent: 'Принято оператором', Failed: 'Ошибка'
+    Waiting: 'В очереди', InProgress: 'В работе', Sent: 'Принято оператором', Failed: 'Ошибка',
+    Unknown: 'Исход неизвестен', Cancelled: 'Отменено'
   };
   const CAMPAIGN_TAG = { Forming: 'running', Draft: '', InProgress: 'running', Paused: 'pause', Completed: 'done', Failed: 'bad' };
-  const DELIVERY_TAG = { Waiting: '', InProgress: 'running', Sent: 'done', Failed: 'bad' };
+  const DELIVERY_TAG = { Waiting: '', InProgress: 'running', Sent: 'done', Failed: 'bad', Unknown: 'pause', Cancelled: '' };
   const CHANNEL_LABEL = { email: 'Email', telegram: 'Telegram · ID чата' };
   const PAGE_SIZES = [1, 5, 10, 20, 50, 100];
 

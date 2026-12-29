@@ -1971,7 +1971,9 @@
           "waiting",
           "inProgress",
           "sent",
-          "failed"
+          "failed",
+          "unknown",
+          "cancelled"
         ],
         "type": "object",
         "properties": {
@@ -2008,6 +2010,22 @@
             "format": "int32"
           },
           "failed": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "unknown": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "cancelled": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
             "type": [
               "integer",

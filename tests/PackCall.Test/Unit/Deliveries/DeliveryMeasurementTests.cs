@@ -14,38 +14,42 @@ public sealed class DeliveryMeasurementTests
     [Theory]
     [InlineData(true, true, false, 1, Outcome.TerminalPathComplete)]
     [InlineData(false, true, false, 1, Outcome.TerminalPathComplete)]
-    [InlineData(true, false, false, 0, Outcome.StaleResult)]
-    [InlineData(true, true, true, 1, Outcome.Error)]
+    [InlineData(true, false, false, 1, Outcome.TerminalPathComplete)]
+    [InlineData(true, true, true, 1, Outcome.TerminalPathComplete)]
     public async Task CountsConfirmationsAndFullPathSeparately(bool accepted, bool applied, bool journalFails, int terminal, Outcome finished)
     {
         using var collector = Collector();
         var fixture = await Create(accepted);
         fixture.Deliveries.CompleteHandler = () => Task.FromResult(applied);
         fixture.Journal.Fail = journalFails;
-        if (journalFails) await Assert.ThrowsAsync<IOException>(() => fixture.Service.ProcessAsync(fixture.Delivery, default));
-        else await fixture.Service.ProcessAsync(fixture.Delivery, default);
+        // Ошибка журнала не отменяет сохранённый результат и не прерывает обработку.
+        await fixture.Service.ProcessAsync(fixture.Delivery, default);
         var window = collector.Close()!;
         Assert.Equal(terminal, Count(window, Event.TerminalApplied, accepted ? Outcome.Sent : Outcome.Failed));
         Assert.Equal(0, Count(window, Event.TerminalApplied, accepted ? Outcome.Failed : Outcome.Sent));
         Assert.Equal(1, Count(window, Event.ProcessingFinished, finished));
         Assert.Equal(1, Count(window, Event.ResultFinished, applied ? Outcome.Applied : Outcome.NotApplied));
-        Assert.Equal(journalFails ? 1 : 0, Count(window, Event.AfterTerminalApplied, Outcome.Error));
-        Assert.Equal(applied ? 1 : 0, window.Histograms.Keys.Count(k => k.Metric == (int)Operation.JournalAppend));
+        Assert.Equal(0, Count(window, Event.AfterTerminalApplied, Outcome.Error));
+        // При отказе TryComplete подтверждённый успех записывается как поздний: журнал всё равно выполняется.
+        Assert.Equal(journalFails && (applied || accepted) ? 1 : 0,
+            window.Counters.GetValueOrDefault(new((int)Event.JournalFinished, Outcome.Error, Purpose.Terminal))?.Delta ?? 0);
+        Assert.Equal(applied || accepted ? 1 : 0, window.Histograms.Keys.Count(k => k.Metric == (int)Operation.JournalAppend));
     }
 
     [Fact]
-    public async Task CancellationAfterTrueRetainsTerminalAndSkipsJournal()
+    public async Task CancellationAfterTrue_RetainsTerminalAndWritesJournalWithinBudget()
     {
         using var collector = Collector();
         using var cancellation = new CancellationTokenSource();
         var fixture = await Create(true);
         fixture.Deliveries.CompleteHandler = () => { cancellation.Cancel(); return Task.FromResult(true); };
-        await Assert.ThrowsAsync<OperationCanceledException>(() => fixture.Service.ProcessAsync(fixture.Delivery, cancellation.Token));
+        // Отмена закрепления после подтверждённого результата не отменяет запись в пределах срока.
+        await fixture.Service.ProcessAsync(fixture.Delivery, cancellation.Token);
         var window = collector.Close()!;
         Assert.Equal(1, Count(window, Event.TerminalApplied, Outcome.Sent));
-        Assert.Equal(1, Count(window, Event.AfterTerminalApplied, Outcome.Cancelled));
-        Assert.Equal(0, Count(window, Event.ProcessingFinished, Outcome.TerminalPathComplete));
-        Assert.Empty(fixture.Journal.Entries);
+        Assert.Equal(0, Count(window, Event.AfterTerminalApplied, Outcome.Cancelled));
+        Assert.Equal(1, Count(window, Event.ProcessingFinished, Outcome.TerminalPathComplete));
+        Assert.Single(fixture.Journal.Entries);
     }
 
     [Theory]
@@ -102,14 +106,22 @@ public sealed class DeliveryMeasurementTests
 
     [Theory]
     [InlineData(false)] [InlineData(true)]
-    public async Task UnknownPersistenceOutcomeDoesNotInventCommit(bool cancelled)
+    public async Task UnknownPersistenceOutcome_RereadsStateBeforeClaimingCommit(bool cancelled)
     {
         using var collector = Collector();
         var fixture = await Create(true);
         fixture.Deliveries.CompleteHandler = () => throw (cancelled ? new OperationCanceledException() : new IOException("unknown commit"));
-        await Assert.ThrowsAnyAsync<Exception>(() => fixture.Service.ProcessAsync(fixture.Delivery, default));
+        if (cancelled)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Service.ProcessAsync(fixture.Delivery, default));
+        }
+        else
+        {
+            // Перечитывание видит применённый terminal и не требует повторной записи.
+            await fixture.Service.ProcessAsync(fixture.Delivery, default);
+        }
         var window = collector.Close()!;
-        Assert.Equal(0, Count(window, Event.TerminalApplied, Outcome.Sent));
+        Assert.Equal(cancelled ? 0 : 1, Count(window, Event.TerminalApplied, Outcome.Sent));
         Assert.Equal(1, Count(window, Event.ResultFinished, cancelled ? Outcome.Cancelled : Outcome.Error));
     }
 
@@ -185,19 +197,21 @@ public sealed class DeliveryMeasurementTests
         if (recovery)
         {
             fixture.Delivery.SetCapturedForTest("previous-owner", DateTime.UtcNow.AddMinutes(-1));
-            await Assert.ThrowsAsync<IOException>(() => fixture.Service.ReleaseExpiredLocksAsync(default));
+            Assert.Equal(1, await fixture.Service.ReleaseExpiredLocksAsync(default));
         }
         else
         {
             fixture.Delivery.SetWaitingForTest(DateTime.UtcNow);
-            await Assert.ThrowsAsync<IOException>(() => fixture.Service.CaptureBatchAsync(10, "worker", TimeSpan.FromSeconds(90), default));
+            Assert.Single(await fixture.Service.CaptureBatchAsync(10, "worker", TimeSpan.FromSeconds(90), default));
         }
         var window = collector.Close()!;
         Assert.Equal(1, Count(window, recovery ? Event.RecoveryRows : Event.CaptureRows));
         Assert.Equal(1, Count(window, recovery ? Event.RecoveryCalls : Event.CaptureCalls));
         Assert.Equal(0, Count(window, Event.CaptureEmpty));
         Assert.Equal(1, window.Histograms[new((int)(recovery ? Operation.RecoveryStorage : Operation.CaptureStorage), Outcome.Success, Purpose.None)].Count);
-        Assert.Equal(1, window.Histograms[new((int)(recovery ? Operation.RecoveryTotal : Operation.CaptureTotal), Outcome.Error, Purpose.None)].Count);
+        // Журнал независим: ошибка записи видна в метриках, но захват и восстановление успешны.
+        Assert.Equal(1, window.Histograms[new((int)(recovery ? Operation.RecoveryTotal : Operation.CaptureTotal), Outcome.Success, Purpose.None)].Count);
+        Assert.Equal(1, window.Counters[new((int)Event.JournalFinished, Outcome.Error, recovery ? Purpose.Recovery : Purpose.Capture)].Delta);
     }
     private static long Count(MeasurementWindow window, Event metric, Outcome outcome = Outcome.Success) =>
         window.Counters.GetValueOrDefault(new((int)metric, outcome, Purpose.None))?.Delta ?? 0;

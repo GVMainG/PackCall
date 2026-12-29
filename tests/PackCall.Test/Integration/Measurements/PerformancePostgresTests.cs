@@ -31,7 +31,8 @@ public class PerformancePostgresTests : PostgresTestBase
         await expire.ExecuteNonQueryAsync();
         var service = new DeliveryProcessingService(scope.ServiceProvider.GetRequiredService<IDeliveryRepository>(),
             scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender, new FailingRecoveryJournal());
-        await Assert.ThrowsAsync<IOException>(() => service.ReleaseExpiredLocksAsync(default));
+        // Журнал независим: ошибка записи не отменяет сохранённое восстановление.
+        Assert.Equal(1, await service.ReleaseExpiredLocksAsync(default));
         Assert.Equal(DeliveryStatus.Waiting, (await ReadDelivery(delivery.Id)).DeliveryStatus);
         var window = measurements.Close()!;
         Assert.Equal(1, window.Counters[new((int)Event.RecoveryRows, Outcome.Success, Purpose.None)].Delta);
@@ -41,6 +42,8 @@ public class PerformancePostgresTests : PostgresTestBase
     private sealed class FailingRecoveryJournal : IDeliveryStatusJournal
     {
         public Task AppendAsync(StatusChangeEntry entry, CancellationToken ct) => throw new IOException("injected_recovery_journal_failure");
+        public Task AppendBatchAsync(IReadOnlyList<StatusChangeEntry> entries, CancellationToken ct) =>
+            throw new IOException("injected_recovery_journal_failure");
     }
 
     [PostgresTheory]
@@ -84,27 +87,30 @@ public class PerformancePostgresTests : PostgresTestBase
         if (scenario is "stale" or "unknown_commit")
         {
             completion.MustHaveHappenedOnceExactly();
-            A.CallTo(() => repository.TryCompleteAsync(delivery, capturedOwner, capturedExpiry, processingToken)).MustHaveHappenedOnceExactly();
+            // Фиксация использует независимый срок записи, а не токен закрепления.
+            A.CallTo(() => repository.TryCompleteAsync(delivery, capturedOwner, capturedExpiry, A<CancellationToken>._)).MustHaveHappenedOnceExactly();
         }
         var window = collector.Close()!;
         long Count(Event metric, Outcome outcome) => window.Counters.GetValueOrDefault(new((int)metric, outcome, Purpose.None))?.Delta ?? 0;
-        var committed = scenario is "accepted" or "rejected" or "journal_error" or "unknown_commit";
-        var confirmed = committed && scenario != "unknown_commit";
+        // Устаревшее закрепление с подтверждённым успехом применяется как поздний успех.
+        var committed = scenario is not "timeout";
+        // Перечитывание состояния подтверждает и потерянный ответ фиксации: коммит уже применён.
+        var confirmed = committed;
         var stored = await ReadDelivery(delivery.Id);
         Assert.Equal(committed ? scenario == "rejected" ? DeliveryStatus.Failed : DeliveryStatus.Sent : DeliveryStatus.InProgress, stored.DeliveryStatus);
         Assert.Equal(confirmed && scenario != "rejected" ? 1 : 0, Count(Event.TerminalApplied, Outcome.Sent));
         Assert.Equal(confirmed && scenario == "rejected" ? 1 : 0, Count(Event.TerminalApplied, Outcome.Failed));
-        Assert.Equal(scenario is "accepted" or "rejected" ? 1 : 0, Count(Event.ProcessingFinished, Outcome.TerminalPathComplete));
-        Assert.Equal(scenario == "journal_error" ? 1 : 0, Count(Event.AfterTerminalApplied, Outcome.Error));
+        Assert.Equal(committed ? 1 : 0, Count(Event.ProcessingFinished, Outcome.TerminalPathComplete));
+        Assert.Equal(0, Count(Event.AfterTerminalApplied, Outcome.Error));
+        Assert.Equal(scenario == "journal_error" ? 1 : 0,
+            window.Counters.GetValueOrDefault(new((int)Event.JournalFinished, Outcome.Error, Purpose.Terminal))?.Delta ?? 0);
         if (scenario == "journal_error")
         {
             using var history = JsonDocument.Parse(await Journal(delivery.Id));
             Assert.DoesNotContain(history.RootElement.EnumerateArray(), entry =>
                 (DeliveryStatus)entry.GetProperty("new_status").GetInt32() is DeliveryStatus.Sent or DeliveryStatus.Failed);
         }
-        if (scenario == "unknown_commit") Assert.Equal("injected_lost_acknowledgement", Assert.IsType<IOException>(exception).Message);
-        else if (scenario == "journal_error") Assert.Equal("injected_terminal_journal_failure", Assert.IsType<IOException>(exception).Message);
-        else if (scenario == "timeout") Assert.NotNull(exception);
+        if (scenario == "timeout") Assert.NotNull(exception);
         else Assert.Null(exception);
     }
 
@@ -113,5 +119,8 @@ public class PerformancePostgresTests : PostgresTestBase
         public Task AppendAsync(StatusChangeEntry entry, CancellationToken ct) =>
             entry.NewStatus is DeliveryStatus.Sent or DeliveryStatus.Failed
                 ? throw new IOException("injected_terminal_journal_failure") : inner.AppendAsync(entry, ct);
+
+        public Task AppendBatchAsync(IReadOnlyList<StatusChangeEntry> entries, CancellationToken ct) =>
+            inner.AppendBatchAsync(entries, ct);
     }
 }

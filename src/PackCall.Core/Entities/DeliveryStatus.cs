@@ -12,7 +12,11 @@ public enum DeliveryStatus
     /// <summary>Доставка захвачена воркером под аренду и отправляется оператору канала.</summary>
     InProgress = 1,
     /// <summary>Провайдер подтвердил приём сообщения.</summary>
-    Sent = 2
+    Sent = 2,
+    /// <summary>Конечное состояние: лимит неопределённых исходов исчерпан, автоматические повторы прекращены.</summary>
+    Unknown = 3,
+    /// <summary>Конечное состояние: доставка отменена без отправки.</summary>
+    Cancelled = 4
 }
 
 /// <summary>
@@ -22,7 +26,7 @@ public static class DeliveryStatusTransitions
 {
     private static readonly ReadOnlySet<DeliveryStatus> WaitingTargets = [DeliveryStatus.InProgress];
     private static readonly ReadOnlySet<DeliveryStatus> InProgressTargets =
-        [DeliveryStatus.Sent, DeliveryStatus.Failed, DeliveryStatus.Waiting];
+        [DeliveryStatus.Sent, DeliveryStatus.Failed, DeliveryStatus.Waiting, DeliveryStatus.Unknown];
 
     /// <summary>Проверяет, допустим ли переход между статусами доставки.</summary>
     public static bool CanTransition(DeliveryStatus from, DeliveryStatus to) =>

@@ -198,6 +198,12 @@ namespace PackCall.Infrastructure.Migrations
                         .HasColumnType("character varying(255)")
                         .HasColumnName("address_snapshot");
 
+                    b.Property<int>("AttemptCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("attempt_count");
+
                     b.Property<Guid>("CampaignId")
                         .HasColumnType("uuid")
                         .HasColumnName("campaign_id");
@@ -228,10 +234,32 @@ namespace PackCall.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("lock_expires_at");
 
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at");
+
                     b.Property<string>("Operator")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("operator");
+
+                    b.Property<int>("OutcomeCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("outcome_count");
+
+                    b.Property<int>("TransitionCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("transition_count");
+
+                    b.Property<int>("UnknownCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("unknown_count");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -277,6 +305,10 @@ namespace PackCall.Infrastructure.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<int?>("AttemptNo")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempt_no");
+
                     b.Property<Guid>("CampaignId")
                         .HasColumnType("uuid")
                         .HasColumnName("campaign_id");
@@ -301,6 +333,10 @@ namespace PackCall.Infrastructure.Migrations
                     b.Property<int>("PreviousStatus")
                         .HasColumnType("integer")
                         .HasColumnName("previous_status");
+
+                    b.Property<int?>("TransitionNo")
+                        .HasColumnType("integer")
+                        .HasColumnName("transition_no");
 
                     b.Property<string>("WorkerId")
                         .HasMaxLength(255)
@@ -330,6 +366,22 @@ namespace PackCall.Infrastructure.Migrations
                     b.HasKey("environment");
 
                     b.ToTable("packcall_environment", (string)null);
+                });
+
+            modelBuilder.Entity("PackCallRestorationState", b =>
+                {
+                    b.Property<int>("id")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("pending")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("updated_at")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("id");
+
+                    b.ToTable("packcall_restoration_state", (string)null);
                 });
 
             modelBuilder.Entity("TelegramBotQuota", b =>

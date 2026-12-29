@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Core.Hosting;
@@ -19,13 +20,19 @@ try
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     builder.Services.AddDeliveryProcessing();
     await builder.Services.AddWorkerOperatorsAsync(builder.Configuration, environment);
-    builder.Services.AddSchemaGate(environment);
+    var workerOptions = new DeliveryWorkerOptions();
+    builder.Configuration.GetSection(DeliveryWorkerOptions.SectionName).Bind(workerOptions);
+    builder.Services.AddSchemaGate(environment, workerOptions.DbWaitTimeout);
+    builder.Services.AddSingleton<DbAvailabilityGate>();
     builder.Services.AddHostedService<WorkerReadinessGate>();
     builder.Services.AddPerformanceMeasurement(builder.Configuration, "worker", workerId);
     builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(30));
     builder.Services.AddOptions<DeliveryWorkerOptions>()
         .Bind(builder.Configuration.GetSection(DeliveryWorkerOptions.SectionName))
         .Validate(options => options.IsValid(), "Некорректные параметры DeliveryWorker.").ValidateOnStart();
+    builder.Services.AddOptions<DeliveryRetryOptions>()
+        .Bind(builder.Configuration.GetSection(DeliveryRetryOptions.SectionName))
+        .Validate(options => options.IsValid(), "Некорректные параметры DeliveryRetry.").ValidateOnStart();
     builder.Services.AddHostedService<DeliveryWorker>();
     await builder.Build().RunAsync();
     return 0;

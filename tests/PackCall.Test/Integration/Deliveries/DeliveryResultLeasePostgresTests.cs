@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -72,6 +73,9 @@ public class DeliveryResultLeasePostgresTests : PostgresTestBase
             await nextScope.ServiceProvider.GetRequiredService<AppDbContext>().Database
                 .ExecuteSqlInterpolatedAsync($"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {old.Id}");
             Assert.Single(await nextRepository.ReleaseExpiredLocksAsync(CancellationToken.None));
+            // Политика повторов назначает задержку после зарегистрированной попытки; сдвигаем её для повторного захвата.
+            await nextScope.ServiceProvider.GetRequiredService<AppDbContext>().Database
+                .ExecuteSqlInterpolatedAsync($"UPDATE deliveries SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE id = {old.Id}");
             if (state != "waiting")
             {
                 next = Assert.Single(await nextRepository.CaptureBatchAsync(1, sameWorker ? "worker-A" : "worker-B", TimeSpan.FromMinutes(2), CancellationToken.None));
@@ -91,14 +95,34 @@ public class DeliveryResultLeasePostgresTests : PostgresTestBase
         release.SetResult(Result(success));
         await late.WaitAsync(Timeout);
         await oldScope.ServiceProvider.GetRequiredService<AppDbContext>().SaveChangesAsync();
-        Assert.Equal(before, Snapshot(await ReadDelivery(old.Id)));
-        Assert.Equal(history, await Journal(old.Id));
+        if (success)
+        {
+            // Проверенный поздний успех применяется без действующего закрепления.
+            Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(old.Id)).DeliveryStatus);
+            using var journalNow = JsonDocument.Parse(await Journal(old.Id));
+            Assert.Contains(journalNow.RootElement.EnumerateArray(), entry =>
+                entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Sent);
+        }
+        else
+        {
+            // Устаревший отказ не меняет ни строку, ни журнал.
+            Assert.Equal(before, Snapshot(await ReadDelivery(old.Id)));
+            Assert.Equal(history, await Journal(old.Id));
+        }
         if (state == "captured")
         {
-            _sender.AsyncHandler = null;
-            _sender.Handler = _ => SendResult.Success();
-            await nextService.ProcessAsync(next!, CancellationToken.None);
-            Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(old.Id)).DeliveryStatus);
+            if (success)
+            {
+                // Поздний успех уже завершил доставку и кампанию: повторная обработка не выполняется.
+                Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(old.Id)).DeliveryStatus);
+            }
+            else
+            {
+                _sender.AsyncHandler = null;
+                _sender.Handler = _ => SendResult.Success();
+                await nextService.ProcessAsync(next!, CancellationToken.None);
+                Assert.Equal(DeliveryStatus.Sent, (await ReadDelivery(old.Id)).DeliveryStatus);
+            }
         }
     }
     [PostgresTheory]
@@ -120,7 +144,7 @@ public class DeliveryResultLeasePostgresTests : PostgresTestBase
         var captured = Assert.Single(await repository.CaptureBatchAsync(1, "worker-A", TimeSpan.FromMinutes(2), CancellationToken.None));
         var tracked = Assert.IsType<Delivery>(await repository.Get(captured.Id, CancellationToken.None));
         Assert.Equal(EntityState.Unchanged, context.Entry(tracked).State);
-        var before = Snapshot(tracked);
+        var before = SnapshotExceptUpdatedAt(tracked);
         var history = await Journal(tracked.Id, observer);
 
         if (cancelBlocked)
@@ -144,7 +168,13 @@ public class DeliveryResultLeasePostgresTests : PostgresTestBase
             await using var constraint = new NpgsqlCommand(
                 "ALTER TABLE deliveries ADD CONSTRAINT reject_terminal CHECK (delivery_status <> 2)", blocker);
             await constraint.ExecuteNonQueryAsync();
-            var error = await Assert.ThrowsAsync<PostgresException>(() => service.ProcessAsync(tracked, CancellationToken.None).WaitAsync(Timeout));
+            // Повтор записи из памяти ограничен коротким сроком: ошибка фиксации доходит до вызывающего.
+            var retryService = new DeliveryProcessingService(repository,
+                scope.ServiceProvider.GetRequiredService<ICampaignRepository>(),
+                (_, _) => _sender,
+                scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>(),
+                persistRetryTimeout: TimeSpan.FromSeconds(2));
+            var error = await Assert.ThrowsAsync<PostgresException>(() => retryService.ProcessAsync(tracked, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10)));
             Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
             // Убираем причину ошибки до SaveChanges: оставшийся tracked-снимок теперь
             // смог бы записать ложный terminal и сделать проверку красной.
@@ -153,9 +183,10 @@ public class DeliveryResultLeasePostgresTests : PostgresTestBase
         }
 
         await context.SaveChangesAsync(CancellationToken.None);
-        Assert.Equal(before, Snapshot(await ReadDelivery(tracked.Id)));
+        Assert.Equal(before, SnapshotExceptUpdatedAt(await ReadDelivery(tracked.Id)));
         Assert.Equal(history, await Journal(tracked.Id));
-        Assert.Equal(EntityState.Detached, context.Entry(tracked).State);
+        // Отмена может наступить на регистрации до TryComplete: сущность не изменена и не сохранит ложный terminal.
+        Assert.True(context.Entry(tracked).State is EntityState.Detached or EntityState.Unchanged);
     }
 
     [PostgresFact]

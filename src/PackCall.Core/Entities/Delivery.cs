@@ -38,10 +38,46 @@ public sealed class Delivery
     /// </summary>
     public DateTime? LockExpiresAt { get; private set; }
 
+    /// <summary>
+    /// Число зарегистрированных попыток отправки; номер последней попытки.
+    /// </summary>
+    public int AttemptCount { get; private set; }
+
+    /// <summary>
+    /// Число неопределённых исходов, расходующих лимит автоматических повторов.
+    /// </summary>
+    public int UnknownCount { get; private set; }
+
+    /// <summary>
+    /// Время следующей попытки после неопределённого исхода; null — повтор не назначен.
+    /// </summary>
+    public DateTime? NextAttemptAt { get; private set; }
+
+    /// <summary>
+    /// Число зафиксированных смен состояния; с ним сверяются номера переходов журнала.
+    /// </summary>
+    public int TransitionCount { get; private set; }
+
+    /// <summary>
+    /// Число попыток с зафиксированным исходом; восстановление сверяет его с числом регистраций.
+    /// </summary>
+    public int OutcomeCount { get; private set; }
+
     public Campaign Campaign { get; private set; } = null!;
     public Contact Contact { get; private set; } = null!;
 
     private Delivery() { }
+
+    /// <summary>
+    /// Фиксирует номер зарегистрированной попытки перед вызовом оператора.
+    /// Допустим следующий по порядку номер либо тот же номер при повторной регистрации того же закрепления.
+    /// </summary>
+    public void RegisterAttempt(int attemptNo)
+    {
+        if (attemptNo != AttemptCount + 1 && attemptNo != AttemptCount)
+            throw new ArgumentOutOfRangeException(nameof(attemptNo), "Номер попытки должен быть следующим по порядку.");
+        AttemptCount = attemptNo;
+    }
 
     #region Смена статусов
 
@@ -57,6 +93,11 @@ public sealed class Delivery
     public void StatusFromInProgressToFailed(DateTime now) => Complete(DeliveryStatus.Failed, now);
 
     /// <summary>
+    /// Переводит доставку в конечный статус "Исход неизвестен" после исчерпания лимита неопределённых исходов.
+    /// </summary>
+    public void StatusFromInProgressToUnknown(DateTime now) => Complete(DeliveryStatus.Unknown, now);
+
+    /// <summary>
     /// Переводит доставку в конечный статус, очищая закрепление; бросает InvalidStatusTransitionException при запрете.
     /// </summary>
     private void Complete(DeliveryStatus target, DateTime now)
@@ -69,6 +110,7 @@ public sealed class Delivery
         WorkerId = null;
         LockExpiresAt = null;
         DeliveryStatus = target;
+        TransitionCount++;
     }
 
     #endregion Смена статусов
