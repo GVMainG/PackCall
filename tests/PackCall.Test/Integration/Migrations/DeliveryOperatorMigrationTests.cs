@@ -66,16 +66,33 @@ public sealed class DeliveryOperatorMigrationTests : IAsyncLifetime
         await migrator.MigrateAsync(Candidate);
 
         Assert.Equal(Candidate, (await db.Database.GetAppliedMigrationsAsync()).Last());
-        var deliveries = await db.Deliveries.AsNoTracking().OrderBy(delivery => delivery.Id).ToArrayAsync();
-        Assert.Equal(3, deliveries.Length);
+        // Чтение через SQL: текущая модель содержит колонки более поздних миграций, которых в этой схеме ещё нет.
+        var deliveries = new List<(string? Operator, string? Address, int Status, string? Worker, DateTime? LockExpires, DateTime? Completed)>();
+        await using (var connection = new NpgsqlConnection(ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(
+                "SELECT operator, address_snapshot, delivery_status, worker_id, lock_expires_at, completed_at FROM deliveries ORDER BY id",
+                connection);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                deliveries.Add((
+                    reader.IsDBNull(0) ? null : reader.GetString(0),
+                    reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.GetInt32(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3),
+                    reader.IsDBNull(4) ? null : reader.GetDateTime(4),
+                    reader.IsDBNull(5) ? null : reader.GetDateTime(5)));
+        }
+        Assert.Equal(3, deliveries.Count);
         // Без backfill старых строк: legacy NULL-маршрут сохраняется.
         Assert.All(deliveries, delivery => Assert.Null(delivery.Operator));
         Assert.Equal(new[] { "user@example.test", "other@example.test", "user@example.test" },
-            deliveries.Select(delivery => delivery.AddressSnapshot));
-        Assert.Equal(new[] { 0, 1, 2 }, deliveries.Select(delivery => (int)delivery.DeliveryStatus));
-        Assert.Equal("worker", deliveries[1].WorkerId);
-        Assert.Equal(new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc), deliveries[1].LockExpiresAt);
-        Assert.Equal(new DateTime(2026, 4, 1, 0, 0, 0, DateTimeKind.Utc), deliveries[2].CompletedAt);
+            deliveries.Select(delivery => delivery.Address));
+        Assert.Equal(new[] { 0, 1, 2 }, deliveries.Select(delivery => delivery.Status));
+        Assert.Equal("worker", deliveries[1].Worker);
+        Assert.Equal(new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc), deliveries[1].LockExpires);
+        Assert.Equal(new DateTime(2026, 4, 1, 0, 0, 0, DateTimeKind.Utc), deliveries[2].Completed);
         Assert.Equal(1L, await SqlAsync("SELECT count(*) FROM delivery_status_journal WHERE new_status = 2"));
         Assert.Equal("character varying|64|YES", await SqlAsync("""
             SELECT data_type || '|' || character_maximum_length || '|' || is_nullable

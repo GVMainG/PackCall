@@ -90,9 +90,9 @@ public class ApiControllerTests
         await _campaigns.Create(campaign, default);
         await _campaigns.Create(other, default);
 
-        await AssertStatistics(campaign, new(0, 0, 0, 0, 0));
+        await AssertStatistics(campaign, new(0, 0, 0, 0, 0, 0, 0));
         AddDelivery(campaign, (DeliveryStatus)99);
-        await AssertStatistics(campaign, new(1, 0, 0, 0, 0));
+        await AssertStatistics(campaign, new(1, 0, 0, 0, 0, 0, 0));
 
         AddDelivery(other, DeliveryStatus.Waiting);
         AddDelivery(campaign, DeliveryStatus.Waiting);
@@ -100,9 +100,11 @@ public class ApiControllerTests
         AddDelivery(other, DeliveryStatus.Failed);
         for (var i = 0; i < 3; i++) AddDelivery(campaign, DeliveryStatus.Sent);
         for (var i = 0; i < 4; i++) AddDelivery(campaign, DeliveryStatus.Failed);
+        AddDelivery(campaign, DeliveryStatus.Unknown);
+        AddDelivery(campaign, DeliveryStatus.Cancelled);
 
-        await AssertStatistics(campaign, new(11, 1, 2, 3, 4));
-        await AssertStatistics(other, new(2, 1, 0, 0, 1));
+        await AssertStatistics(campaign, new(13, 1, 2, 3, 4, 1, 1));
+        await AssertStatistics(other, new(2, 1, 0, 0, 1, 0, 0));
     }
 
     [Fact]
@@ -119,7 +121,7 @@ public class ApiControllerTests
             AddDelivery(campaign, DeliveryStatus.Failed);
         }
 
-        await AssertStatistics(campaign, new(4096, 1024, 1024, 1024, 1024));
+        await AssertStatistics(campaign, new(4096, 1024, 1024, 1024, 1024, 0, 0));
     }
 
     private void AddDelivery(Campaign campaign, DeliveryStatus status)
@@ -144,7 +146,8 @@ public class ApiControllerTests
         (string Name, int Count)[] counts =
         [
             ("total", expected.Total), ("waiting", expected.Waiting), ("inProgress", expected.InProgress),
-            ("sent", expected.Sent), ("failed", expected.Failed)
+            ("sent", expected.Sent), ("failed", expected.Failed),
+            ("unknown", expected.Unknown), ("cancelled", expected.Cancelled)
         ];
         Assert.Equal(counts, properties.Select(field => (field.Name, field.Value.GetInt32())).ToArray());
         Assert.Equal(expected.Total, response.Formation.CreatedDeliveryCount);

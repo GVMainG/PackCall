@@ -200,6 +200,10 @@ diff против прежнего baseline зафиксирован в Verifica
 `/api/contacts/import` (tag Contacts) и схемы `ImportContactsRequest`, `ImportContactRequest`,
 `ImportChannelRequest`, `ImportContactsResponse`, `ImportSkippedRecordResponse`;
 остальные пути и схемы не изменились, изменение не breaking.
+На этапе 3.1 (#148) baseline сверен с живым `/openapi/v1.json` тестового хоста и дополнен
+полями `unknown` и `cancelled` схемы `DeliveryStatisticsResponse`. Контракт доставки добавляет
+статусы `Unknown` (3) и `Cancelled` (4). Изменение breaking для клиентов, знающих только прежние четыре статуса.
+Клиенты читают новые статусы до включения порождающего их поведения повторов.
 
 ## Известные ограничения baseline
 

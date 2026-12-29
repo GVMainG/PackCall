@@ -55,7 +55,7 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         if (campaign is null)
             return null;
 
-        var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0)
+        var counts = _deliveries is null ? new DeliveryStatusCounts(0, 0, 0, 0, 0, 0, 0)
             : _deliveries.CountStatuses(id);
         var (contacts, channels) = _snapshots.GetValueOrDefault(id);
         var reach = _deliveries is null ? 0
@@ -369,7 +369,9 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
             counts.GetValueOrDefault(DeliveryStatus.Waiting),
             counts.GetValueOrDefault(DeliveryStatus.InProgress),
             counts.GetValueOrDefault(DeliveryStatus.Sent),
-            counts.GetValueOrDefault(DeliveryStatus.Failed));
+            counts.GetValueOrDefault(DeliveryStatus.Failed),
+            counts.GetValueOrDefault(DeliveryStatus.Unknown),
+            counts.GetValueOrDefault(DeliveryStatus.Cancelled));
     }
 
     public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(

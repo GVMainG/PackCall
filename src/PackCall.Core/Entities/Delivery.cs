@@ -38,6 +38,26 @@ public sealed class Delivery
     /// </summary>
     public DateTime? LockExpiresAt { get; private set; }
 
+    /// <summary>
+    /// Число зарегистрированных попыток отправки; номер последней попытки.
+    /// </summary>
+    public int AttemptCount { get; private set; }
+
+    /// <summary>
+    /// Число неопределённых исходов, расходующих лимит автоматических повторов.
+    /// </summary>
+    public int UnknownCount { get; private set; }
+
+    /// <summary>
+    /// Время следующей попытки после неопределённого исхода; null — повтор не назначен.
+    /// </summary>
+    public DateTime? NextAttemptAt { get; private set; }
+
+    /// <summary>
+    /// Число зафиксированных смен состояния; с ним сверяются номера переходов журнала.
+    /// </summary>
+    public int TransitionCount { get; private set; }
+
     public Campaign Campaign { get; private set; } = null!;
     public Contact Contact { get; private set; } = null!;
 

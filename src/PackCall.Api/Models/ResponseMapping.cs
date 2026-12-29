@@ -30,7 +30,8 @@ internal static class ResponseMapping
 
     /// <summary>Преобразует счётчики доставок по статусам в модель ответа.</summary>
     public static DeliveryStatisticsResponse ToResponse(this DeliveryStatusCounts counts) => new(
-        counts.Total, counts.Waiting, counts.InProgress, counts.Sent, counts.Failed);
+        counts.Total, counts.Waiting, counts.InProgress, counts.Sent, counts.Failed,
+        counts.Unknown, counts.Cancelled);
 
     /// <summary>Преобразует страницу результатов в модель ответа, вычисляя общее число страниц.</summary>
     public static PageResponse<TResponse> ToResponse<TEntity, TResponse>(

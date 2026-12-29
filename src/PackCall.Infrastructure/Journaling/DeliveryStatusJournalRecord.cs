@@ -21,6 +21,12 @@ internal sealed class DeliveryStatusJournalRecord
     public DateTime OccurredAt { get; private set; }
     public string? OperatorResult { get; private set; }
 
+    /// <summary>Номер перехода доставки; null у записей до введения нумерации.</summary>
+    public int? TransitionNo { get; private set; }
+
+    /// <summary>Номер попытки, к которой относится запись; null у записей без попытки.</summary>
+    public int? AttemptNo { get; private set; }
+
     /// <summary>Создаёт запись журнала из доменной записи о смене статуса.</summary>
     public static DeliveryStatusJournalRecord FromEntry(StatusChangeEntry entry)
     {

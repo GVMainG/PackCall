@@ -115,6 +115,10 @@ namespace PackCall.Infrastructure
                 entity.Property(e => e.CompletedAt).HasColumnName("completed_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.WorkerId).HasColumnName("worker_id").HasMaxLength(255);
                 entity.Property(e => e.LockExpiresAt).HasColumnName("lock_expires_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.AttemptCount).HasColumnName("attempt_count").HasDefaultValue(0);
+                entity.Property(e => e.UnknownCount).HasColumnName("unknown_count").HasDefaultValue(0);
+                entity.Property(e => e.NextAttemptAt).HasColumnName("next_attempt_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.TransitionCount).HasColumnName("transition_count").HasDefaultValue(0);
                 entity.HasOne(e => e.Campaign).WithMany(c => c.Deliveries).HasForeignKey(e => e.CampaignId).HasConstraintName("fk_deliveries_campaigns").OnDelete(DeleteBehavior.Cascade);
                 entity.HasOne(e => e.Contact).WithMany(r => r.Deliveries).HasForeignKey(e => e.ContactId).HasConstraintName("fk_deliveries_contacts").OnDelete(DeleteBehavior.Cascade);
                 entity.HasIndex(e => new { e.CampaignId, e.ContactId, e.Channel }).HasDatabaseName("ix_deliveries_campaign_contact_channel").IsUnique();
@@ -136,6 +140,8 @@ namespace PackCall.Infrastructure
                 entity.Property(e => e.WorkerId).HasColumnName("worker_id").HasMaxLength(255);
                 entity.Property(e => e.OccurredAt).HasColumnName("occurred_at").HasColumnType("timestamp with time zone").IsRequired();
                 entity.Property(e => e.OperatorResult).HasColumnName("operator_result").HasMaxLength(1000);
+                entity.Property(e => e.TransitionNo).HasColumnName("transition_no");
+                entity.Property(e => e.AttemptNo).HasColumnName("attempt_no");
                 entity.HasIndex(e => new { e.CampaignId, e.OccurredAt })
                     .HasDatabaseName("ix_delivery_status_journal_campaign_occurred_at");
                 entity.HasIndex(e => new { e.DeliveryId, e.OccurredAt })
