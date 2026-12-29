@@ -1386,6 +1386,7 @@ async def main():
 
         # --- S30 окружение и одно окно подтверждения: охват 2 из 3 (#147) ---
         async def s30():
+            mark = len(requests_log)
             await goto("#/campaigns")
             await wait_text("#environment-badge", "Окружение: test")
             for channels in (
@@ -1410,7 +1411,8 @@ async def main():
             await wait_text("#picked-count", "Выбрано контактов: 3")
             # Enter в поиске не отправляет форму черновика.
             assert await current_hash() == "#/campaigns/new"
-            assert not any(r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns" for r in requests_log)
+            assert not any(r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns"
+                           for r in requests_log[mark:])
             await page.click("#save-draft")
             await wait_text(".page-head h1", "Охват 2 из 3")
             cid = UUID_RE.search(await current_hash()).group(0)
@@ -1424,7 +1426,7 @@ async def main():
             await page.locator("dialog button", has_text="Отмена").click()
             await asyncio.sleep(0.3)
             assert not any(r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns/" + cid + "/start"
-                           for r in requests_log)
+                           for r in requests_log[mark:])
             assert (await page.locator(".page-head .tag").text_content()).strip() == "Черновик"
             # Одно подтверждение запускает одну кампанию.
             await page.click("#start-campaign")
