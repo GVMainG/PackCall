@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using PackCall.Core;
 using PackCall.Core.Entities;
+using PackCall.Infrastructure.Hosting;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 
@@ -9,7 +11,7 @@ namespace PackCall.Infrastructure.Repositories;
 /// <summary>Реализует хранилище доставок в PostgreSQL: захват, возврат и фиксацию результата между воркерами.</summary>
 public sealed class DeliveryRepository(
     AppDbContext dbContext, IDbContextFactory<AppDbContext> contextFactory, IOperatorCatalog catalog,
-    IChannelOperatorAvailability availability) : IDeliveryRepository
+    IChannelOperatorAvailability availability, IOptions<DeliveryRetryOptions> retry) : IDeliveryRepository
 {
     /// <inheritdoc/>
     public async Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct)
@@ -100,6 +102,7 @@ public sealed class DeliveryRepository(
                                WHERE r.channel = delivery.channel AND r.name = delivery.operator)))
                       AND delivery.address_snapshot IS NOT NULL
                       AND btrim(delivery.address_snapshot, U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') <> ''
+                      AND (delivery.next_attempt_at IS NULL OR delivery.next_attempt_at <= clock_timestamp())
                     ORDER BY delivery.id
                     LIMIT {{batchSize}}
                     FOR UPDATE OF delivery SKIP LOCKED
@@ -180,8 +183,15 @@ public sealed class DeliveryRepository(
     {
         var waiting = (int)DeliveryStatus.Waiting;
         var inProgress = (int)DeliveryStatus.InProgress;
+        var unknown = (int)DeliveryStatus.Unknown;
+        var policy = retry.Value;
+        var maxUnknown = policy.MaxUnknownOutcomes;
+        var firstDelay = policy.FirstDelay.TotalSeconds;
+        var secondDelay = policy.SecondDelay.TotalSeconds;
+        var jitter = policy.Jitter.TotalSeconds;
 
         // При восстановлении проверяем срок повторно после блокировки строки.
+        // Зарегистрированная попытка без исхода расходует неопределённость; лимит даёт конечный Unknown.
         return await dbContext.Deliveries
             .FromSqlInterpolated($$"""
                 WITH locked AS MATERIALIZED (
@@ -191,12 +201,22 @@ public sealed class DeliveryRepository(
                 ),
                 updated AS (
                     UPDATE deliveries AS delivery
-                    SET delivery_status = {{waiting}},
+                    SET delivery_status = CASE WHEN delivery.attempt_count > delivery.outcome_count
+                            AND delivery.unknown_count + 1 >= {{maxUnknown}}
+                        THEN {{unknown}} ELSE {{waiting}} END,
                         worker_id = NULL,
                         lock_expires_at = NULL,
                         unknown_count = delivery.unknown_count +
                             CASE WHEN delivery.attempt_count > delivery.outcome_count THEN 1 ELSE 0 END,
                         outcome_count = GREATEST(delivery.outcome_count, delivery.attempt_count),
+                        completed_at = CASE WHEN delivery.attempt_count > delivery.outcome_count
+                                AND delivery.unknown_count + 1 >= {{maxUnknown}}
+                            THEN clock_timestamp() ELSE delivery.completed_at END,
+                        next_attempt_at = CASE WHEN delivery.attempt_count <= delivery.outcome_count
+                                OR delivery.unknown_count + 1 >= {{maxUnknown}}
+                            THEN NULL
+                            ELSE clock_timestamp() + (CASE WHEN delivery.unknown_count = 0
+                                THEN {{firstDelay}} ELSE {{secondDelay}} END + random() * {{jitter}}) * interval '1 second' END,
                         updated_at = clock_timestamp()
                     FROM locked
                     WHERE delivery.id = locked.id AND locked.delivery_status = {{inProgress}}
@@ -208,6 +228,46 @@ public sealed class DeliveryRepository(
                 """)
             .AsNoTracking()
             .ToListAsync(ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<Delivery?> TryRecordUncertainRejectionAsync(
+        Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct)
+    {
+        var inProgress = (int)DeliveryStatus.InProgress;
+        var waiting = (int)DeliveryStatus.Waiting;
+        var unknown = (int)DeliveryStatus.Unknown;
+        var policy = retry.Value;
+        var maxUnknown = policy.MaxUnknownOutcomes;
+        var secondDelay = policy.SecondDelay.TotalSeconds;
+        var jitter = policy.Jitter.TotalSeconds;
+        // Отказ не доказывает провал прежней неопределённой попытки: повтор в пределах лимита.
+        var updated = await dbContext.Deliveries
+            .FromSqlInterpolated($$"""
+                WITH locked AS MATERIALIZED (
+                    SELECT id, lock_expires_at FROM deliveries WHERE id = {{deliveryId}} FOR UPDATE
+                )
+                UPDATE deliveries AS delivery
+                SET unknown_count = delivery.unknown_count + 1,
+                    outcome_count = delivery.outcome_count + 1,
+                    delivery_status = CASE WHEN delivery.unknown_count + 1 >= {{maxUnknown}}
+                        THEN {{unknown}} ELSE {{waiting}} END,
+                    completed_at = CASE WHEN delivery.unknown_count + 1 >= {{maxUnknown}}
+                        THEN clock_timestamp() ELSE delivery.completed_at END,
+                    worker_id = NULL, lock_expires_at = NULL,
+                    next_attempt_at = CASE WHEN delivery.unknown_count + 1 >= {{maxUnknown}}
+                        THEN NULL
+                        ELSE clock_timestamp() + ({{secondDelay}} + random() * {{jitter}}) * interval '1 second' END,
+                    updated_at = clock_timestamp()
+                FROM locked
+                WHERE delivery.id = locked.id AND delivery.delivery_status = {{inProgress}}
+                  AND delivery.worker_id = {{workerId}} AND delivery.lock_expires_at = {{lockExpiresAt}}
+                  AND locked.lock_expires_at > clock_timestamp()
+                RETURNING delivery.*
+                """)
+            .AsNoTracking()
+            .ToListAsync(ct);
+        return updated.SingleOrDefault();
     }
 
     /// <inheritdoc/>

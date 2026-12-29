@@ -214,4 +214,40 @@ public class DeliveryProcessingServiceTests
         Assert.Equal(0, await _service.ReleaseExpiredLocksAsync(CancellationToken.None));
         Assert.Equal(1, registered.UnknownCount);
     }
+
+    [Fact]
+    public async Task Process_RejectionAfterUnknown_ContinuesRetryWithinLimit()
+    {
+        var campaign = CreateStartedCampaign();
+        var delivery = AddWaitingDelivery(campaign);
+        delivery.SetCapturedForTest("worker-1", DateTime.UtcNow.AddMinutes(2));
+        delivery.SetAttemptCountersForTest(attemptCount: 1, outcomeCount: 1, unknownCount: 1);
+        _sender.Handler = _ => SendResult.Failure("declined");
+
+        await _service.ProcessAsync(delivery, CancellationToken.None);
+
+        Assert.Equal(DeliveryStatus.Waiting, delivery.DeliveryStatus);
+        Assert.Equal(2, delivery.UnknownCount);
+        Assert.NotNull(delivery.NextAttemptAt);
+        Assert.DoesNotContain(_journal.Entries, entry => entry.NewStatus == DeliveryStatus.Failed);
+        Assert.Equal(CampaignStatus.InProgress, campaign.Status);
+    }
+
+    [Fact]
+    public async Task Process_RejectionAtUnknownLimit_CompletesDeliveryAsUnknown()
+    {
+        var campaign = CreateStartedCampaign();
+        var delivery = AddWaitingDelivery(campaign);
+        delivery.SetCapturedForTest("worker-1", DateTime.UtcNow.AddMinutes(2));
+        delivery.SetAttemptCountersForTest(attemptCount: 2, outcomeCount: 2, unknownCount: 2);
+        _sender.Handler = _ => SendResult.Failure("declined");
+
+        await _service.ProcessAsync(delivery, CancellationToken.None);
+
+        Assert.Equal(DeliveryStatus.Unknown, delivery.DeliveryStatus);
+        Assert.Equal(3, delivery.UnknownCount);
+        Assert.Null(delivery.NextAttemptAt);
+        Assert.Null(delivery.WorkerId);
+        Assert.Equal(CampaignStatus.Completed, campaign.Status);
+    }
 }

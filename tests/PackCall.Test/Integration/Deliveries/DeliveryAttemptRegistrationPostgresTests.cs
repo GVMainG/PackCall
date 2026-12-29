@@ -65,6 +65,10 @@ public class DeliveryAttemptRegistrationPostgresTests : PostgresTestBase
         Assert.Empty(_sender.Requests);
         Assert.Equal(0, await processor.ReleaseExpiredLocksAsync(CancellationToken.None));
 
+        // Политика повторов назначает задержку; сдвигаем её для немедленного повторного захвата.
+        await using (var advance = _provider!.CreateAsyncScope())
+            await advance.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE deliveries SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE id = {delivery.Id}");
         var second = Assert.Single(await processor.CaptureBatchAsync(1, "worker-B", Lease, CancellationToken.None));
         await processor.ProcessAsync(second, CancellationToken.None);
         var sent = await ReadDelivery(delivery.Id);

@@ -3,6 +3,7 @@ using PackCall.Core.Exceptions;
 using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
+using PackCall.Infrastructure.Hosting;
 
 namespace PackCall.Core.Test;
 
@@ -388,6 +389,8 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
                 break;
             if (delivery.DeliveryStatus != DeliveryStatus.Waiting)
                 continue;
+            if (delivery.NextAttemptAt > now)
+                continue;
             if (Catalog is not null && (routes!.Length == 0 || !routes.Any(route => route.Channel == delivery.Channel &&
                     (delivery.Operator is null
                         ? Catalog.LegacyOwner(delivery.Channel) is { } owner
@@ -430,10 +433,29 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
             d.LockExpiresAt is not null && d.LockExpiresAt <= now).ToList();
         foreach (var delivery in released)
         {
-            delivery.CountRecoveredUnknownForTest();
-            delivery.SetWaitingForTest(now);
+            if (delivery.AttemptCount > delivery.OutcomeCount)
+                delivery.ApplyUncertainOutcomeForTest(now, Retry);
+            else
+            {
+                delivery.SetWaitingForTest(now);
+                delivery.SetNextAttemptForTest(null);
+            }
         }
         return Task.FromResult<IReadOnlyList<Delivery>>(released);
+    }
+
+    public DeliveryRetryOptions Retry { get; set; } = new();
+
+    public Task<Delivery?> TryRecordUncertainRejectionAsync(
+        Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct)
+    {
+        var delivery = _store.SingleOrDefault(row => row.Id == deliveryId &&
+            row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId &&
+            row.LockExpiresAt == lockExpiresAt && lockExpiresAt > DateTime.UtcNow);
+        if (delivery is null)
+            return Task.FromResult<Delivery?>(null);
+        delivery.ApplyUncertainOutcomeForTest(DateTime.UtcNow, Retry);
+        return Task.FromResult<Delivery?>(delivery);
     }
 
     public Task<Delivery?> ReleaseCapturedAsync(

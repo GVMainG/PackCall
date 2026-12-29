@@ -26,6 +26,9 @@ try
     builder.Services.AddOptions<DeliveryWorkerOptions>()
         .Bind(builder.Configuration.GetSection(DeliveryWorkerOptions.SectionName))
         .Validate(options => options.IsValid(), "Некорректные параметры DeliveryWorker.").ValidateOnStart();
+    builder.Services.AddOptions<DeliveryRetryOptions>()
+        .Bind(builder.Configuration.GetSection(DeliveryRetryOptions.SectionName))
+        .Validate(options => options.IsValid(), "Некорректные параметры DeliveryRetry.").ValidateOnStart();
     builder.Services.AddHostedService<DeliveryWorker>();
     await builder.Build().RunAsync();
     return 0;

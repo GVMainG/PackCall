@@ -93,6 +93,11 @@ public sealed class Delivery
     public void StatusFromInProgressToFailed(DateTime now) => Complete(DeliveryStatus.Failed, now);
 
     /// <summary>
+    /// Переводит доставку в конечный статус "Исход неизвестен" после исчерпания лимита неопределённых исходов.
+    /// </summary>
+    public void StatusFromInProgressToUnknown(DateTime now) => Complete(DeliveryStatus.Unknown, now);
+
+    /// <summary>
     /// Переводит доставку в конечный статус, очищая закрепление; бросает InvalidStatusTransitionException при запрете.
     /// </summary>
     private void Complete(DeliveryStatus target, DateTime now)

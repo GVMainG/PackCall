@@ -57,6 +57,10 @@ Wire-спеллинг (AD-7) использует PascalCase для статус
   адрес доставки, в том числе chat ID для Telegram. Для исторического `NULL`
   возвращается пустая строка. Полей `contactId`, `channel` и `addressSnapshot`
   в DTO доставки пока нет.
+- Статусы доставки `Unknown` (3) и `Cancelled` (4) добавлены в beta.3.0 (#148).
+  `Unknown` означает исчерпание лимита неопределённых исходов: автоматические повторы
+  прекращены, приём оператором не подтверждён. `Cancelled` означает отмену без отправки.
+  Статистика кампании в `GET /api/campaigns/{id}` содержит поля `unknown` и `cancelled`.
 - Отдельный протокол тестового email-оператора сохраняет `recipient_id` (UUID контакта) и
   `recipient_email` (снимок email) в запросе `POST /v1/email/send`. Остальные поля —
   `delivery_id`, `campaign_id`, `message_text` и `simulate_errors`.

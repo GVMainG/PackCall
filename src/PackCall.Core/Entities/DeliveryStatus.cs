@@ -26,7 +26,7 @@ public static class DeliveryStatusTransitions
 {
     private static readonly ReadOnlySet<DeliveryStatus> WaitingTargets = [DeliveryStatus.InProgress];
     private static readonly ReadOnlySet<DeliveryStatus> InProgressTargets =
-        [DeliveryStatus.Sent, DeliveryStatus.Failed, DeliveryStatus.Waiting];
+        [DeliveryStatus.Sent, DeliveryStatus.Failed, DeliveryStatus.Waiting, DeliveryStatus.Unknown];
 
     /// <summary>Проверяет, допустим ли переход между статусами доставки.</summary>
     public static bool CanTransition(DeliveryStatus from, DeliveryStatus to) =>

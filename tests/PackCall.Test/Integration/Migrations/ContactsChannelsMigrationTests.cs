@@ -1,9 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using PackCall.Core.Entities;
 using PackCall.Infrastructure;
+using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Repositories;
 
 namespace PackCall.Core.Test;
@@ -91,7 +93,8 @@ public sealed class ContactsChannelsMigrationTests : IAsyncLifetime
         // Захват читает deliveries.operator: применяем оставшиеся миграции, legacy-строки остаются с NULL.
         await db.Database.MigrateAsync();
         var repository = new DeliveryRepository(db, new MigrationContextFactory(ConnectionString),
-            TestCatalog.WithEmail("EmailMockAgnostic"), new TestOperators(ContactChannel.Email));
+            TestCatalog.WithEmail("EmailMockAgnostic"), new TestOperators(ContactChannel.Email),
+            Options.Create(new DeliveryRetryOptions()));
         Assert.Empty(await repository.CaptureBatchAsync(10, "test-worker", TimeSpan.FromMinutes(1), CancellationToken.None));
     }
 

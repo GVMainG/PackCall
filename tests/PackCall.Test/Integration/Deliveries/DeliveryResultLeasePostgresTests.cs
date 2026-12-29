@@ -72,6 +72,9 @@ public class DeliveryResultLeasePostgresTests : PostgresTestBase
             await nextScope.ServiceProvider.GetRequiredService<AppDbContext>().Database
                 .ExecuteSqlInterpolatedAsync($"UPDATE deliveries SET lock_expires_at = clock_timestamp() - interval '1 second' WHERE id = {old.Id}");
             Assert.Single(await nextRepository.ReleaseExpiredLocksAsync(CancellationToken.None));
+            // Политика повторов назначает задержку после зарегистрированной попытки; сдвигаем её для повторного захвата.
+            await nextScope.ServiceProvider.GetRequiredService<AppDbContext>().Database
+                .ExecuteSqlInterpolatedAsync($"UPDATE deliveries SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE id = {old.Id}");
             if (state != "waiting")
             {
                 next = Assert.Single(await nextRepository.CaptureBatchAsync(1, sameWorker ? "worker-A" : "worker-B", TimeSpan.FromMinutes(2), CancellationToken.None));

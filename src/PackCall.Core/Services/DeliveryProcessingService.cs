@@ -173,6 +173,32 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             ct.ThrowIfCancellationRequested();
 
             var now = DateTime.UtcNow;
+            if (!result.IsSuccess && delivery.UnknownCount > 0)
+            {
+                // Отказ не доказывает провал прежней неопределённой попытки: повтор в пределах лимита.
+                var continued = await MeasuredOperation.Run(Operation.ResultPersist,
+                    () => _deliveryRepository.TryRecordUncertainRejectionAsync(delivery.Id, workerId, leaseExpiry, ct),
+                    value => value is not null ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time);
+                if (continued is null)
+                {
+                    outcome = Outcome.StaleResult;
+                    return;
+                }
+                var exhausted = continued.DeliveryStatus == DeliveryStatus.Unknown;
+                outcome = exhausted ? Outcome.TerminalPathComplete : Outcome.Deferred;
+                if (exhausted)
+                {
+                    applied = true;
+                    PerformanceMetrics.Count(Event.TerminalApplied, Outcome.Unknown);
+                }
+                ct.ThrowIfCancellationRequested();
+                await AppendMeasuredAsync(new StatusChangeEntry(
+                    delivery.CampaignId, delivery.Id, previousStatus, continued.DeliveryStatus,
+                    workerId, continued.UpdatedAt, OperatorResult: result.Error), ct,
+                    exhausted ? Purpose.Terminal : Purpose.Recovery);
+                await CompleteCampaignIfFinishedAsync(delivery.CampaignId, ct);
+                return;
+            }
             if (result.IsSuccess)
                 delivery.StatusFromInProgressToSent(now);
             else
@@ -241,14 +267,17 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
 
         foreach (var delivery in released)
         {
+            var terminalUnknown = delivery.DeliveryStatus == DeliveryStatus.Unknown;
+            if (terminalUnknown)
+                PerformanceMetrics.Count(Event.TerminalApplied, Outcome.Unknown);
             await AppendMeasuredAsync(new StatusChangeEntry(
                 delivery.CampaignId,
                 delivery.Id,
                 DeliveryStatus.InProgress,
-                DeliveryStatus.Waiting,
+                delivery.DeliveryStatus,
                 delivery.WorkerId,
                 delivery.UpdatedAt,
-                OperatorResult: null), ct, Purpose.Recovery);
+                OperatorResult: null), ct, terminalUnknown ? Purpose.Terminal : Purpose.Recovery);
         }
 
         var completed = await _campaignRepository.CompleteFinishedCampaignsAsync(ct);

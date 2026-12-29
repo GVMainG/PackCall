@@ -30,7 +30,7 @@ public sealed class DeliveryStatusContractTests
 
     [Theory]
     [InlineData(DeliveryStatus.Waiting, DeliveryStatus.InProgress)]
-    [InlineData(DeliveryStatus.InProgress, DeliveryStatus.Waiting, DeliveryStatus.Sent, DeliveryStatus.Failed)]
+    [InlineData(DeliveryStatus.InProgress, DeliveryStatus.Waiting, DeliveryStatus.Sent, DeliveryStatus.Failed, DeliveryStatus.Unknown)]
     [InlineData(DeliveryStatus.Sent)]
     [InlineData(DeliveryStatus.Failed)]
     [InlineData(DeliveryStatus.Unknown)]

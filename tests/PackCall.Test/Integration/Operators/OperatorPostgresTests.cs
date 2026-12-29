@@ -261,6 +261,9 @@ public class OperatorPostgresTests : PostgresTestBase
         await Task.Delay(600); ct.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processing);
         Assert.Equal(1,await service.ReleaseExpiredLocksAsync(default));
+        // Политика повторов назначает задержку; сдвигаем её для немедленного повторного захвата.
+        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE deliveries SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE id = {old.Id}");
         var next=Assert.Single(await service.CaptureBatchAsync(1,"new",TimeSpan.FromSeconds(90),default));
         var actual=WithSender(scope.ServiceProvider,new MockEmailSender(simulateErrors: false));
         await actual.ProcessAsync(next,default);

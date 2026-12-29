@@ -1,4 +1,5 @@
 using PackCall.Core.Entities;
+using PackCall.Infrastructure.Hosting;
 
 namespace PackCall.Core.Test;
 
@@ -76,14 +77,26 @@ internal static class DeliveryTestData
         Set(delivery, nameof(Delivery.UnknownCount), unknownCount);
     }
 
-    /// <summary>Повторяет учёт восстановления: зарегистрированная попытка без исхода расходует одну неопределённость.</summary>
-    public static void CountRecoveredUnknownForTest(this Delivery delivery)
+    /// <summary>Повторяет политику повторов: неопределённость расходует лимит, исчерпание даёт конечный Unknown.</summary>
+    public static void ApplyUncertainOutcomeForTest(this Delivery delivery, DateTime now, DeliveryRetryOptions retry)
     {
-        if (delivery.AttemptCount <= delivery.OutcomeCount)
-            return;
-        Set(delivery, nameof(Delivery.UnknownCount), delivery.UnknownCount + 1);
-        Set(delivery, nameof(Delivery.OutcomeCount), delivery.AttemptCount);
+        var unknown = delivery.UnknownCount + 1;
+        Set(delivery, nameof(Delivery.UnknownCount), unknown);
+        Set(delivery, nameof(Delivery.OutcomeCount), delivery.OutcomeCount + 1);
+        if (unknown >= retry.MaxUnknownOutcomes)
+        {
+            delivery.StatusFromInProgressToUnknown(now);
+            Set(delivery, nameof(Delivery.NextAttemptAt), null);
+        }
+        else
+        {
+            delivery.SetWaitingForTest(now);
+            Set(delivery, nameof(Delivery.NextAttemptAt), now + (unknown == 1 ? retry.FirstDelay : retry.SecondDelay));
+        }
     }
+
+    public static void SetNextAttemptForTest(this Delivery delivery, DateTime? nextAttemptAt) =>
+        Set(delivery, nameof(Delivery.NextAttemptAt), nextAttemptAt);
 
     public static void SetOutcomeForTest(this Delivery delivery) =>
         Set(delivery, nameof(Delivery.OutcomeCount), delivery.OutcomeCount + 1);
