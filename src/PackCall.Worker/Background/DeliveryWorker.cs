@@ -258,7 +258,7 @@ public sealed class DeliveryWorker : BackgroundService
                     foreach (var delivery in captured)
                     {
                         ct.ThrowIfCancellationRequested();
-                        if (_drainCts.IsCancellationRequested)
+                        if (_drainCts.IsCancellationRequested || !_gate.IsAvailable)
                             break;
                         await ProcessCapturedAsync(processor, leaseClock, delivery, ct);
                     }
@@ -370,6 +370,13 @@ public sealed class DeliveryWorker : BackgroundService
             {
                 outcome = Outcome.LeaseSkipped;
                 _logger.Warning("Закрепление доставки {DeliveryId} истекает до начала обработки", delivery.Id);
+                return;
+            }
+
+            // Остановка или потеря связи во время проверки срока закрепления не допускают новую регистрацию и вызов.
+            if (_drainCts.IsCancellationRequested || !_gate.IsAvailable)
+            {
+                outcome = Outcome.Cancelled;
                 return;
             }
 
