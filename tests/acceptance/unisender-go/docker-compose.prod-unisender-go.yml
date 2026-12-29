@@ -1,0 +1,27 @@
+# Overlay живого пилота Unisender Go поверх docker-compose.prod.yml (отдельное имя проекта и пустой том БД).
+# Пара включена в Api и Worker; секрет UNISENDER_GO_API_KEY получает только Worker.
+# Тема и отправитель обязательны: Subject — тема письма, FromEmail — ящик на подтверждённом домене.
+# Пилот обрабатывает по одной доставке: Parallelism=1 и BatchSize=1 только у Worker.
+# Запуск:
+#   docker compose --env-file docker-compose.env --env-file .env -p <своё-имя> `
+#     -f docker-compose.prod.yml -f tests/acceptance/unisender-go/docker-compose.prod-unisender-go.yml up --build -d --wait
+
+services:
+  packcall.api:
+    environment:
+      Operators__email__UnisenderGo__Enabled: "true"
+      Operators__email__UnisenderGo__Subject: ${UNISENDER_GO_SUBJECT:?UNISENDER_GO_SUBJECT must be set}
+      Operators__email__UnisenderGo__FromEmail: ${UNISENDER_GO_FROM_EMAIL:?UNISENDER_GO_FROM_EMAIL must be set}
+      # Таймаут запроса в секундах (0 < значение <= 30); живому API нужен запас на первый вызов.
+      Operators__email__UnisenderGo__TimeoutSeconds: ${UNISENDER_GO_TIMEOUT_SECONDS:-30}
+
+  packcall.worker:
+    environment:
+      Operators__email__UnisenderGo__Enabled: "true"
+      Operators__email__UnisenderGo__Subject: ${UNISENDER_GO_SUBJECT:?UNISENDER_GO_SUBJECT must be set}
+      Operators__email__UnisenderGo__FromEmail: ${UNISENDER_GO_FROM_EMAIL:?UNISENDER_GO_FROM_EMAIL must be set}
+      Operators__email__UnisenderGo__TimeoutSeconds: ${UNISENDER_GO_TIMEOUT_SECONDS:-30}
+      # Ключ API получает только Worker; Api его не читает (E11-REQ-03).
+      UNISENDER_GO_API_KEY: ${UNISENDER_GO_API_KEY:?UNISENDER_GO_API_KEY must be set}
+      DeliveryWorker__Parallelism: "1"
+      DeliveryWorker__BatchSize: "1"

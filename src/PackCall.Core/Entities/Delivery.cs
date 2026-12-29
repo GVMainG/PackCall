@@ -1,0 +1,75 @@
+using PackCall.Core.Exceptions;
+
+namespace PackCall.Core.Entities;
+
+/// <summary>
+/// Доменная сущность: работа по отправке сообщения одному получателю
+/// и правила смены её статуса.
+/// </summary>
+public sealed class Delivery
+{
+    public Guid Id { get; private set; }
+    public Guid CampaignId { get; private set; }
+    public Guid ContactId { get; private set; }
+
+    /// <summary>
+    /// Снимок адреса получателя на момент создания доставки.
+    /// </summary>
+    public string? AddressSnapshot { get; private set; }
+    public string Channel { get; private set; } = "email";
+
+    /// <summary>
+    /// Закреплённый оператор канала (маршрутные метаданные, не снимок); NULL — legacy-маршрут по каналу.
+    /// </summary>
+    public string? Operator { get; private set; }
+
+    public DeliveryStatus DeliveryStatus { get; private set; }
+    public DateTime CreatedAt { get; private set; }
+    public DateTime UpdatedAt { get; private set; }
+    public DateTime? CompletedAt { get; private set; }
+
+    /// <summary>
+    /// Идентификатор воркера, захватившего доставку для обработки.
+    /// </summary>
+    public string? WorkerId { get; private set; }
+
+    /// <summary>
+    /// Срок, до которого доставка закреплена за воркером.
+    /// </summary>
+    public DateTime? LockExpiresAt { get; private set; }
+
+    public Campaign Campaign { get; private set; } = null!;
+    public Contact Contact { get; private set; } = null!;
+
+    private Delivery() { }
+
+    #region Смена статусов
+
+    /// <summary>
+    /// Переводит доставку из "Отправляется" в конечный статус "Отправлено"
+    /// после подтверждения приёма сообщения провайдером.
+    /// </summary>
+    public void StatusFromInProgressToSent(DateTime now) => Complete(DeliveryStatus.Sent, now);
+
+    /// <summary>
+    /// Переводит доставку из "Отправляется" в конечный статус "Ошибка".
+    /// </summary>
+    public void StatusFromInProgressToFailed(DateTime now) => Complete(DeliveryStatus.Failed, now);
+
+    /// <summary>
+    /// Переводит доставку в конечный статус, очищая закрепление; бросает InvalidStatusTransitionException при запрете.
+    /// </summary>
+    private void Complete(DeliveryStatus target, DateTime now)
+    {
+        if (!DeliveryStatusTransitions.CanTransition(DeliveryStatus, target))
+            throw new InvalidStatusTransitionException(nameof(Delivery), DeliveryStatus, target);
+
+        CompletedAt = now;
+        UpdatedAt = now;
+        WorkerId = null;
+        LockExpiresAt = null;
+        DeliveryStatus = target;
+    }
+
+    #endregion Смена статусов
+}

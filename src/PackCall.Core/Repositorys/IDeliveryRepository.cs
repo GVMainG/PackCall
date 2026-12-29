@@ -1,0 +1,57 @@
+using PackCall.Core.Entities;
+using PackCall.Core.Sending;
+
+namespace PackCall.Core.Repositorys
+{
+    /// <summary>Определяет операции хранилища доставок: формирование из снимка, захват с закреплением и завершение.</summary>
+    public interface IDeliveryRepository
+    {
+        /// <summary>Атомарно записывает доставки по снимку кампании в Forming и возвращает число вставок.</summary>
+        Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct);
+        /// <summary>Возвращает доставку по идентификатору или null, если она не найдена.</summary>
+        Task<Delivery?> Get(Guid id, CancellationToken ct);
+        /// <summary>Возвращает страницу в порядке Id и общее число доставок кампании; нумерация с 1.</summary>
+        Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct);
+
+        /// <summary>
+        /// Атомарно выбирает не более <paramref name="batchSize"/> доставок со статусом "Ожидает"
+        /// только у запущенных кампаний,
+        /// переводит их в "Отправляется", записывает идентификатор воркера и срок закрепления
+        /// и возвращает только успешно захваченные доставки.
+        /// Закреплённые доставки отбираются по доступным включённым парам канал/оператор из
+        /// <paramref name="allowed"/> до LIMIT; null — все включённые пары, пустой набор — ничего.
+        /// Legacy-доставки без оператора доступны только набору с владельцем зарегистрированного канального ключа.
+        /// </summary>
+        Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
+            int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+            IReadOnlySet<OperatorKey>? allowed = null);
+
+        /// <summary>
+        /// Атомарно возвращает доставки со статусом "Отправляется" и истёкшим сроком закрепления
+        /// в статус "Ожидает", очищая идентификатор воркера и срок закрепления.
+        /// Возвращает возвращённые доставки.
+        /// </summary>
+        Task<IReadOnlyList<Delivery>> ReleaseExpiredLocksAsync(CancellationToken ct);
+
+        /// <summary>Возвращает неотправленную доставку в Waiting только при совпадении владельца и срока закрепления.</summary>
+        /// <returns>Освобождённая доставка или null, если закрепление уже изменилось.</returns>
+        Task<Delivery?> ReleaseCapturedAsync(
+            Guid deliveryId, string workerId, DateTime lockExpiresAt, DateTime now, CancellationToken ct);
+
+        /// <summary>Назначает время возврата в очередь только для ещё действующего закрепления.</summary>
+        Task<bool> DeferCapturedAsync(
+            Guid deliveryId, string workerId, DateTime lockExpiresAt, TimeSpan retryAfter, CancellationToken ct);
+
+        /// <summary>
+        /// Сохраняет конечный результат только для исходного, ещё действующего закрепления.
+        /// Возвращает false при отклонении; ошибки хранения и отмена распространяются вызывающему коду.
+        /// </summary>
+        Task<bool> TryCompleteAsync(Delivery delivery, string? workerId, DateTime? lockExpiresAt, CancellationToken ct);
+
+        /// <summary>
+        /// Проверяет, есть ли у кампании доставки в статусах "Ожидает" или "Отправляется".
+        /// </summary>
+        Task<bool> HasPendingDeliveriesAsync(Guid campaignId, CancellationToken ct);
+
+    }
+}

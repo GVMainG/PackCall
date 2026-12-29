@@ -1,0 +1,285 @@
+using PackCall.Core.Diagnostics;
+using PackCall.Core.Entities;
+using PackCall.Core.Exceptions;
+using PackCall.Core.Journaling;
+using PackCall.Core.Repositorys;
+using PackCall.Core.Sending;
+
+namespace PackCall.Core.Services;
+
+/// <summary>
+/// Сценарий обработки доставок: атомарный захват пакета, передача сообщения
+/// оператору канала, фиксация результата, возврат истёкших закреплений
+/// и завершение кампании.
+/// </summary>
+public sealed class DeliveryProcessingService : IDeliveryProcessingService
+{
+    private readonly IDeliveryRepository _deliveryRepository;
+    private readonly ICampaignRepository _campaignRepository;
+    private readonly Func<string, string?, IMessageSender?> _resolveSender;
+    private readonly IDeliveryStatusJournal _journal;
+    private readonly TimeProvider _time;
+
+    public DeliveryProcessingService(
+        IDeliveryRepository deliveryRepository,
+        ICampaignRepository campaignRepository,
+        Func<string, string?, IMessageSender?> resolveSender,
+        IDeliveryStatusJournal journal,
+        TimeProvider? timeProvider = null)
+    {
+        _deliveryRepository = deliveryRepository;
+        _campaignRepository = campaignRepository;
+        _resolveSender = resolveSender;
+        _journal = journal;
+        _time = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    /// Атомарно захватывает не более <paramref name="batchSize"/> доставок со статусом
+    /// "Ожидает" и закрепляет их за воркером на <paramref name="lockDuration"/>.
+    /// </summary>
+    /// <returns>Только успешно захваченные доставки.</returns>
+    public Task<IReadOnlyList<Delivery>> CaptureBatchAsync(
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct,
+        IReadOnlySet<OperatorKey>? allowed = null)
+    {
+        PerformanceMetrics.Count(Event.CaptureCalls);
+        return MeasuredOperation.Run(Operation.CaptureTotal,
+            () => CaptureCoreAsync(batchSize, workerId, lockDuration, ct, allowed), time: _time);
+    }
+
+    /// <summary>Захватывает пакет доставок, проверяя параметры, и записывает захват в журнал.</summary>
+    private async Task<IReadOnlyList<Delivery>> CaptureCoreAsync(
+        int batchSize, string workerId, TimeSpan lockDuration, CancellationToken ct, IReadOnlySet<OperatorKey>? allowed)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
+        if (lockDuration <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(lockDuration), "Срок закрепления должен быть положительным.");
+
+        ct.ThrowIfCancellationRequested();
+
+        var captured = await MeasuredOperation.Run(Operation.CaptureStorage,
+            () => _deliveryRepository.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, allowed), time: _time);
+        CaptureTiming.Record(captured, _time);
+        PerformanceMetrics.Count(Event.CaptureRows, value: captured.Count);
+        if (captured.Count == 0) PerformanceMetrics.Count(Event.CaptureEmpty);
+
+        ct.ThrowIfCancellationRequested();
+
+        foreach (var delivery in captured)
+        {
+            await AppendMeasuredAsync(new StatusChangeEntry(
+                delivery.CampaignId,
+                delivery.Id,
+                DeliveryStatus.Waiting,
+                DeliveryStatus.InProgress,
+                workerId,
+                delivery.UpdatedAt,
+                OperatorResult: null), ct, Purpose.Capture);
+        }
+
+        return captured;
+    }
+
+    /// <summary>
+    /// Обрабатывает одну захваченную доставку: передаёт сообщение оператору канала,
+    /// фиксирует ответ и проверяет завершение кампании.
+    /// </summary>
+    public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
+    {
+        var outcome = Outcome.TerminalPathComplete;
+        var applied = false;
+        PerformanceMetrics.Count(Event.ServiceStarted);
+        try
+        {
+            ArgumentNullException.ThrowIfNull(delivery);
+            if (delivery.DeliveryStatus != DeliveryStatus.InProgress)
+                throw new DomainException(
+                    $"Обрабатывать можно только доставку в статусе \"Отправляется\". Текущий статус: {delivery.DeliveryStatus}.");
+
+            ct.ThrowIfCancellationRequested();
+
+            var previousStatus = delivery.DeliveryStatus;
+            // Сохраняем владельца и срок захвата: терминальный переход очистит оба поля.
+            var workerId = delivery.WorkerId;
+            var lockExpiresAt = delivery.LockExpiresAt;
+            var campaignId = delivery.CampaignId;
+            var campaign = await _campaignRepository.GetAsync(campaignId, ct)
+                ?? throw new KeyNotFoundException($"Кампания {campaignId} не найдена.");
+            if (campaign.Status == CampaignStatus.Paused)
+            {
+                // На паузе возвращаем доставку в очередь, если владелец и срок захвата ещё совпадают.
+                outcome = Outcome.PausedNoRelease;
+                if (workerId is null || lockExpiresAt is not { } expiresAt)
+                    return;
+
+                var releasedAt = DateTime.UtcNow;
+                if (await _deliveryRepository.ReleaseCapturedAsync(
+                        delivery.Id, workerId, expiresAt, releasedAt, ct) is null)
+                    return;
+
+                outcome = Outcome.PausedRelease;
+                await AppendMeasuredAsync(new StatusChangeEntry(
+                    delivery.CampaignId, delivery.Id, DeliveryStatus.InProgress, DeliveryStatus.Waiting,
+                    workerId, releasedAt, OperatorResult: null), ct, Purpose.Pause);
+                return;
+            }
+            if (campaign.Status != CampaignStatus.InProgress)
+                throw new DomainException("Обрабатывать доставки можно только у запущенной кампании.");
+
+            if (string.IsNullOrWhiteSpace(delivery.AddressSnapshot))
+                throw new DomainException("Доставка не имеет снимка адреса; отправка запрещена.");
+            // INV-2: закреплённая пара резолвится без fallback на канальный ключ; legacy NULL — по каналу.
+            var sender = _resolveSender(delivery.Channel, delivery.Operator)
+                ?? throw new ChannelOperatorUnavailableException(delivery.Channel);
+            var request = new SendRequest(
+                delivery.Id,
+                delivery.CampaignId,
+                delivery.ContactId,
+                delivery.Channel,
+                delivery.AddressSnapshot,
+                campaign.MessageText);
+
+            ct.ThrowIfCancellationRequested();
+            var result = await MeasuredOperation.Run(Operation.OperatorCall,
+                () => sender.SendAsync(request, ct),
+                value => value.RetryAfter.HasValue ? Outcome.Deferred : value.IsSuccess ? Outcome.Accepted : Outcome.Rejected,
+                Event.OperatorFinished, time: _time);
+
+            if (result.RetryAfter is { } retryAfter)
+            {
+                // Провайдер уже ответил. Сохраняем срок повтора даже при штатной остановке воркера.
+                using var persistDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var deferred = workerId is not null && lockExpiresAt is { } expiresAt
+                    && await _deliveryRepository.DeferCapturedAsync(delivery.Id, workerId, expiresAt, retryAfter, persistDeadline.Token);
+                outcome = deferred ? Outcome.Deferred : Outcome.StaleResult;
+                return;
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            var now = DateTime.UtcNow;
+            if (result.IsSuccess)
+                delivery.StatusFromInProgressToSent(now);
+            else
+                delivery.StatusFromInProgressToFailed(now);
+
+            // Пока оператор отвечал, закрепление могло истечь и перейти к другому обработчику.
+            if (!await MeasuredOperation.Run(Operation.ResultPersist,
+                () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, ct),
+                value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time))
+            {
+                outcome = Outcome.StaleResult;
+                return;
+            }
+            applied = true;
+            PerformanceMetrics.Count(Event.TerminalApplied,
+                delivery.DeliveryStatus == DeliveryStatus.Sent ? Outcome.Sent : Outcome.Failed);
+
+            ct.ThrowIfCancellationRequested();
+
+            await AppendMeasuredAsync(new StatusChangeEntry(
+                delivery.CampaignId,
+                delivery.Id,
+                previousStatus,
+                delivery.DeliveryStatus,
+                workerId,
+                now,
+                OperatorResult: result.Error ?? "AcceptedByProvider"), ct, Purpose.Terminal);
+
+            await CompleteCampaignIfFinishedAsync(delivery.CampaignId, ct);
+        }
+        catch (Exception exception)
+        {
+            outcome = exception is OperationCanceledException ? Outcome.Cancelled : Outcome.Error;
+            throw;
+        }
+        finally
+        {
+            if (ProcessingObservation.Current is { } observation) observation.Outcome = outcome;
+            PerformanceMetrics.Count(Event.ProcessingFinished, outcome);
+            if (applied && outcome is Outcome.Cancelled or Outcome.Error)
+                PerformanceMetrics.Count(Event.AfterTerminalApplied, outcome);
+        }
+    }
+
+    /// <summary>
+    /// Возвращает доставки с истёкшим сроком закрепления из "Отправляется" в "Ожидает".
+    /// Завершает активные кампании, в которых больше нет незавершённых доставок.
+    /// </summary>
+    /// <returns>Количество возвращённых доставок.</returns>
+    public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct)
+    {
+        PerformanceMetrics.Count(Event.RecoveryCalls);
+        return MeasuredOperation.Run(Operation.RecoveryTotal, () => ReleaseExpiredCoreAsync(ct), time: _time);
+    }
+
+    /// <summary>Возвращает истёкшие закрепления в очередь, записывает возврат в журнал и завершает кампании.</summary>
+    private async Task<int> ReleaseExpiredCoreAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var released = await MeasuredOperation.Run(Operation.RecoveryStorage,
+            () => _deliveryRepository.ReleaseExpiredLocksAsync(ct), time: _time);
+        PerformanceMetrics.Count(Event.RecoveryRows, value: released.Count);
+
+        ct.ThrowIfCancellationRequested();
+
+        foreach (var delivery in released)
+        {
+            await AppendMeasuredAsync(new StatusChangeEntry(
+                delivery.CampaignId,
+                delivery.Id,
+                DeliveryStatus.InProgress,
+                DeliveryStatus.Waiting,
+                delivery.WorkerId,
+                delivery.UpdatedAt,
+                OperatorResult: null), ct, Purpose.Recovery);
+        }
+
+        var completed = await _campaignRepository.CompleteFinishedCampaignsAsync(ct);
+        if (completed > 0)
+            PerformanceMetrics.Count(Event.CampaignCompleted, value: completed);
+
+        return released.Count;
+    }
+
+    /// <summary>
+    /// Переводит кампанию в "Завершена", если все её доставки получили конечный статус.
+    /// </summary>
+    /// <returns><see langword="true"/>, если кампания завершена этим вызовом.</returns>
+    public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct)
+    {
+        PerformanceMetrics.Count(Event.CampaignChecks);
+        return MeasuredOperation.Run(Operation.CampaignCheck, () => CompleteCampaignCoreAsync(campaignId, ct), time: _time);
+    }
+
+    /// <summary>Завершает запущенную кампанию без незавершённых доставок и возвращает признак завершения.</summary>
+    private async Task<bool> CompleteCampaignCoreAsync(Guid campaignId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var campaign = await _campaignRepository.GetAsync(campaignId, ct);
+        if (campaign is null || campaign.Status != CampaignStatus.InProgress)
+            return false;
+
+        ct.ThrowIfCancellationRequested();
+        if (await _deliveryRepository.HasPendingDeliveriesAsync(campaignId, ct))
+            return false;
+
+        ct.ThrowIfCancellationRequested();
+
+        campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
+        var applied = await MeasuredOperation.Run(Operation.CampaignPersist,
+            () => _campaignRepository.TryUpdateStatusAsync(campaign, CampaignStatus.InProgress, ct),
+            value => value ? Outcome.Applied : Outcome.NotApplied, time: _time);
+        if (applied) PerformanceMetrics.Count(Event.CampaignCompleted);
+        return applied;
+    }
+
+    /// <summary>Добавляет запись в журнал с замером длительности операции.</summary>
+    private Task AppendMeasuredAsync(StatusChangeEntry entry, CancellationToken ct, Purpose purpose) =>
+        MeasuredOperation.Run(Operation.JournalAppend, () => _journal.AppendAsync(entry, ct),
+            Event.JournalFinished, purpose, _time);
+}
