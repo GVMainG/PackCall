@@ -78,6 +78,40 @@ docker run --rm --network packcall-dev-144-net -w /work `
 & "$HOME/.venvs/packcall-ui/Scripts/python.exe" tests/acceptance/ui/run.py
 ```
 
+## Задача 2.6 (#147): окружение и одно окно подтверждения запуска
+
+- Дата: 2026-12-29.
+- Коммит: `e1feb178fb08a3a4cf8afd26319bdaf7f06461c1` (ветка `dev`).
+- Рабочее дерево на момент прогона приёмки чистое (зафиксировано раннером).
+- Окружение: то же, что в записи 2.2 (SDK-контейнер 10.0.404, PostgreSQL 18.6;
+  приёмка — Chrome 159.0.8154.113, Playwright 1.66.1, Python 3.14.5).
+- Состав .NET: все юнит-тесты и модуль Campaigns, включая `CampaignReachApiPostgresTests`:
+  три контакта с двумя, одним и нулём доступных каналов дают охват 2 при трёх выбранных
+  (ручная выборка и режим all), `GET /api/environment` возвращает настроенное значение
+  и unknown без настройки.
+- Результат .NET: **Passed: 626, Failed: 0, Skipped: 0** (TRX `reach-final.trx`).
+- Приёмка панели: **32 проверки, 0 падений**, включая S30-confirmation-reach: шапка
+  «Окружение: test», окно подтверждения с названием, окружением, сообщением,
+  «Контактов: 3» и «Планируемый охват: 2», кнопка «Отправить»; «Отмена» сохраняет
+  черновик без запроса старта; подтверждение запускает ровно один старт.
+- Дефект, найденный приёмкой и исправленный в этом SHA-ряде: Enter в поле поиска
+  аудитории отправлял форму черновика (коммит d5cd980); S30 содержит регрессию.
+- Сырые артефакты: `artifacts/dev-144/reach-final.trx`, `tests/acceptance/ui/run-20261229-122906/` — вне Git.
+
+Команды воспроизведения (из корня репозитория):
+
+```powershell
+docker run --rm --network packcall-dev-144-net -w /work `
+  -e PACKCALL_TEST_POSTGRES='Host=packcall-dev-144;Database=postgres;Username=postgres;Pooling=false' `
+  -e ConnectionStrings__Postgres='Host=packcall-dev-144;Database=postgres;Username=postgres;Pooling=false' `
+  -e PACKCALL_ENVIRONMENT=test -e TEST_SENDER_MODE=inprocess `
+  --mount type=bind,source=$PWD,target=/source,readonly `
+  --mount type=bind,source=$PWD\artifacts\dev-144,target=/results `
+  mcr.microsoft.com/dotnet/sdk:10.0 sh -ec "tar -C /source --exclude=bin --exclude=obj -cf /tmp/source.tar config src tests; tar -xf /tmp/source.tar; dotnet test tests/PackCall.Test --filter 'Category=Unit|Module=Campaigns' --logger 'trx;LogFileName=reach-final.trx' --results-directory /results"
+
+& "$HOME/.venvs/packcall-ui/Scripts/python.exe" tests/acceptance/ui/run.py
+```
+
 ## Задача 2.3 (#145): поиск и фильтр канала в обеих формах
 
 - Дата: 2026-12-29.
