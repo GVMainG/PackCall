@@ -39,3 +39,41 @@ docker run -d --name packcall-dev-144 --network packcall-dev-144-net `
 Примечание: локальный Windows testhost в этой сессии блокируется песочницей
 (Win32Exception 5 при открытии родительского процесса), поэтому прогоны выполняются
 в Linux SDK-контейнере — штатном пути репозитория (`scripts/performance/postgres_tests.py`).
+
+## Задача 2.2 (#144): пакеты JSON/CSV в панели и повтор без дублей
+
+- Дата: 2026-12-29.
+- Коммит: `a7a6e2f6d3e1eb7798cc1008a246b6848c243d2d` (ветка `dev`).
+- Рабочее дерево на момент прогона чистое: `git status --porcelain` пуст (зафиксировано раннером).
+- Окружение: Windows-хост, Docker Engine 29.8.2; .NET-тесты в `mcr.microsoft.com/dotnet/sdk:10.0`
+  (.NET SDK 10.0.404) с PostgreSQL `postgres:18.6-alpine3.24`; приёмка панели — изолированный
+  Compose-стенд `docker-compose.test.yml` (эмуляторы Email и Telegram), Python 3.14 venv
+  `$HOME/.venvs/packcall-ui`, Playwright 1.66.1, системный Chrome 159.0.8154.113 (headless).
+- Состав .NET: все юнит-тесты и модуль Contacts, включая сценарий файла из 10 001 записи
+  (`FileOf10001RecordsReportsSkipsAcrossPacketsAndRetryCreatesNoDuplicates`): ошибочны первая
+  и последняя записи, запись 9999 дублирует запись 2; номера пропусков 1, 9999, 10001,
+  сохранено 9998, повторная загрузка обоих пакетов не создаёт дублей.
+- Результат .NET: **Passed: 550, Failed: 0, Skipped: 0** (TRX `contacts-after-batch.trx`).
+- Приёмка панели: **29 проверок, 0 падений**, включая S25-import-json (10 001 запись через
+  файл в панели, последовательные пакеты 1 и 10001, повтор без дублей), S26-import-csv
+  (кавычки, запятые, пустые клетки, номера пропусков 2, 3, 4), S27-import-interrupt
+  (потеря ответа второго пакета: сервер сохранил 10 001, панель отметила «Импорт не завершён»,
+  продолжение без дублей). OKR-1: 15 пар + `GET /api/operators` + `POST /api/contacts/import`.
+- Сырые артефакты: `artifacts/dev-144/contacts-after-batch.trx`, `artifacts/dev-144/import-batch.trx`
+  и `tests/acceptance/ui/run-20261229-120125/` (results.json, commands.jsonl) — вне Git.
+
+Команды воспроизведения (из корня репозитория):
+
+```powershell
+# .NET: одноразовая БД packcall-dev-144 в сети packcall-dev-144-net (подготовка — в записи 2.1)
+docker run --rm --network packcall-dev-144-net -w /work `
+  -e PACKCALL_TEST_POSTGRES='Host=packcall-dev-144;Database=postgres;Username=postgres;Pooling=false' `
+  -e ConnectionStrings__Postgres='Host=packcall-dev-144;Database=postgres;Username=postgres;Pooling=false' `
+  -e PACKCALL_ENVIRONMENT=test -e TEST_SENDER_MODE=inprocess `
+  --mount type=bind,source=$PWD,target=/source,readonly `
+  --mount type=bind,source=$PWD\artifacts\dev-144,target=/results `
+  mcr.microsoft.com/dotnet/sdk:10.0 sh -ec "tar -C /source --exclude=bin --exclude=obj -cf /tmp/source.tar config src tests; tar -xf /tmp/source.tar; dotnet test tests/PackCall.Test --filter 'Category=Unit|Module=Contacts' --logger 'trx;LogFileName=contacts-after-batch.trx' --results-directory /results"
+
+# Приёмка панели (изолированный стенд, сборка образов, teardown с томом)
+& "$HOME/.venvs/packcall-ui/Scripts/python.exe" tests/acceptance/ui/run.py
+```
