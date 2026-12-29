@@ -35,28 +35,31 @@ public sealed class ContactImportService(IContactRepository contacts)
             throw new ArgumentOutOfRangeException(nameof(firstRecordNumber), "Номера записей выходят за диапазон int.");
 
         var skipped = new List<ContactImportSkip>();
-        var importedCount = 0;
+        var valid = new List<(int RecordNumber, Contact Contact)>();
         for (var index = 0; index < entries.Count; index++)
         {
             ct.ThrowIfCancellationRequested();
             var recordNumber = firstRecordNumber + index;
-            if (!TryCreateContact(entries[index], out var contact, out var reasons))
-            {
+            if (TryCreateContact(entries[index], out var contact, out var reasons))
+                valid.Add((recordNumber, contact!));
+            else
                 skipped.Add(new ContactImportSkip(recordNumber, reasons));
-                continue;
-            }
+        }
 
-            try
+        var importedCount = 0;
+        if (valid.Count > 0)
+        {
+            var saved = await contacts.ImportAsync(valid.Select(item => item.Contact).ToArray(), ct);
+            for (var index = 0; index < valid.Count; index++)
             {
-                await contacts.CreateAsync(contact!, ct);
-                importedCount++;
-            }
-            catch (ContactAddressConflictException)
-            {
-                skipped.Add(new ContactImportSkip(recordNumber, ["Адрес канала уже занят."]));
+                if (saved[index])
+                    importedCount++;
+                else
+                    skipped.Add(new ContactImportSkip(valid[index].RecordNumber, ["Адрес канала уже занят."]));
             }
         }
 
+        skipped.Sort((left, right) => left.RecordNumber.CompareTo(right.RecordNumber));
         return new ContactImportResult(importedCount, skipped);
     }
 

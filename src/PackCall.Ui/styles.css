@@ -54,6 +54,7 @@ h1, h2, .row-name, .address, dd, .msg { overflow-wrap: anywhere; }
 main { padding-block: 2rem 3rem; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.2rem; }
 .page-head h1 { margin: 0; font-size: 1.7rem; }
+.page-head-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; }
 .actions { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 1rem; }
 .back { display: inline-block; margin-bottom: 0.8rem; color: var(--pc-muted); }
 

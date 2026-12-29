@@ -1135,6 +1135,116 @@ async def main():
             assert "operators" not in body or all(p["channel"] != "email" for p in body["operators"])
         await check("S24-operator-recheck-auto", s24)
 
+        # --- S25 импорт JSON: файл 10 001 записи, номера пропусков, повтор без дублей (#144) ---
+        async def s25():
+            records = []
+            for n in range(1, 10002):
+                if n == 1:
+                    records.append({"channels": [{"channel": "email", "address": "bad"}]})
+                elif n == 9999:
+                    records.append({"channels": [{"channel": "email", "address": "import2@example.test"}]})
+                elif n == 10001:
+                    records.append({"channels": [{"channel": "telegram", "address": "0"}]})
+                else:
+                    records.append({"displayName": "Импорт " + str(n),
+                                    "channels": [{"channel": "email", "address": "import" + str(n) + "@example.test"}]})
+            path = RUN / "import-10001.json"
+            path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+            before = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
+            await goto("#/contacts/import")
+            await wait_selector("#import-file")
+            await page.set_input_files("#import-file", str(path))
+            await wait_text("#import-summary", "Записей: 10001")
+            await wait_text("#import-summary", "Пакетов: 2")
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт завершён", timeout=240)
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 9998" in text and "Пропущено записей: 3" in text
+            numbers = await page.locator("#import-skipped tbody tr td:first-child").all_text_contents()
+            assert numbers == ["1", "9999", "10001"], "номера пропусков: " + str(numbers)
+            reasons = await page.locator("#import-skipped tbody tr td:last-child").all_text_contents()
+            assert all(r.strip() for r in reasons)
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 9998
+            packets = [json.loads(r["post_data"])["firstRecordNumber"] for r in requests_log
+                       if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/contacts/import"]
+            assert packets == [1, 10001], "панель отправила пакеты не последовательно: " + str(packets)
+            # Повторная загрузка того же файла после потери ответа не создаёт дублей.
+            await page.set_input_files("#import-file", str(path))
+            await wait_text("#import-summary", "Записей: 10001")
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт завершён", timeout=240)
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 0" in text and "Пропущено записей: 10001" in text
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 9998
+        await check("S25-import-json", s25)
+
+        # --- S26 импорт CSV: кавычки и запятые, ошибки и дубли с номерами записей (#144) ---
+        async def s26():
+            csv_text = ("displayName,email,telegram\n"
+                        "\"Ким, Анна\",csv-anna@example.test,\n"
+                        "Без адреса,,\n"
+                        "Дубль,csv-anna@example.test,\n"
+                        "Ошибка,not-an-email,\n"
+                        "\"Чат \"\"42\"\"\",,42\n")
+            path = RUN / "import.csv"
+            path.write_text(csv_text, encoding="utf-8")
+            before = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
+            await goto("#/contacts/import")
+            await wait_selector("#import-file")
+            await page.set_input_files("#import-file", str(path))
+            await wait_text("#import-summary", "Записей: 5")
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт завершён")
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 2" in text and "Пропущено записей: 3" in text
+            numbers = await page.locator("#import-skipped tbody tr td:first-child").all_text_contents()
+            assert numbers == ["2", "3", "4"], "номера пропусков CSV: " + str(numbers)
+            body = await page.locator("#import-skipped").text_content()
+            assert "Дубль" in body and "Ошибка" in body and "Без адреса" in body
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 2
+            posts = [r for r in requests_log
+                     if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/contacts/import"]
+            sent = json.loads(posts[-1]["post_data"])["contacts"]
+            assert sent[0]["displayName"] == "Ким, Анна"
+            assert sent[1]["channels"] == []
+            assert sent[4]["displayName"] == 'Чат "42"'
+            assert sent[4]["channels"] == [{"channel": "telegram", "address": "42"}]
+        await check("S26-import-csv", s26)
+
+        # --- S27 потеря ответа пакета: подтверждённые данные сохранены, продолжение без дублей (#144) ---
+        async def s27():
+            records = [{"channels": [{"channel": "email", "address": "s27-" + str(n) + "@example.test"}]}
+                       for n in range(1, 10002)]
+            path = RUN / "import-s27.json"
+            path.write_text(json.dumps(records), encoding="utf-8")
+            before = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
+            await goto("#/contacts/import")
+            await wait_selector("#import-file")
+            await page.set_input_files("#import-file", str(path))
+            await wait_text("#import-summary", "Пакетов: 2")
+
+            async def lose_second(route):
+                body = route.request.post_data or ""
+                if '"firstRecordNumber":10001' in body:
+                    await route.fetch()   # сервер получил и сохранил пакет
+                    await route.abort()   # браузер ответа не получил
+                else:
+                    await route.continue_()
+            await page.route(re.compile(r"/api/contacts/import$"), lose_second)
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт не завершён", timeout=240)
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 10000" in text
+            assert "потеряна" in await page.locator("#import-error").text_content()
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 10001
+            await page.unroute(re.compile(r"/api/contacts/import$"))
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт завершён", timeout=240)
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 10000" in text and "Пропущено записей: 1" in text
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 10001
+        await check("S27-import-interrupt", s27)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()
@@ -1175,6 +1285,7 @@ async def main():
             missing = [p for p in EXPECTED_PAIRS if p not in pairs]
             recipients = [r["url"] for r in requests_log if "/api/recipients" in r["url"]]
             assert ("GET", "/api/operators") in pairs, "панель не читала каталог операторов"
+            assert ("POST", "/api/contacts/import") in pairs, "панель не импортировала контакты"
             results["okr1"] = {"expected": len(EXPECTED_PAIRS), "matched": len(EXPECTED_PAIRS) - len(missing),
                                "missing": [list(p) for p in missing],
                                "pairs": sorted(list(p) for p in pairs),

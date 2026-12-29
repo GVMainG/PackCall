@@ -157,6 +157,52 @@ public sealed class ContactImportApiPostgresTests : PostgresTestBase
         Assert.Equal(2, page.TotalCount);
     }
 
+    [PostgresFact]
+    public async Task FileOf10001RecordsReportsSkipsAcrossPacketsAndRetryCreatesNoDuplicates()
+    {
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        // Файл из 10 001 записи: ошибочны первая и последняя, запись 9999 дублирует запись 2.
+        var records = Enumerable.Range(1, 10001).Select(number => number switch
+        {
+            1 => new { channels = new[] { new { channel = "email", address = "bad" } } },
+            9999 => new { channels = new[] { new { channel = "email", address = "user2@example.com" } } },
+            10001 => new { channels = new[] { new { channel = "telegram", address = "0" } } },
+            _ => new { channels = new[] { new { channel = "email", address = $"user{number}@example.com" } } }
+        }).ToArray();
+
+        using var first = await client.PostAsJsonAsync("/api/contacts/import",
+            new { firstRecordNumber = 1, contacts = records[..10000] });
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var firstReport = (await first.Content.ReadFromJsonAsync<ImportContactsResponse>())!;
+        Assert.Equal(9998, firstReport.ImportedCount);
+        Assert.Equal([1, 9999], firstReport.Skipped.Select(skip => skip.RecordNumber));
+
+        using var second = await client.PostAsJsonAsync("/api/contacts/import",
+            new { firstRecordNumber = 10001, contacts = records[10000..] });
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        var secondReport = (await second.Content.ReadFromJsonAsync<ImportContactsResponse>())!;
+        Assert.Equal(0, secondReport.ImportedCount);
+        Assert.Equal(10001, Assert.Single(secondReport.Skipped).RecordNumber);
+
+        var page = (await client.GetFromJsonAsync<PageResponse<ContactResponse>>("/api/contacts?pageSize=1"))!;
+        Assert.Equal(9998, page.TotalCount);
+
+        // Повторная загрузка всего файла после потери ответа не создаёт дублей.
+        using var retryFirst = await client.PostAsJsonAsync("/api/contacts/import",
+            new { firstRecordNumber = 1, contacts = records[..10000] });
+        var retryFirstReport = (await retryFirst.Content.ReadFromJsonAsync<ImportContactsResponse>())!;
+        Assert.Equal(0, retryFirstReport.ImportedCount);
+        Assert.Equal(10000, retryFirstReport.SkippedCount);
+        using var retrySecond = await client.PostAsJsonAsync("/api/contacts/import",
+            new { firstRecordNumber = 10001, contacts = records[10000..] });
+        var retrySecondReport = (await retrySecond.Content.ReadFromJsonAsync<ImportContactsResponse>())!;
+        Assert.Equal(0, retrySecondReport.ImportedCount);
+        Assert.Equal(1, retrySecondReport.SkippedCount);
+        var after = (await client.GetFromJsonAsync<PageResponse<ContactResponse>>("/api/contacts?pageSize=1"))!;
+        Assert.Equal(9998, after.TotalCount);
+    }
+
     private static async Task AssertProblemAsync(HttpResponseMessage response, HttpStatusCode status)
     {
         Assert.Equal(status, response.StatusCode);

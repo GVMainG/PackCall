@@ -23,6 +23,74 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyList<bool>> ImportAsync(IReadOnlyList<Contact> contacts, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(contacts);
+        if (contacts.Count == 0)
+            return [];
+
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var pairs = contacts.SelectMany(contact => contact.Channels)
+            .Select(channel => (channel.Channel, channel.Address)).Distinct().ToArray();
+        var channels = pairs.Select(pair => pair.Channel).Distinct().ToArray();
+        var addresses = pairs.Select(pair => pair.Address).Distinct().ToArray();
+        var occupied = (await db.ContactChannels.AsNoTracking()
+            .Where(row => channels.Contains(row.Channel) && addresses.Contains(row.Address))
+            .Select(row => new { row.Channel, row.Address }).ToListAsync(ct))
+            .Select(row => (row.Channel, row.Address)).ToHashSet();
+
+        var saved = new bool[contacts.Count];
+        var pending = new List<(int Index, Contact Contact)>();
+        for (var index = 0; index < contacts.Count; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var contact = contacts[index];
+            if (contact.Channels.Any(channel => occupied.Contains((channel.Channel, channel.Address))))
+                continue;
+            foreach (var channel in contact.Channels)
+                occupied.Add((channel.Channel, channel.Address));
+            saved[index] = true;
+            pending.Add((index, contact));
+        }
+
+        if (pending.Count == 0)
+            return saved;
+        db.Contacts.AddRange(pending.Select(item => item.Contact));
+        try
+        {
+            await SaveAsync(db, ct);
+        }
+        catch (ContactAddressConflictException)
+        {
+            // Конкурентная запись заняла адрес после предварительной проверки: сохраняем по одной записи.
+            db.ChangeTracker.Clear();
+            foreach (var (index, contact) in pending)
+            {
+                ct.ThrowIfCancellationRequested();
+                db.Contacts.Add(contact);
+                try
+                {
+                    await SaveAsync(db, ct);
+                }
+                catch (ContactAddressConflictException)
+                {
+                    saved[index] = false;
+                }
+                Detach(db, contact);
+            }
+        }
+        return saved;
+    }
+
+    /// <summary>Снимает контакт и его адреса с отслеживания, чтобы пакет не удерживал их в трекере.</summary>
+    private static void Detach(AppDbContext db, Contact contact)
+    {
+        db.Entry(contact).State = EntityState.Detached;
+        foreach (var channel in contact.Channels)
+            db.Entry(channel).State = EntityState.Detached;
+    }
+
+    /// <inheritdoc/>
     public async Task<Contact?> ReplaceAddressesAsync(Guid id,
         IEnumerable<(string Channel, string? Address)> addresses, CancellationToken ct)
     {

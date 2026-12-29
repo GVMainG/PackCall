@@ -246,6 +246,26 @@ internal sealed class FakeContactRepository : IContactRepository
         return Task.FromResult(recipient);
     }
 
+    public Task<IReadOnlyList<bool>> ImportAsync(IReadOnlyList<Contact> contacts, CancellationToken ct)
+    {
+        var saved = new bool[contacts.Count];
+        for (var index = 0; index < contacts.Count; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                EnsureUnique(contacts[index].Id, contacts[index].Channels);
+                Items.Add(contacts[index]);
+                saved[index] = true;
+            }
+            catch (ContactAddressConflictException)
+            {
+                saved[index] = false;
+            }
+        }
+        return Task.FromResult<IReadOnlyList<bool>>(saved);
+    }
+
     public Task<Contact?> ReplaceAddressesAsync(Guid id,
         IEnumerable<(string Channel, string? Address)> addresses, CancellationToken ct)
     {

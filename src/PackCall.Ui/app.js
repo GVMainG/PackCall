@@ -3,6 +3,7 @@
 (function () {
   'use strict';
   const Api = window.PackCallApi;
+  const Import = window.PackCallImport;
 
   const CAMPAIGN_STATUS = {
     Forming: 'Формируется', Draft: 'Черновик', InProgress: 'Идёт отправка',
@@ -41,6 +42,7 @@
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
     if (parts[0] === 'contacts') {
       if (parts[1] === 'new') return { view: 'contact-new', id: null };
+      if (parts[1] === 'import') return { view: 'contacts-import', id: null };
       if (parts[1]) return { view: 'contact', id: parts[1] };
       return { view: 'contacts', id: null };
     }
@@ -76,6 +78,10 @@
           ready: false, loading: false, error: null, notFound: false, busy: false,
           displayName: '', addresses: {}, original: [], errors: {}, generalError: null
         },
+        contactImport: {
+          fileName: null, records: null, packetList: [], busy: false, parseError: null,
+          error: null, interrupted: false, done: false, importedCount: 0, skipped: [], nextPacket: 0
+        },
         draft: {
           ready: false, loading: false, error: null, notFound: false, busy: false,
           name: '', messageText: '', original: null, channels: [], operators: {}, operatorsOpen: false,
@@ -86,7 +92,7 @@
       };
     },
     computed: {
-      section() { return ['contacts', 'contact', 'contact-new'].includes(this.route.view) ? 'contacts' : 'campaigns'; },
+      section() { return ['contacts', 'contact', 'contact-new', 'contacts-import'].includes(this.route.view) ? 'contacts' : 'campaigns'; },
       cardStatus() { return this.card.data ? this.card.data.campaign.status : null; },
       formation() { return this.card.data ? this.card.data.formation : null; },
       stats() { return this.card.data ? this.card.data.deliveries : null; },
@@ -147,7 +153,7 @@
       onRoute(route, keepNotice) {
         if (this.$refs.dialog && this.$refs.dialog.open) this.$refs.dialog.close();
         this.dialog.busy = false;
-        if (!keepNotice && ['campaign-new', 'campaign-edit', 'contact-new'].includes(route.view)) {
+        if (!keepNotice && ['campaign-new', 'campaign-edit', 'contact-new', 'contacts-import'].includes(route.view)) {
           this.notice = { text: null, kind: 'info', refresh: false };
         }
         this.$nextTick(() => { if (this.$refs.main) this.$refs.main.focus({ preventScroll: true }); });
@@ -165,6 +171,7 @@
             this.loadDelivery(route.id);
             break;
           case 'contacts': this.loadContacts(); break;
+          case 'contacts-import': this.resetContactImport(); break;
           case 'contact':
             this.resetContactForm();
             this.loadChannels();
@@ -395,6 +402,56 @@
         if (r.status === 409) text = (text ? text + ' ' : '') + 'Адрес уже занят или контакт изменён. Исправьте значения и сохраните снова.';
         if (r.status === 503) text = (text ? text + ' ' : '') + 'Запись откатилась (503). Проверьте состояние контакта и повторите сохранение.';
         this.contactForm.generalError = text || null;
+      },
+
+      /* --- Контакты: импорт файла --- */
+      resetContactImport() {
+        this.contactImport = {
+          fileName: null, records: null, packetList: [], busy: false, parseError: null,
+          error: null, interrupted: false, done: false, importedCount: 0, skipped: [], nextPacket: 0
+        };
+      },
+      async onImportFile(event) {
+        const file = event.target.files && event.target.files[0];
+        this.resetContactImport();
+        if (!file) return;
+        this.contactImport.fileName = file.name;
+        try {
+          const text = await file.text();
+          const records = file.name.toLowerCase().endsWith('.csv') ? Import.parseCsv(text) : Import.parseJson(text);
+          if (records.length === 0) throw new Error('Файл не содержит записей.');
+          this.contactImport.records = records;
+          this.contactImport.packetList = Import.packets(records);
+        } catch (e) {
+          this.contactImport.parseError = e.message;
+        }
+        // Повторный выбор того же файла должен снова запускать разбор.
+        event.target.value = '';
+      },
+      async runImport() {
+        const state = this.contactImport;
+        if (state.busy || !state.packetList.length) return;
+        state.busy = true; state.error = null; state.interrupted = false; state.done = false;
+        while (state.nextPacket < state.packetList.length) {
+          const packet = state.packetList[state.nextPacket];
+          const r = await Api.post('/api/contacts/import', packet);
+          if (!r.ok) {
+            state.busy = false; state.interrupted = true;
+            state.error = (r.kind === 'network'
+              ? 'Связь с сервером потеряна на пакете ' + (state.nextPacket + 1) + '.'
+              : Api.problemText(r)) + ' Импорт не завершён. Подтверждённые контакты сохранены; повтор не создаёт дублей.';
+            return;
+          }
+          state.importedCount += r.data.importedCount;
+          for (const skip of r.data.skipped || []) state.skipped.push(skip);
+          state.nextPacket++;
+        }
+        state.busy = false; state.done = true;
+        this.loadContacts();
+      },
+      importAddressText(contact) {
+        if (!contact) return '—';
+        return (contact.channels || []).map(c => (c.channel || '?') + ' · ' + (c.address == null ? '' : c.address)).join('; ') || '—';
       },
 
       /* --- Черновик кампании --- */
@@ -750,7 +807,10 @@
         <section v-if="route.view === 'contacts'">
           <div class="page-head">
             <h1>Контакты</h1>
-            <a class="btn" id="new-contact" href="#/contacts/new">Новый контакт</a>
+            <div class="page-head-actions">
+              <a class="btn outline" id="import-contacts" href="#/contacts/import">Импорт</a>
+              <a class="btn" id="new-contact" href="#/contacts/new">Новый контакт</a>
+            </div>
           </div>
           <p v-if="contacts.loading && !contacts.loaded" role="status">Загрузка…</p>
           <div v-if="contacts.error" class="error-block" role="alert">
@@ -770,6 +830,45 @@
             <pager :page="contacts.pageNumber" :page-size="contacts.pageSize" :total-pages="contacts.totalPages"
                    :total-count="contacts.totalCount" :sizes="pageSizes" @change="changeContactsPage"></pager>
           </template>
+        </section>
+
+        <section v-if="route.view === 'contacts-import'" class="limit">
+          <a class="back" href="#/contacts">← Контакты</a>
+          <h1>Импорт контактов</h1>
+          <div class="box">
+            <label for="import-file">Файл JSON или CSV</label>
+            <input id="import-file" type="file" accept=".json,.csv,application/json,text/csv"
+                   :disabled="contactImport.busy" @change="onImportFile">
+            <p class="note">JSON: массив записей вида {"displayName":"Имя","channels":[{"channel":"email","address":"адрес"}]}.
+              CSV: заголовок displayName,email,telegram; пустая клетка означает отсутствие адреса.
+              Номера записей считаются от первой записи файла; пакеты до 10 000 отправляются последовательно.</p>
+            <p v-if="contactImport.parseError" class="error" role="alert" id="import-parse-error">{{ contactImport.parseError }}</p>
+            <template v-if="contactImport.packetList.length">
+              <p id="import-summary">Файл: {{ contactImport.fileName }}. Записей: {{ contactImport.records.length }}. Пакетов: {{ contactImport.packetList.length }}.</p>
+              <div class="form-actions">
+                <button type="button" id="run-import" :disabled="contactImport.busy" @click="runImport">
+                  {{ contactImport.busy ? 'Импорт…' : (contactImport.interrupted ? 'Продолжить импорт' : 'Импортировать') }}
+                </button>
+              </div>
+            </template>
+            <p v-if="contactImport.busy" role="status" id="import-progress">Пакет {{ contactImport.nextPacket + 1 }} из {{ contactImport.packetList.length }}…</p>
+            <div v-if="contactImport.error" class="error-block" role="alert" id="import-error">
+              <p>{{ contactImport.error }}</p>
+            </div>
+            <template v-if="contactImport.done || contactImport.interrupted">
+              <p id="import-result">Сохранено контактов: {{ contactImport.importedCount }}. Пропущено записей: {{ contactImport.skipped.length }}.{{ contactImport.done ? ' Импорт завершён.' : ' Импорт не завершён.' }}</p>
+              <table v-if="contactImport.skipped.length" id="import-skipped">
+                <thead><tr><th>№ записи</th><th>Исходные значения</th><th>Причины</th></tr></thead>
+                <tbody>
+                  <tr v-for="s in contactImport.skipped" :key="s.recordNumber">
+                    <td>{{ s.recordNumber }}</td>
+                    <td>{{ s.contact ? (s.contact.displayName ? s.contact.displayName + ' · ' : '') + importAddressText(s.contact) : '—' }}</td>
+                    <td>{{ s.reasons.join(' ') }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </template>
+          </div>
         </section>
 
         <section v-if="route.view === 'contact' || route.view === 'contact-new'" class="limit">
