@@ -78,6 +78,39 @@ docker run --rm --network packcall-dev-144-net -w /work `
 & "$HOME/.venvs/packcall-ui/Scripts/python.exe" tests/acceptance/ui/run.py
 ```
 
+## Задача 2.7 (#135): проверки кандидата v0.1.0-beta.2.0
+
+- Дата: 2026-12-29. Кандидат: `53ca93f1cc6f9bfff7e31a1ae098c0abe36edc53` (ветка `test`),
+  единственный коммит на базе master `06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e`.
+- Диапазон dev: `f0d2a8ab16175aa282efd22ee15c768a072d343e..d1a8bcd07e8716c61bb6bb3d1a92dd5b389ea080`
+  (трейлеры `PackCall-Dev-From`/`PackCall-Dev-To` в коммите кандидата).
+- Локальный полный прогон: Test-ВМ `packcall-test` (Ubuntu, Linux 6.8.0-107-generic),
+  чистая копия `~/packcall-release` на SHA кандидата (`git status --porcelain` пуст),
+  `checks.py all --output ~/release-report-beta2`: **passed**, 17 команд exit 0, 255 с;
+  .NET SDK 10.0.405, Docker 29.4.0, Python 3.12.3; полный набор .NET и образы.
+  Сводный отчёт: `artifacts/release-local-beta2/report.json` (вне Git), сырые
+  `full.trx`/`python.xml` там же и на ВМ.
+- GitHub Actions: run [52516435292](https://github.com/GVMainG/PackCall/actions/runs/52516435292),
+  все обязательные задания success: проверки исходников, публикация комплекта в GHCR,
+  сверка по digest, изолированный Runner (rootless, ephemeral `packcall-isolated-vm105-b2t`).
+  Переносимость пропущена: трейлер `PackCall-Verify-Portability` не добавлен в кандидат.
+- Стенд test (изолированный Runner): **passed** — миграции и панель, смешанная кампания
+  Sent/Sent, запрет внешнего трафика эмуляторов, восстановление Worker, очистка.
+  Отчёт: `artifacts/dev-144/gh/stand/report.json`; образы по digest, комплект
+  `ghcr.io/gvmaing/packcall-candidate@sha256:0cd80ed1957c773f05ef3553872cd157717ccc76be9cf2b7d85b0dd6484ff2b`.
+- Репетиция на Test-ВМ (проекты `packcall-rehearsal-b2`, `packcall-rollback-b2`,
+  `packcall-restore-b2`, порты 18082/18083, операторы выключены):
+  комплект `packcall-v0.1.0-beta.2.0.zip` проверен `sha256sum -c SHA256SUMS`;
+  чистая установка: migrator exit 0, `GET /api/operators` = `[]`, панель 200, маркер `prod`;
+  контакт `Rehearsal B2` создан и сохранён при обновлении тем же комплектом;
+  обновление beta.1 → beta.2 применяет `CampaignIdempotency` и сохраняет контакт;
+  прямой откат прежним комплектом на новой схеме блокируется SchemaGate
+  («Схема содержит неизвестные миграции») — штатный путь отката по publish.md:
+  дамп до обновления восстановлен в отдельный проект с комплектом beta.1,
+  старый API работает и контакт сохранён; дамп после обновления восстановлен
+  в чистый том (маркер `prod`, контакт, миграция на месте); все проекты удалены с томами.
+- Продвижение в master и публикация тега выполняются только после подтверждения владельца.
+
 ## Задача 2.6 (#147): окружение и одно окно подтверждения запуска
 
 - Дата: 2026-12-29.
