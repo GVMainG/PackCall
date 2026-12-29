@@ -1245,6 +1245,95 @@ async def main():
             assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 10001
         await check("S27-import-interrupt", s27)
 
+        # --- S28 поиск и фильтр канала в справочнике и форме кампании (#145) ---
+        async def s28():
+            status, _, contact = api_call("POST", "contacts", {
+                "displayName": "Поиск Два",
+                "channels": [{"channel": "email", "address": "search-two@example.test"},
+                             {"channel": "telegram", "address": "777001"}]})
+            assert status == 201
+            cid = contact["id"]
+            # Справочник: поиск по каждому адресу возвращает один и тот же контакт.
+            await goto("#/contacts")
+            await wait_selector("#contacts-search")
+            await page.fill("#contacts-search", "search-two@example.test")
+            await page.locator("#contacts-search").press("Enter")
+            await wait_text("#contacts-list", "Поиск Два")
+            assert await page.locator("#contacts-list a").first.get_attribute("href") == "#/contacts/" + cid
+            await page.fill("#contacts-search", "777001")
+            await page.locator("#contacts-search").press("Enter")
+            await wait_text("#contacts-list", "Поиск Два")
+            assert await page.locator("#contacts-list a").first.get_attribute("href") == "#/contacts/" + cid
+            assert await page.locator("#contacts-list li").count() == 1
+            # Фильтр канала вместе с поиском: контакт с двумя каналами виден в обоих каналах.
+            await page.select_option("#contacts-channel", "telegram")
+            await wait_text("#contacts-list", "Поиск Два")
+            await page.fill("#contacts-search", "search-two@example.test")
+            await page.locator("#contacts-search").press("Enter")
+            await page.select_option("#contacts-channel", "email")
+            await wait_text("#contacts-list", "Поиск Два")
+            assert await page.locator("#contacts-list li").count() == 1
+            await page.fill("#contacts-search", "")
+            await page.locator("#contacts-search").press("Enter")
+            await page.select_option("#contacts-channel", "")
+            # Форма кампании: поиск по обоим адресам, ручной выбор сохраняется при смене запроса.
+            await goto("#/campaigns/new")
+            await wait_selector("#picker-search")
+            await page.fill("#picker-search", "search-two@example.test")
+            await page.locator("#picker-search").press("Enter")
+            await wait_text("#contact-picker", "Поиск Два")
+            await page.locator("#contact-picker .pick input").first.check()
+            await wait_text("#picked-count", "Выбрано контактов: 1")
+            await page.fill("#picker-search", "777001")
+            await page.locator("#picker-search").press("Enter")
+            await wait_text("#contact-picker", "Поиск Два")
+            assert await page.locator("#contact-picker .pick input").first.is_checked()
+            await page.select_option("#picker-channel", "telegram")
+            await wait_text("#contact-picker", "Поиск Два")
+            await page.select_option("#picker-channel", "")
+            await page.fill("#picker-search", "нет такого контакта")
+            await page.locator("#picker-search").press("Enter")
+            await wait_text("#contact-picker", "Ничего не найдено")
+            assert (await page.locator("#picked-count").text_content()).strip() == "Выбрано контактов: 1"
+            await page.fill("#picker-search", "search-two@example.test")
+            await page.locator("#picker-search").press("Enter")
+            await wait_text("#contact-picker", "Поиск Два")
+            assert await page.locator("#contact-picker .pick input").first.is_checked()
+            # Ручной черновик: снимок адреса сохраняется после смены адреса контакта.
+            await page.fill("#campaign-name", "Поиск ручной")
+            await page.fill("#campaign-text", "Текст поиска")
+            await page.check("#channel-email")
+            await page.locator("#operators-details summary").click()
+            await page.select_option("#operator-email", "EmailMockAgnostic")
+            await page.click("#save-draft")
+            await wait_text(".page-head h1", "Поиск ручной")
+            manual_id = UUID_RE.search(await current_hash()).group(0)
+            formation = api_call("GET", "campaigns/" + manual_id)[2]["formation"]
+            assert formation["selectedContactCount"] == 1 and formation["createdDeliveryCount"] == 1
+            delivery = api_call("GET", "campaigns/" + manual_id + "/deliveries?pageSize=10")[2]["items"][0]
+            assert delivery["recipientId"] == cid and delivery["recipientEmail"] == "search-two@example.test"
+            assert api_call("PATCH", "contacts/" + cid, {
+                "channels": [{"channel": "email", "address": "changed@example.test"},
+                             {"channel": "telegram", "address": "777001"}]})[0] == 200
+            after = api_call("GET", "campaigns/" + manual_id + "/deliveries?pageSize=10")[2]["items"][0]
+            assert after["recipientEmail"] == "search-two@example.test"
+            # Выбор всего справочника: снимок включает все контакты, поиск не ограничивает режим all.
+            await goto("#/campaigns/new")
+            await wait_selector("#selection-all")
+            await page.check("#selection-all")
+            await page.fill("#campaign-name", "Поиск весь справочник")
+            await page.fill("#campaign-text", "Текст поиска")
+            await page.check("#channel-email")
+            await page.locator("#operators-details summary").click()
+            await page.select_option("#operator-email", "EmailMockAgnostic")
+            total = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
+            await page.click("#save-draft")
+            await wait_text(".page-head h1", "Поиск весь справочник", timeout=120)
+            all_id = UUID_RE.search(await current_hash()).group(0)
+            formation = api_call("GET", "campaigns/" + all_id)[2]["formation"]
+            assert formation["selectedContactCount"] == total
+        await check("S28-search", s28)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()

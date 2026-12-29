@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Mvc;
 using PackCall.Api.Models;
+using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
 using PackCall.Core.Repositorys;
@@ -53,9 +54,15 @@ public sealed class ContactsController(IContactRepository contacts, ContactImpor
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json")]
     public async Task<ActionResult<PageResponse<ContactResponse>>> List(
         [FromQuery, Range(1, int.MaxValue)] int pageNumber = 1,
-        [FromQuery, Range(1, 100)] int pageSize = 20, CancellationToken ct = default)
+        [FromQuery, Range(1, 100)] int pageSize = 20,
+        [FromQuery] string? channel = null,
+        [FromQuery, MaxLength(255)] string? search = null,
+        CancellationToken ct = default)
     {
-        var page = await contacts.GetContactsAsync(pageNumber, pageSize, ct);
+        if (channel is not null && !ChannelRegistry.Names.Contains(channel, StringComparer.Ordinal))
+            throw new ArgumentException($"Неизвестный канал: '{channel}'.", nameof(channel));
+        var term = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var page = await contacts.GetContactsAsync(pageNumber, pageSize, ct, channel, term);
         return Ok(page.ToResponse(pageNumber, pageSize, contact => contact.ToContactResponse()));
     }
 

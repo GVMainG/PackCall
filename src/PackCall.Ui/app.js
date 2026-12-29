@@ -71,7 +71,7 @@
         card: { data: null, loading: false, loaded: false, error: null, notFound: false },
         deliveries: Object.assign(emptyList(), { open: false }),
         delivery: { data: null, loading: false, error: null, notFound: false },
-        contacts: emptyList(),
+        contacts: Object.assign(emptyList(), { search: '', channel: '' }),
         channels: { list: [], loading: false, loaded: false, error: null },
         operatorCatalog: { list: [], loading: false, loaded: false, error: null },
         contactForm: {
@@ -87,7 +87,7 @@
           name: '', messageText: '', original: null, channels: [], operators: {}, operatorsOpen: false,
           selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
         },
-        picker: emptyList(),
+        picker: Object.assign(emptyList(), { search: '', channel: '' }),
         seq: { campaigns: 0, card: 0, deliveries: 0, delivery: 0, contacts: 0, contact: 0, channels: 0, operators: 0, picker: 0, draft: 0 }
       };
     },
@@ -170,7 +170,7 @@
             this.delivery = { data: null, loading: false, error: null, notFound: false };
             this.loadDelivery(route.id);
             break;
-          case 'contacts': this.loadContacts(); break;
+          case 'contacts': this.loadChannels(); this.loadContacts(); break;
           case 'contacts-import': this.resetContactImport(); break;
           case 'contact':
             this.resetContactForm();
@@ -277,10 +277,16 @@
       },
 
       /* --- Контакты --- */
+      contactsQuery(state) {
+        let query = '';
+        if (state.search.trim()) query += '&search=' + encodeURIComponent(state.search.trim());
+        if (state.channel) query += '&channel=' + encodeURIComponent(state.channel);
+        return query;
+      },
       async loadContacts() {
         const seq = ++this.seq.contacts;
         this.contacts.loading = true; this.contacts.error = null;
-        const r = await Api.get('/api/contacts?pageNumber=' + this.contacts.pageNumber + '&pageSize=' + this.contacts.pageSize);
+        const r = await Api.get('/api/contacts?pageNumber=' + this.contacts.pageNumber + '&pageSize=' + this.contacts.pageSize + this.contactsQuery(this.contacts));
         if (seq !== this.seq.contacts) return;
         this.contacts.loading = false;
         if (r.ok) this.applyPage(this.contacts, r.data);
@@ -290,6 +296,7 @@
         this.contacts.pageNumber = change.page; this.contacts.pageSize = change.size;
         this.loadContacts();
       },
+      searchContacts() { this.contacts.pageNumber = 1; this.loadContacts(); },
       async loadChannels() {
         const seq = ++this.seq.channels;
         this.channels.loading = true; this.channels.error = null;
@@ -461,12 +468,12 @@
           name: '', messageText: '', original: null, channels: [], operators: {}, operatorsOpen: false,
           selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
         };
-        this.picker = Object.assign(emptyList(), { pageSize: this.picker.pageSize });
+        this.picker = Object.assign(emptyList(), { pageSize: this.picker.pageSize, search: '', channel: '' });
       },
       async loadPicker() {
         const seq = ++this.seq.picker;
         this.picker.loading = true; this.picker.error = null;
-        const r = await Api.get('/api/contacts?pageNumber=' + this.picker.pageNumber + '&pageSize=' + this.picker.pageSize);
+        const r = await Api.get('/api/contacts?pageNumber=' + this.picker.pageNumber + '&pageSize=' + this.picker.pageSize + this.contactsQuery(this.picker));
         if (seq !== this.seq.picker) return;
         this.picker.loading = false;
         if (r.ok) this.applyPage(this.picker, r.data);
@@ -476,6 +483,7 @@
         this.picker.pageNumber = change.page; this.picker.pageSize = change.size;
         this.loadPicker();
       },
+      searchPicker() { this.picker.pageNumber = 1; this.loadPicker(); },
       togglePick(id, checked) {
         if (checked) this.draft.picked[id] = true;
         else delete this.draft.picked[id];
@@ -817,8 +825,20 @@
             <p>{{ contacts.error }}</p>
             <button type="button" class="outline compact" @click="loadContacts()">Повторить чтение</button>
           </div>
+          <div class="filter-bar">
+            <label>Поиск
+              <input id="contacts-search" type="search" v-model="contacts.search" placeholder="Имя, email или chat ID"
+                     autocomplete="off" @change="searchContacts">
+            </label>
+            <label>Канал
+              <select id="contacts-channel" v-model="contacts.channel" @change="searchContacts">
+                <option value="">Все</option>
+                <option v-for="key in channels.list" :key="key" :value="key">{{ channelLabel(key) }}</option>
+              </select>
+            </label>
+          </div>
           <template v-if="contacts.loaded">
-            <p v-if="contacts.items.length === 0 && !contacts.error">Контактов пока нет.</p>
+            <p v-if="contacts.items.length === 0 && !contacts.error">{{ contacts.search.trim() || contacts.channel ? 'Ничего не найдено. Измените запрос.' : 'Контактов пока нет.' }}</p>
             <ul v-else class="rows" id="contacts-list">
               <li v-for="c in contacts.items" :key="c.id">
                 <a class="row-link" :href="'#/contacts/' + c.id">
@@ -962,8 +982,21 @@
               <p v-if="draftFieldError('selection') || draftFieldError('contactIds')" class="field-error" role="alert">{{ draftFieldError('selection') }} {{ draftFieldError('contactIds') }}</p>
               <div v-if="draft.selection === 'manual'" id="contact-picker">
                 <p class="note" id="picked-count">Выбрано контактов: {{ pickedCount }}</p>
+                <div class="filter-bar">
+                  <label>Поиск
+                    <input id="picker-search" type="search" v-model="picker.search" placeholder="Имя, email или chat ID"
+                           autocomplete="off" @change="searchPicker">
+                  </label>
+                  <label>Канал
+                    <select id="picker-channel" v-model="picker.channel" @change="searchPicker">
+                      <option value="">Все</option>
+                      <option v-for="key in channels.list" :key="key" :value="key">{{ channelLabel(key) }}</option>
+                    </select>
+                  </label>
+                </div>
                 <p v-if="picker.loading && !picker.loaded" role="status">Загрузка…</p>
-                <p v-if="picker.loaded && picker.totalCount === 0 && !picker.error">Контактов пока нет. Добавьте их в разделе <a href="#/contacts">Контакты</a>.</p>
+                <p v-if="picker.loaded && picker.totalCount === 0 && !picker.error && (picker.search.trim() || picker.channel)">Ничего не найдено. Измените запрос.</p>
+                <p v-else-if="picker.loaded && picker.totalCount === 0 && !picker.error">Контактов пока нет. Добавьте их в разделе <a href="#/contacts">Контакты</a>.</p>
                 <div v-if="picker.error" class="error-block" role="alert">
                   <p>{{ picker.error }}</p>
                   <button type="button" class="outline compact" @click="loadPicker()">Повторить чтение</button>

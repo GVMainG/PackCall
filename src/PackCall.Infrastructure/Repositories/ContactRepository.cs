@@ -151,14 +151,14 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
 
     /// <inheritdoc/>
     public Task<Contact?> GetContactAsync(Guid id, CancellationToken ct, string? channel = null) =>
-        ReadContacts(channel).Include(contact => contact.Channels)
+        ReadContacts(channel, null).Include(contact => contact.Channels)
             .SingleOrDefaultAsync(contact => contact.Id == id, ct);
 
     /// <inheritdoc/>
     public async Task<PageResult<Contact>> GetContactsAsync(
-        int pageNumber, int pageSize, CancellationToken ct, string? channel = null)
+        int pageNumber, int pageSize, CancellationToken ct, string? channel = null, string? search = null)
     {
-        var query = ReadContacts(channel);
+        var query = ReadContacts(channel, search);
         var totalCount = await query.CountAsync(ct);
         var offset = (pageNumber - 1L) * pageSize;
         if (offset >= totalCount)
@@ -169,12 +169,20 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         return new PageResult<Contact>(items, totalCount);
     }
 
-    /// <summary>Строит запрос контактов без отслеживания, при заданном канале только с этим каналом.</summary>
-    private IQueryable<Contact> ReadContacts(string? channel)
+    /// <summary>Строит запрос контактов без отслеживания: канал ограничивает наличием канала, поиск — вхождением в имя или адрес.</summary>
+    private IQueryable<Contact> ReadContacts(string? channel, string? search)
     {
         var contacts = dbContext.Contacts.AsNoTracking();
-        return channel is null
-            ? contacts
-            : contacts.Where(contact => contact.Channels.Any(address => address.Channel == channel));
+        if (channel is not null)
+            contacts = contacts.Where(contact => contact.Channels.Any(address => address.Channel == channel));
+        if (search is not null)
+        {
+            // Спецсимволы LIKE экранируются: поиск трактует запрос буквально.
+            var pattern = "%" + search.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+            contacts = contacts.Where(contact =>
+                (contact.DisplayName != null && EF.Functions.ILike(contact.DisplayName, pattern, "\\")) ||
+                contact.Channels.Any(address => EF.Functions.ILike(address.Address, pattern, "\\")));
+        }
+        return contacts;
     }
 }

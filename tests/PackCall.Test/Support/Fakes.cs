@@ -227,9 +227,13 @@ internal sealed class FakeContactRepository : IContactRepository
         Task.FromResult(ReadContacts(channel).SingleOrDefault(contact => contact.Id == id));
 
     public Task<PageResult<Contact>> GetContactsAsync(
-        int pageNumber, int pageSize, CancellationToken ct, string? channel = null)
+        int pageNumber, int pageSize, CancellationToken ct, string? channel = null, string? search = null)
     {
-        var contacts = ReadContacts(channel).OrderBy(contact => contact.Id).ToList();
+        var contacts = ReadContacts(channel)
+            .Where(contact => search is null
+                || (contact.DisplayName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)
+                || contact.Channels.Any(address => address.Address.Contains(search, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(contact => contact.Id).ToList();
         var offset = (int)Math.Min((pageNumber - 1L) * pageSize, contacts.Count);
         return Task.FromResult(new PageResult<Contact>(contacts.Skip(offset).Take(pageSize).ToList(), contacts.Count));
     }
