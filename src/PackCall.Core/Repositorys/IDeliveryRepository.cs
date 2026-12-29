@@ -27,6 +27,13 @@ namespace PackCall.Core.Repositorys
             IReadOnlySet<OperatorKey>? allowed = null);
 
         /// <summary>
+        /// Регистрирует следующую попытку только при действующем закреплении и запущенной кампании.
+        /// Подтверждение регистрации служит границей права на вызов оператора.
+        /// </summary>
+        /// <returns>Номер зарегистрированной попытки или null, если право не подтверждено.</returns>
+        Task<int?> RegisterAttemptAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct);
+
+        /// <summary>
         /// Атомарно возвращает доставки со статусом "Отправляется" и истёкшим сроком закрепления
         /// в статус "Ожидает", очищая идентификатор воркера и срок закрепления.
         /// Возвращает возвращённые доставки.

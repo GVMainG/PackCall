@@ -68,6 +68,26 @@ internal static class DeliveryTestData
         Set(delivery, nameof(Delivery.UpdatedAt), now);
     }
 
+    public static void SetAttemptCountersForTest(this Delivery delivery, int attemptCount,
+        int outcomeCount = 0, int unknownCount = 0)
+    {
+        Set(delivery, nameof(Delivery.AttemptCount), attemptCount);
+        Set(delivery, nameof(Delivery.OutcomeCount), outcomeCount);
+        Set(delivery, nameof(Delivery.UnknownCount), unknownCount);
+    }
+
+    /// <summary>Повторяет учёт восстановления: зарегистрированная попытка без исхода расходует одну неопределённость.</summary>
+    public static void CountRecoveredUnknownForTest(this Delivery delivery)
+    {
+        if (delivery.AttemptCount <= delivery.OutcomeCount)
+            return;
+        Set(delivery, nameof(Delivery.UnknownCount), delivery.UnknownCount + 1);
+        Set(delivery, nameof(Delivery.OutcomeCount), delivery.AttemptCount);
+    }
+
+    public static void SetOutcomeForTest(this Delivery delivery) =>
+        Set(delivery, nameof(Delivery.OutcomeCount), delivery.OutcomeCount + 1);
+
     private static void Set(Delivery delivery, string property, object? value) =>
         typeof(Delivery).GetProperty(property)!.SetValue(delivery, value);
 }

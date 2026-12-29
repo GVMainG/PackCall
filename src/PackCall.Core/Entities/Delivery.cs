@@ -58,10 +58,26 @@ public sealed class Delivery
     /// </summary>
     public int TransitionCount { get; private set; }
 
+    /// <summary>
+    /// Число попыток с зафиксированным исходом; восстановление сверяет его с числом регистраций.
+    /// </summary>
+    public int OutcomeCount { get; private set; }
+
     public Campaign Campaign { get; private set; } = null!;
     public Contact Contact { get; private set; } = null!;
 
     private Delivery() { }
+
+    /// <summary>
+    /// Фиксирует номер зарегистрированной попытки перед вызовом оператора.
+    /// Допустим следующий по порядку номер либо тот же номер при повторной регистрации того же закрепления.
+    /// </summary>
+    public void RegisterAttempt(int attemptNo)
+    {
+        if (attemptNo != AttemptCount + 1 && attemptNo != AttemptCount)
+            throw new ArgumentOutOfRangeException(nameof(attemptNo), "Номер попытки должен быть следующим по порядку.");
+        AttemptCount = attemptNo;
+    }
 
     #region Смена статусов
 

@@ -409,13 +409,30 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         return Task.FromResult<IReadOnlyList<Delivery>>(captured);
     }
 
+    public Task<int?> RegisterAttemptAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct)
+    {
+        var delivery = _store.SingleOrDefault(row => row.Id == deliveryId &&
+            row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId &&
+            row.LockExpiresAt == lockExpiresAt && lockExpiresAt > DateTime.UtcNow &&
+            (row.Campaign is null || row.Campaign.Status == CampaignStatus.InProgress));
+        if (delivery is null)
+            return Task.FromResult<int?>(null);
+        // Как и SQL-репозиторий, фейк не трогает сущность в памяти: номер применяет сервис.
+        // Одно закрепление регистрирует одну попытку: повторная регистрация возвращает тот же номер.
+        return Task.FromResult<int?>(delivery.AttemptCount > delivery.OutcomeCount
+            ? delivery.AttemptCount : delivery.AttemptCount + 1);
+    }
+
     public Task<IReadOnlyList<Delivery>> ReleaseExpiredLocksAsync(CancellationToken ct)
     {
         var now = DateTime.UtcNow;
         var released = _store.Where(d => d.DeliveryStatus == DeliveryStatus.InProgress &&
             d.LockExpiresAt is not null && d.LockExpiresAt <= now).ToList();
         foreach (var delivery in released)
+        {
+            delivery.CountRecoveredUnknownForTest();
             delivery.SetWaitingForTest(now);
+        }
         return Task.FromResult<IReadOnlyList<Delivery>>(released);
     }
 
@@ -436,13 +453,20 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
             row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId &&
             row.LockExpiresAt == lockExpiresAt && lockExpiresAt > now);
         delivery?.SetCapturedForTest(workerId, now + retryAfter, now);
+        delivery?.SetOutcomeForTest();
         return Task.FromResult(delivery is not null);
     }
 
     public Func<Task<bool>>? CompleteHandler { get; set; }
     public int PendingChecks { get; private set; }
-    public Task<bool> TryCompleteAsync(Delivery delivery, string? workerId, DateTime? lockExpiresAt, CancellationToken ct) =>
-        CompleteHandler?.Invoke() ?? Task.FromResult(workerId is not null && lockExpiresAt > DateTime.UtcNow);
+    public async Task<bool> TryCompleteAsync(Delivery delivery, string? workerId, DateTime? lockExpiresAt, CancellationToken ct)
+    {
+        var applied = CompleteHandler is not null ? await CompleteHandler()
+            : workerId is not null && lockExpiresAt > DateTime.UtcNow;
+        if (applied)
+            delivery.SetOutcomeForTest();
+        return applied;
+    }
 
     public Task<bool> HasPendingDeliveriesAsync(Guid campaignId, CancellationToken ct)
     {

@@ -119,6 +119,7 @@ namespace PackCall.Infrastructure
                 entity.Property(e => e.UnknownCount).HasColumnName("unknown_count").HasDefaultValue(0);
                 entity.Property(e => e.NextAttemptAt).HasColumnName("next_attempt_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.TransitionCount).HasColumnName("transition_count").HasDefaultValue(0);
+                entity.Property(e => e.OutcomeCount).HasColumnName("outcome_count").HasDefaultValue(0);
                 entity.HasOne(e => e.Campaign).WithMany(c => c.Deliveries).HasForeignKey(e => e.CampaignId).HasConstraintName("fk_deliveries_campaigns").OnDelete(DeleteBehavior.Cascade);
                 entity.HasOne(e => e.Contact).WithMany(r => r.Deliveries).HasForeignKey(e => e.ContactId).HasConstraintName("fk_deliveries_contacts").OnDelete(DeleteBehavior.Cascade);
                 entity.HasIndex(e => new { e.CampaignId, e.ContactId, e.Channel }).HasDatabaseName("ix_deliveries_campaign_contact_channel").IsUnique();

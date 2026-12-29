@@ -243,6 +243,12 @@ namespace PackCall.Infrastructure.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("operator");
 
+                    b.Property<int>("OutcomeCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("outcome_count");
+
                     b.Property<int>("TransitionCount")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")

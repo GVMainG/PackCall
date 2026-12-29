@@ -125,6 +125,37 @@ public sealed class DeliveryRepository(
     }
 
     /// <inheritdoc/>
+    public async Task<int?> RegisterAttemptAsync(
+        Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct)
+    {
+        var inProgress = (int)DeliveryStatus.InProgress;
+        var campaignInProgress = (int)CampaignStatus.InProgress;
+        // Регистрация под FOR UPDATE: номер попытки уникален и последователен, право проверяется до HTTP.
+        var registered = await dbContext.Deliveries
+            .FromSqlInterpolated($$"""
+                WITH locked AS MATERIALIZED (
+                    SELECT delivery.id, delivery.lock_expires_at
+                    FROM deliveries AS delivery
+                    INNER JOIN campaigns AS campaign ON campaign.id = delivery.campaign_id
+                    WHERE delivery.id = {{deliveryId}} AND delivery.delivery_status = {{inProgress}}
+                      AND delivery.worker_id = {{workerId}} AND delivery.lock_expires_at = {{lockExpiresAt}}
+                      AND campaign.status = {{campaignInProgress}}
+                    FOR UPDATE OF delivery
+                )
+                UPDATE deliveries AS delivery
+                SET attempt_count = CASE WHEN delivery.attempt_count > delivery.outcome_count
+                        THEN delivery.attempt_count ELSE delivery.attempt_count + 1 END,
+                    updated_at = clock_timestamp()
+                FROM locked
+                WHERE delivery.id = locked.id AND locked.lock_expires_at > clock_timestamp()
+                RETURNING delivery.*
+                """)
+            .AsNoTracking()
+            .ToListAsync(ct);
+        return registered.Count == 0 ? null : registered[0].AttemptCount;
+    }
+
+    /// <inheritdoc/>
     public async Task<bool> DeferCapturedAsync(
         Guid deliveryId, string workerId, DateTime lockExpiresAt, TimeSpan retryAfter, CancellationToken ct)
     {
@@ -136,6 +167,7 @@ public sealed class DeliveryRepository(
                 FOR UPDATE
             )
             UPDATE deliveries SET lock_expires_at = clock_timestamp() + {retryAfter},
+                                  outcome_count = outcome_count + 1,
                                   updated_at = clock_timestamp()
             FROM locked WHERE deliveries.id = locked.id AND locked.lock_expires_at > clock_timestamp()
             """, ct);
@@ -162,6 +194,9 @@ public sealed class DeliveryRepository(
                     SET delivery_status = {{waiting}},
                         worker_id = NULL,
                         lock_expires_at = NULL,
+                        unknown_count = delivery.unknown_count +
+                            CASE WHEN delivery.attempt_count > delivery.outcome_count THEN 1 ELSE 0 END,
+                        outcome_count = GREATEST(delivery.outcome_count, delivery.attempt_count),
                         updated_at = clock_timestamp()
                     FROM locked
                     WHERE delivery.id = locked.id AND locked.delivery_status = {{inProgress}}
@@ -219,7 +254,8 @@ public sealed class DeliveryRepository(
             )
             UPDATE deliveries AS delivery
             SET delivery_status = {{terminal}}, updated_at = {{delivery.UpdatedAt}},
-                completed_at = {{delivery.CompletedAt}}, worker_id = NULL, lock_expires_at = NULL
+                completed_at = {{delivery.CompletedAt}}, worker_id = NULL, lock_expires_at = NULL,
+                outcome_count = delivery.outcome_count + 1
             FROM locked
             WHERE delivery.id = locked.id AND delivery.delivery_status = {{inProgress}}
               AND delivery.worker_id = {{workerId}} AND delivery.lock_expires_at = {{lockExpiresAt}}

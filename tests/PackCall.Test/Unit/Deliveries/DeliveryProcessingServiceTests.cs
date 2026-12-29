@@ -177,4 +177,41 @@ public class DeliveryProcessingServiceTests
         Assert.Empty(_journal.Entries);
         Assert.Equal(0, _deliveryRepository.PendingChecks);
     }
+
+    [Fact]
+    public async Task Process_WhenLeaseExpired_DoesNotRegisterOrSend()
+    {
+        var delivery = AddWaitingDelivery(CreateStartedCampaign());
+        delivery.SetCapturedForTest("worker-1", DateTime.UtcNow.AddSeconds(-5));
+
+        await _service.ProcessAsync(delivery, CancellationToken.None);
+
+        Assert.Empty(_sender.Requests);
+        Assert.Empty(_journal.Entries);
+        Assert.Equal(0, delivery.AttemptCount);
+        Assert.Equal(DeliveryStatus.InProgress, delivery.DeliveryStatus);
+    }
+
+    [Fact]
+    public async Task ReleaseExpiredLocks_RegisteredAttemptWithoutOutcome_CountsOneUnknown()
+    {
+        var campaign = CreateStartedCampaign();
+        var registered = AddWaitingDelivery(campaign);
+        var unregistered = AddWaitingDelivery(campaign);
+        var now = DateTime.UtcNow;
+        registered.SetCapturedForTest("worker-dead", now.AddSeconds(-5), now);
+        registered.SetAttemptCountersForTest(attemptCount: 1);
+        unregistered.SetCapturedForTest("worker-dead", now.AddSeconds(-5), now);
+
+        Assert.Equal(2, await _service.ReleaseExpiredLocksAsync(CancellationToken.None));
+
+        Assert.Equal(DeliveryStatus.Waiting, registered.DeliveryStatus);
+        Assert.Equal(1, registered.UnknownCount);
+        Assert.Equal(1, registered.OutcomeCount);
+        Assert.Equal(0, unregistered.UnknownCount);
+        Assert.Equal(0, unregistered.AttemptCount);
+        // Повторное восстановление не удваивает счётчики.
+        Assert.Equal(0, await _service.ReleaseExpiredLocksAsync(CancellationToken.None));
+        Assert.Equal(1, registered.UnknownCount);
+    }
 }

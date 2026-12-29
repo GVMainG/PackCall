@@ -70,21 +70,42 @@ public sealed class DeliveryAttemptCountersMigrationTests : IAsyncLifetime
         await migrator.MigrateAsync(Candidate);
 
         Assert.Equal(Candidate, (await db.Database.GetAppliedMigrationsAsync()).Last());
-        var deliveries = await db.Deliveries.AsNoTracking().OrderBy(delivery => delivery.Id).ToArrayAsync();
-        Assert.Equal(4, deliveries.Length);
-        Assert.Equal(new[] { 0, 1, 2, -1 }, deliveries.Select(delivery => (int)delivery.DeliveryStatus));
+        // Чтение через SQL: текущая модель содержит колонки более поздних миграций, которых в этой схеме ещё нет.
+        var deliveries = new List<(int Status, string? Address, string? Worker, DateTime? LockExpires, DateTime? Completed,
+            int AttemptCount, int UnknownCount, int TransitionCount, DateTime? NextAttempt)>();
+        await using (var connection = new NpgsqlConnection(ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand("""
+                SELECT delivery_status, address_snapshot, worker_id, lock_expires_at, completed_at,
+                       attempt_count, unknown_count, transition_count, next_attempt_at
+                FROM deliveries ORDER BY id
+                """, connection);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                deliveries.Add((
+                    reader.GetInt32(0),
+                    reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetDateTime(3),
+                    reader.IsDBNull(4) ? null : reader.GetDateTime(4),
+                    reader.GetInt32(5), reader.GetInt32(6), reader.GetInt32(7),
+                    reader.IsDBNull(8) ? null : reader.GetDateTime(8)));
+        }
+        Assert.Equal(4, deliveries.Count);
+        Assert.Equal(new[] { 0, 1, 2, -1 }, deliveries.Select(delivery => delivery.Status));
         Assert.Equal(new[] { "user@example.test", "other@example.test", "user@example.test", "other@example.test" },
-            deliveries.Select(delivery => delivery.AddressSnapshot));
-        Assert.Equal("worker", deliveries[1].WorkerId);
-        Assert.Equal(new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc), deliveries[1].LockExpiresAt);
-        Assert.Equal(new DateTime(2026, 4, 1, 0, 0, 0, DateTimeKind.Utc), deliveries[2].CompletedAt);
+            deliveries.Select(delivery => delivery.Address));
+        Assert.Equal("worker", deliveries[1].Worker);
+        Assert.Equal(new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc), deliveries[1].LockExpires);
+        Assert.Equal(new DateTime(2026, 4, 1, 0, 0, 0, DateTimeKind.Utc), deliveries[2].Completed);
         // Старые строки не получают выдуманную историю: счётчики с нуля, повтор не назначен.
         Assert.All(deliveries, delivery =>
         {
             Assert.Equal(0, delivery.AttemptCount);
             Assert.Equal(0, delivery.UnknownCount);
             Assert.Equal(0, delivery.TransitionCount);
-            Assert.Null(delivery.NextAttemptAt);
+            Assert.Null(delivery.NextAttempt);
         });
         // Журнал сохранён целиком; номера переходов и попыток у прежних записей отсутствуют.
         Assert.Equal(2L, await SqlAsync("SELECT count(*) FROM delivery_status_journal"));

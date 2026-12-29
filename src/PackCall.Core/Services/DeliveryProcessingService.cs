@@ -141,6 +141,19 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 delivery.AddressSnapshot,
                 campaign.MessageText);
 
+            // Регистрация попытки — граница права на вызов: без подтверждённого закрепления HTTP запрещён.
+            if (workerId is null || lockExpiresAt is not { } leaseExpiry)
+            {
+                outcome = Outcome.StaleResult;
+                return;
+            }
+            if (await _deliveryRepository.RegisterAttemptAsync(delivery.Id, workerId, leaseExpiry, ct) is not { } attemptNo)
+            {
+                outcome = Outcome.StaleResult;
+                return;
+            }
+            delivery.RegisterAttempt(attemptNo);
+
             ct.ThrowIfCancellationRequested();
             var result = await MeasuredOperation.Run(Operation.OperatorCall,
                 () => sender.SendAsync(request, ct),
