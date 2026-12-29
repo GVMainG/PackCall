@@ -94,6 +94,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     {
         var outcome = Outcome.TerminalPathComplete;
         var applied = false;
+        CancellationTokenSource? persistDeadline = null;
         PerformanceMetrics.Count(Event.ServiceStarted);
         try
         {
@@ -166,7 +167,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 Event.OperatorFinished, time: _time);
 
             // Провайдер уже ответил: результат сохраняется в пределах срока записи даже при отмене закрепления.
-            using var persistDeadline = CancellationTokenSource.CreateLinkedTokenSource(shutdownCt);
+            persistDeadline = CancellationTokenSource.CreateLinkedTokenSource(shutdownCt);
             persistDeadline.CancelAfter(TimeSpan.FromSeconds(5));
             var persistCt = persistDeadline.Token;
 
@@ -223,10 +224,15 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 // Неясный результат фиксации: перечитать состояние и повторить запись подтверждения из памяти без нового HTTP.
-                // Краткий отказ БД не должен прерывать штатный повтор. Окно записи переживает срок повтора на один
-                // интервал опроса, чтобы цикл завершил повтор по своему сроку и вернул исходную ошибку, а не отмену.
-                persistDeadline.CancelAfter(_persistRetryTimeout + TimeSpan.FromSeconds(1));
-                persisted = await RetryPersistFromMemoryAsync(delivery, workerId, leaseExpiry, persistCt);
+                // Повтор ограничен собственным сроком и остановкой процесса, а не окном одной записи:
+                // краткий отказ БД не прерывает штатное сохранение подтверждения.
+                persisted = await RetryPersistFromMemoryAsync(delivery, workerId, leaseExpiry, shutdownCt);
+                // Журнал, поздний успех и сверка кампании после повтора получают новое окно записи.
+                var retryWindow = CancellationTokenSource.CreateLinkedTokenSource(shutdownCt);
+                retryWindow.CancelAfter(TimeSpan.FromSeconds(5));
+                persistDeadline.Dispose();
+                persistDeadline = retryWindow;
+                persistCt = retryWindow.Token;
             }
             if (!persisted)
             {
@@ -272,6 +278,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         }
         finally
         {
+            persistDeadline?.Dispose();
             if (ProcessingObservation.Current is { } observation) observation.Outcome = outcome;
             PerformanceMetrics.Count(Event.ProcessingFinished, outcome);
             if (applied && outcome is Outcome.Cancelled or Outcome.Error)
@@ -387,10 +394,13 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         {
             ct.ThrowIfCancellationRequested();
             await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            // Окно одной записи не даёт зависшему вызову БД выйти за пределы повтора; срок повтора проверяется после вызова.
+            using var callWindow = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            callWindow.CancelAfter(TimeSpan.FromSeconds(5));
             Delivery? current;
             try
             {
-                current = await _deliveryRepository.Get(delivery.Id, ct);
+                current = await _deliveryRepository.Get(delivery.Id, callWindow.Token);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -411,7 +421,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             try
             {
                 return await MeasuredOperation.Run(Operation.ResultPersist,
-                    () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, ct),
+                    () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, callWindow.Token),
                     value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
