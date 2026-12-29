@@ -23,7 +23,7 @@ class Handler(BaseHTTPRequestHandler):
 
         request = json.loads(self.read_body())
         scenario = request["message_text"]
-        if scenario not in {"timeout", "mismatch"}:
+        if scenario not in {"timeout", "mismatch", "toxi-timeout", "toxi-down"}:
             self.send_error(400)
             return
         delivery_id = str(UUID(request["delivery_id"]))
@@ -31,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
             attempt = attempts.get(delivery_id, 0) + 1
             attempts[delivery_id] = attempt
 
-        if scenario == "timeout" and attempt == 1:
+        if scenario in {"timeout", "toxi-timeout"} and attempt == 1:
             response = None
         elif scenario == "mismatch" and attempt == 1:
             response = {"result": "accepted", "code": "SimulatedOperatorRejected"}

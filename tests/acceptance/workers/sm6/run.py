@@ -397,8 +397,8 @@ def run_toxi(stand, scenario):
         stand.toxi_add_latency(5000)
     else:
         stand.toxi_set_enabled(False)
-    # Текст timeout: фикстура принимает запрос и задерживает ответ; обрыв TCP проверяется отсутствием запроса.
-    campaign_id = new_campaign(stand, f"SM-6 A {scenario}", "timeout")
+    # Текст сценария совпадает с папкой отметок фикстуры; обрыв TCP проверяется отсутствием запроса.
+    campaign_id = new_campaign(stand, f"SM-6 A {scenario}", scenario)
     worker = stand.start_probe(scenario, "-d", "-e", "TEST_SENDER_MODE=http",
                                "-e", "TEST_OPERATOR_URL=http://toxiproxy:18080/")
     first = marker(folder, 1, "entered")
