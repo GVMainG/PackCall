@@ -98,3 +98,37 @@ docker run --rm --network packcall-dev-144-net -w /work `
 
 Команды воспроизведения — те же, что в записи 2.2 (фильтр `Category=Unit|Module=Contacts`,
 TRX `search.trx`; полный прогон приёмки панели).
+
+## Задачи 2.4 и 2.5 (#146): Idempotency-Key и отмена формирования
+
+- Дата: 2026-12-29.
+- Коммит: `ac83922359a66927167600c82e3a289ba7d52e14` (ветка `dev`).
+- Рабочее дерево на момент прогона приёмки чистое (зафиксировано раннером).
+- Окружение: то же, что в записи 2.2 (SDK-контейнер 10.0.404, PostgreSQL 18.6;
+  приёмка — Chrome 159.0.8154.113, Playwright 1.66.1, Python 3.14.5).
+- Состав .NET: юнит- и интеграционные тесты идемпотентности и отмены, модули Campaigns
+  и Migrations: повтор с тем же ключом возвращает прежний ID (включая Forming через
+  управляемую гонку публикации), изменённый запрос — 409, конкурентные запросы — один ID
+  и одна кампания с 2000 доставок, без ключа — прежний контракт, удаление освобождает ключ;
+  отмена выигравшей гонки удаляет кампанию и доставки и завершает создание ошибкой,
+  проигравшая отмена сохраняет готовый Draft (409); миграция CampaignIdempotency
+  применяется повторно и сохраняет прежние строки.
+- Результат .NET: **Passed: 141, Failed: 0, Skipped: 0** (TRX `story-146.trx`).
+- Приёмка панели: **31 проверка, 0 падений**, включая S29-cancel-forming: длительность
+  формирования, кнопка отмены только в Forming, подтверждённая отмена (204) возвращает
+  к списку, проигравшая гонку отмена (409) перечитывает фактический Draft.
+- Сырые артефакты: `artifacts/dev-144/story-146.trx`, `tests/acceptance/ui/run-20261229-121826/` — вне Git.
+
+Команды воспроизведения (из корня репозитория):
+
+```powershell
+docker run --rm --network packcall-dev-144-net -w /work `
+  -e PACKCALL_TEST_POSTGRES='Host=packcall-dev-144;Database=postgres;Username=postgres;Pooling=false' `
+  -e ConnectionStrings__Postgres='Host=packcall-dev-144;Database=postgres;Username=postgres;Pooling=false' `
+  -e PACKCALL_ENVIRONMENT=test -e TEST_SENDER_MODE=inprocess `
+  --mount type=bind,source=$PWD,target=/source,readonly `
+  --mount type=bind,source=$PWD\artifacts\dev-144,target=/results `
+  mcr.microsoft.com/dotnet/sdk:10.0 sh -ec "tar -C /source --exclude=bin --exclude=obj -cf /tmp/source.tar config src tests; tar -xf /tmp/source.tar; dotnet test tests/PackCall.Test --filter 'FullyQualifiedName~Idempotency|Module=Campaigns|Module=Migrations' --logger 'trx;LogFileName=story-146.trx' --results-directory /results"
+
+& "$HOME/.venvs/packcall-ui/Scripts/python.exe" tests/acceptance/ui/run.py
+```
