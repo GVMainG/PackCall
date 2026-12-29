@@ -87,7 +87,8 @@ public class PerformancePostgresTests : PostgresTestBase
         if (scenario is "stale" or "unknown_commit")
         {
             completion.MustHaveHappenedOnceExactly();
-            A.CallTo(() => repository.TryCompleteAsync(delivery, capturedOwner, capturedExpiry, processingToken)).MustHaveHappenedOnceExactly();
+            // Фиксация использует независимый срок записи, а не токен закрепления.
+            A.CallTo(() => repository.TryCompleteAsync(delivery, capturedOwner, capturedExpiry, A<CancellationToken>._)).MustHaveHappenedOnceExactly();
         }
         var window = collector.Close()!;
         long Count(Event metric, Outcome outcome) => window.Counters.GetValueOrDefault(new((int)metric, outcome, Purpose.None))?.Delta ?? 0;

@@ -57,7 +57,7 @@ builder.Services.AddSchemaGate(environment);
 builder.Services.AddHostedService<WorkerReadinessGate>();
 builder.Services.Configure<DeliveryWorkerOptions>(o => {
     o.Parallelism = 1; o.BatchSize = 1;
-    o.LockDuration = TimeSpan.FromSeconds(sm6Case == "recovery" ? 60 : sm6Case == "limit" ? 5 : 20);
+    o.LockDuration = TimeSpan.FromSeconds(sm6Case == "recovery" ? 60 : 20);
     o.RecoveryInterval = TimeSpan.FromMilliseconds(100); o.IdleDelay = TimeSpan.FromMilliseconds(100);
 });
 var stale = Environment.GetEnvironmentVariable("STALE_FILE");

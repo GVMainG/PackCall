@@ -37,18 +37,19 @@ public sealed class DeliveryMeasurementTests
     }
 
     [Fact]
-    public async Task CancellationAfterTrueRetainsTerminalAndSkipsJournal()
+    public async Task CancellationAfterTrue_RetainsTerminalAndWritesJournalWithinBudget()
     {
         using var collector = Collector();
         using var cancellation = new CancellationTokenSource();
         var fixture = await Create(true);
         fixture.Deliveries.CompleteHandler = () => { cancellation.Cancel(); return Task.FromResult(true); };
-        await Assert.ThrowsAsync<OperationCanceledException>(() => fixture.Service.ProcessAsync(fixture.Delivery, cancellation.Token));
+        // Отмена закрепления после подтверждённого результата не отменяет запись в пределах срока.
+        await fixture.Service.ProcessAsync(fixture.Delivery, cancellation.Token);
         var window = collector.Close()!;
         Assert.Equal(1, Count(window, Event.TerminalApplied, Outcome.Sent));
-        Assert.Equal(1, Count(window, Event.AfterTerminalApplied, Outcome.Cancelled));
-        Assert.Equal(0, Count(window, Event.ProcessingFinished, Outcome.TerminalPathComplete));
-        Assert.Empty(fixture.Journal.Entries);
+        Assert.Equal(0, Count(window, Event.AfterTerminalApplied, Outcome.Cancelled));
+        Assert.Equal(1, Count(window, Event.ProcessingFinished, Outcome.TerminalPathComplete));
+        Assert.Single(fixture.Journal.Entries);
     }
 
     [Theory]

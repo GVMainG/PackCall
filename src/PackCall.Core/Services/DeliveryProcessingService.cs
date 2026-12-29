@@ -165,24 +165,25 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 value => value.RetryAfter.HasValue ? Outcome.Deferred : value.IsSuccess ? Outcome.Accepted : Outcome.Rejected,
                 Event.OperatorFinished, time: _time);
 
+            // Провайдер уже ответил: результат сохраняется в пределах срока записи даже при отмене закрепления.
+            using var persistDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var persistCt = persistDeadline.Token;
+
             if (result.RetryAfter is { } retryAfter)
             {
                 // Провайдер уже ответил. Сохраняем срок повтора даже при штатной остановке воркера.
-                using var persistDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var deferred = workerId is not null && lockExpiresAt is { } expiresAt
                     && await _deliveryRepository.DeferCapturedAsync(delivery.Id, workerId, expiresAt, retryAfter, persistDeadline.Token);
                 outcome = deferred ? Outcome.Deferred : Outcome.StaleResult;
                 return;
             }
 
-            ct.ThrowIfCancellationRequested();
-
             var now = DateTime.UtcNow;
             if (!result.IsSuccess && delivery.UnknownCount > 0)
             {
                 // Отказ не доказывает провал прежней неопределённой попытки: повтор в пределах лимита.
                 var continued = await MeasuredOperation.Run(Operation.ResultPersist,
-                    () => _deliveryRepository.TryRecordUncertainRejectionAsync(delivery.Id, workerId, leaseExpiry, ct),
+                    () => _deliveryRepository.TryRecordUncertainRejectionAsync(delivery.Id, workerId, leaseExpiry, persistCt),
                     value => value is not null ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time);
                 if (continued is null)
                 {
@@ -196,13 +197,13 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                     applied = true;
                     PerformanceMetrics.Count(Event.TerminalApplied, Outcome.Unknown);
                 }
-                ct.ThrowIfCancellationRequested();
+                persistCt.ThrowIfCancellationRequested();
                 await AppendMeasuredAsync(new StatusChangeEntry(
                     delivery.CampaignId, delivery.Id, previousStatus, continued.DeliveryStatus,
                     workerId, continued.UpdatedAt, OperatorResult: result.Error,
-                    TransitionNo: continued.TransitionCount, AttemptNo: AttemptOrNull(continued.AttemptCount)), ct,
+                    TransitionNo: continued.TransitionCount, AttemptNo: AttemptOrNull(continued.AttemptCount)), persistCt,
                     exhausted ? Purpose.Terminal : Purpose.Recovery);
-                await CompleteCampaignIfFinishedAsync(delivery.CampaignId, ct);
+                await CompleteCampaignIfFinishedAsync(delivery.CampaignId, persistCt);
                 return;
             }
             if (result.IsSuccess)
@@ -215,28 +216,28 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             try
             {
                 persisted = await MeasuredOperation.Run(Operation.ResultPersist,
-                    () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, ct),
+                    () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, persistCt),
                     value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 // Неясный результат фиксации: перечитать состояние и повторить запись подтверждения из памяти без нового HTTP.
-                persisted = await RetryPersistFromMemoryAsync(delivery, workerId, leaseExpiry, ct);
+                persisted = await RetryPersistFromMemoryAsync(delivery, workerId, leaseExpiry, persistCt);
             }
             if (!persisted)
             {
                 // Проверенный поздний успех зарегистрированной попытки — исключение из правила закрепления.
                 if (IsVerifiedLateSuccess(delivery, result) &&
-                    await _deliveryRepository.TryApplyLateSuccessAsync(delivery.Id, attemptNo, ct) is { } late)
+                    await _deliveryRepository.TryApplyLateSuccessAsync(delivery.Id, attemptNo, persistCt) is { } late)
                 {
                     applied = true;
                     PerformanceMetrics.Count(Event.TerminalApplied, Outcome.Sent);
-                    ct.ThrowIfCancellationRequested();
+                    persistCt.ThrowIfCancellationRequested();
                     await AppendMeasuredAsync(new StatusChangeEntry(
                         late.CampaignId, late.DeliveryId, late.PreviousStatus, DeliveryStatus.Sent,
                         workerId, late.UpdatedAt, OperatorResult: result.Error ?? "AcceptedByProvider",
-                        TransitionNo: late.TransitionCount, AttemptNo: attemptNo), ct, Purpose.Terminal);
-                    await CompleteCampaignIfFinishedAsync(late.CampaignId, ct);
+                        TransitionNo: late.TransitionCount, AttemptNo: attemptNo), persistCt, Purpose.Terminal);
+                    await CompleteCampaignIfFinishedAsync(late.CampaignId, persistCt);
                     return;
                 }
                 outcome = Outcome.StaleResult;
@@ -246,7 +247,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             PerformanceMetrics.Count(Event.TerminalApplied,
                 delivery.DeliveryStatus == DeliveryStatus.Sent ? Outcome.Sent : Outcome.Failed);
 
-            ct.ThrowIfCancellationRequested();
+            persistCt.ThrowIfCancellationRequested();
 
             await AppendMeasuredAsync(new StatusChangeEntry(
                 delivery.CampaignId,
@@ -256,9 +257,9 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 workerId,
                 now,
                 OperatorResult: result.Error ?? "AcceptedByProvider",
-                TransitionNo: delivery.TransitionCount, AttemptNo: AttemptOrNull(delivery.AttemptCount)), ct, Purpose.Terminal);
+                TransitionNo: delivery.TransitionCount, AttemptNo: AttemptOrNull(delivery.AttemptCount)), persistCt, Purpose.Terminal);
 
-            await CompleteCampaignIfFinishedAsync(delivery.CampaignId, ct);
+            await CompleteCampaignIfFinishedAsync(delivery.CampaignId, persistCt);
         }
         catch (Exception exception)
         {

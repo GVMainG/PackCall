@@ -123,4 +123,18 @@ public class LateSuccessServiceTests
         Assert.Null(await _deliveries.TryApplyLateSuccessAsync(Guid.NewGuid(), 1, CancellationToken.None));
         Assert.Equal(DeliveryStatus.InProgress, delivery.DeliveryStatus);
     }
+
+    [Fact]
+    public async Task ConfirmedResult_SavedEvenWhenLeaseTokenCancelled()
+    {
+        var delivery = AddCaptured();
+        using var cancellation = new CancellationTokenSource();
+        _sender.Handler = _ => { cancellation.Cancel(); return SendResult.Success(); };
+
+        await _service.ProcessAsync(delivery, cancellation.Token);
+
+        // Ответ оператора уже получен: отмена закрепления не отменяет фиксацию результата.
+        Assert.Equal(DeliveryStatus.Sent, delivery.DeliveryStatus);
+        Assert.Single(_journal.Entries, entry => entry.NewStatus == DeliveryStatus.Sent);
+    }
 }

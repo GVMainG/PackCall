@@ -193,8 +193,9 @@ def run_b_c(stand, report):
 
 def run_d(stand, report):
     control = stand.output / "control"
-    original_folder = control / "late-original"
-    successor_folder = control / "late-successor"
+    # Имена папок совпадают с именами сценариев: отметки пишет /control/<scenario>.
+    original_folder = control / "late-success"
+    successor_folder = control / "stale-rejection"
     for folder in (original_folder, successor_folder):
         folder.mkdir()
         (folder / "allow-attempt-1").touch()
