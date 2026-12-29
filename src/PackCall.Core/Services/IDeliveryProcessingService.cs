@@ -33,7 +33,12 @@ public interface IDeliveryProcessingService
     /// <exception cref="ArgumentNullException">Доставка равна null.</exception>
     /// <exception cref="DomainException">Доставка не в обработке или кампания не запущена и не приостановлена.</exception>
     /// <exception cref="KeyNotFoundException">Кампания доставки не найдена.</exception>
-    Task ProcessAsync(Delivery delivery, CancellationToken ct);
+    /// <param name="ct">Отмена обработки: истечение закрепления, остановка вызовов или остановка процесса.</param>
+    /// <param name="shutdownCt">
+    /// Отмена остановки процесса. Повтор сохранения подтверждения переживает истечение закрепления
+    /// и краткий отказ БД в пределах своего срока; при остановке процесса этот токен прерывает повтор.
+    /// </param>
+    Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default);
 
     /// <summary>
     /// Возвращает доставки с истёкшим закреплением в Waiting, записывает возврат в журнал

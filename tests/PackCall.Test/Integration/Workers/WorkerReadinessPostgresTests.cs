@@ -607,10 +607,10 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
             return captured;
         }
 
-        public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
         {
             if (probe.ProcessGate is { } gate) await gate.Task.WaitAsync(ct);
-            await inner.ProcessAsync(delivery, ct);
+            await inner.ProcessAsync(delivery, ct, shutdownCt);
             probe.Record("process-complete");
         }
 

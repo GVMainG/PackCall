@@ -107,7 +107,7 @@ sealed class CaptureBarrier(DeliveryProcessingService inner, Sm6Controls control
         return captured;
     }
 
-    public Task ProcessAsync(Delivery delivery, CancellationToken ct) => inner.ProcessAsync(delivery, ct);
+    public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default) => inner.ProcessAsync(delivery, ct, shutdownCt);
 
     public async Task<int> ReleaseExpiredLocksAsync(CancellationToken ct)
     {

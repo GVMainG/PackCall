@@ -90,7 +90,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     /// Обрабатывает одну захваченную доставку: передаёт сообщение оператору канала,
     /// фиксирует ответ и проверяет завершение кампании.
     /// </summary>
-    public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
+    public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
     {
         var outcome = Outcome.TerminalPathComplete;
         var applied = false;
@@ -166,7 +166,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 Event.OperatorFinished, time: _time);
 
             // Провайдер уже ответил: результат сохраняется в пределах срока записи даже при отмене закрепления.
-            using var persistDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var persistDeadline = CancellationTokenSource.CreateLinkedTokenSource(shutdownCt);
+            persistDeadline.CancelAfter(TimeSpan.FromSeconds(5));
             var persistCt = persistDeadline.Token;
 
             if (result.RetryAfter is { } retryAfter)
@@ -222,6 +223,9 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 // Неясный результат фиксации: перечитать состояние и повторить запись подтверждения из памяти без нового HTTP.
+                // Краткий отказ БД не должен прерывать штатный повтор. Окно записи переживает срок повтора на один
+                // интервал опроса, чтобы цикл завершил повтор по своему сроку и вернул исходную ошибку, а не отмену.
+                persistDeadline.CancelAfter(_persistRetryTimeout + TimeSpan.FromSeconds(1));
                 persisted = await RetryPersistFromMemoryAsync(delivery, workerId, leaseExpiry, persistCt);
             }
             if (!persisted)
