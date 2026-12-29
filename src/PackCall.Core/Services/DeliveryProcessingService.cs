@@ -67,17 +67,18 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
 
         ct.ThrowIfCancellationRequested();
 
-        foreach (var delivery in captured)
-        {
-            await AppendMeasuredAsync(new StatusChangeEntry(
-                delivery.CampaignId,
-                delivery.Id,
-                DeliveryStatus.Waiting,
-                DeliveryStatus.InProgress,
-                workerId,
-                delivery.UpdatedAt,
-                OperatorResult: null), ct, Purpose.Capture);
-        }
+        // Захват пишет фактические переходы всего пакета одной записью журнала.
+        var entries = captured.Select(delivery => new StatusChangeEntry(
+            delivery.CampaignId,
+            delivery.Id,
+            DeliveryStatus.Waiting,
+            DeliveryStatus.InProgress,
+            workerId,
+            delivery.UpdatedAt,
+            OperatorResult: null,
+            TransitionNo: delivery.TransitionCount,
+            AttemptNo: null)).ToArray();
+        await AppendBatchMeasuredAsync(entries, ct, Purpose.Capture);
 
         return captured;
     }
@@ -116,13 +117,14 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
 
                 var releasedAt = DateTime.UtcNow;
                 if (await _deliveryRepository.ReleaseCapturedAsync(
-                        delivery.Id, workerId, expiresAt, releasedAt, ct) is null)
+                        delivery.Id, workerId, expiresAt, releasedAt, ct) is not { } released)
                     return;
 
                 outcome = Outcome.PausedRelease;
                 await AppendMeasuredAsync(new StatusChangeEntry(
                     delivery.CampaignId, delivery.Id, DeliveryStatus.InProgress, DeliveryStatus.Waiting,
-                    workerId, releasedAt, OperatorResult: null), ct, Purpose.Pause);
+                    workerId, releasedAt, OperatorResult: null,
+                    TransitionNo: released.TransitionCount, AttemptNo: AttemptOrNull(released.AttemptCount)), ct, Purpose.Pause);
                 return;
             }
             if (campaign.Status != CampaignStatus.InProgress)
@@ -194,7 +196,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 ct.ThrowIfCancellationRequested();
                 await AppendMeasuredAsync(new StatusChangeEntry(
                     delivery.CampaignId, delivery.Id, previousStatus, continued.DeliveryStatus,
-                    workerId, continued.UpdatedAt, OperatorResult: result.Error), ct,
+                    workerId, continued.UpdatedAt, OperatorResult: result.Error,
+                    TransitionNo: continued.TransitionCount, AttemptNo: AttemptOrNull(continued.AttemptCount)), ct,
                     exhausted ? Purpose.Terminal : Purpose.Recovery);
                 await CompleteCampaignIfFinishedAsync(delivery.CampaignId, ct);
                 return;
@@ -225,7 +228,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 delivery.DeliveryStatus,
                 workerId,
                 now,
-                OperatorResult: result.Error ?? "AcceptedByProvider"), ct, Purpose.Terminal);
+                OperatorResult: result.Error ?? "AcceptedByProvider",
+                TransitionNo: delivery.TransitionCount, AttemptNo: AttemptOrNull(delivery.AttemptCount)), ct, Purpose.Terminal);
 
             await CompleteCampaignIfFinishedAsync(delivery.CampaignId, ct);
         }
@@ -266,19 +270,20 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         ct.ThrowIfCancellationRequested();
 
         foreach (var delivery in released)
-        {
-            var terminalUnknown = delivery.DeliveryStatus == DeliveryStatus.Unknown;
-            if (terminalUnknown)
+            if (delivery.DeliveryStatus == DeliveryStatus.Unknown)
                 PerformanceMetrics.Count(Event.TerminalApplied, Outcome.Unknown);
-            await AppendMeasuredAsync(new StatusChangeEntry(
-                delivery.CampaignId,
-                delivery.Id,
-                DeliveryStatus.InProgress,
-                delivery.DeliveryStatus,
-                delivery.WorkerId,
-                delivery.UpdatedAt,
-                OperatorResult: null), ct, terminalUnknown ? Purpose.Terminal : Purpose.Recovery);
-        }
+        // Восстановление пишет фактические переходы всего пакета одной записью журнала.
+        var entries = released.Select(delivery => new StatusChangeEntry(
+            delivery.CampaignId,
+            delivery.Id,
+            DeliveryStatus.InProgress,
+            delivery.DeliveryStatus,
+            delivery.WorkerId,
+            delivery.UpdatedAt,
+            OperatorResult: null,
+            TransitionNo: delivery.TransitionCount,
+            AttemptNo: AttemptOrNull(delivery.AttemptCount))).ToArray();
+        await AppendBatchMeasuredAsync(entries, ct, Purpose.Recovery);
 
         var completed = await _campaignRepository.CompleteFinishedCampaignsAsync(ct);
         if (completed > 0)
@@ -320,8 +325,36 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         return applied;
     }
 
+    /// <summary>Номер попытки для журнала: до регистрации попытка не выделена.</summary>
+    private static int? AttemptOrNull(int attemptCount) => attemptCount == 0 ? null : attemptCount;
+
     /// <summary>Добавляет запись в журнал с замером длительности операции.</summary>
-    private Task AppendMeasuredAsync(StatusChangeEntry entry, CancellationToken ct, Purpose purpose) =>
-        MeasuredOperation.Run(Operation.JournalAppend, () => _journal.AppendAsync(entry, ct),
-            Event.JournalFinished, purpose, _time);
+    private async Task AppendMeasuredAsync(StatusChangeEntry entry, CancellationToken ct, Purpose purpose)
+    {
+        try
+        {
+            await MeasuredOperation.Run(Operation.JournalAppend, () => _journal.AppendAsync(entry, ct),
+                Event.JournalFinished, purpose, _time);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Журнал независим от рассылки: ошибка видна в метриках и не отменяет сохранённый результат.
+        }
+    }
+
+    /// <summary>Дописывает пакет переходов с замером длительности операции.</summary>
+    private async Task AppendBatchMeasuredAsync(IReadOnlyList<StatusChangeEntry> entries, CancellationToken ct, Purpose purpose)
+    {
+        if (entries.Count == 0)
+            return;
+        try
+        {
+            await MeasuredOperation.Run(Operation.JournalAppend, () => _journal.AppendBatchAsync(entries, ct),
+                Event.JournalFinished, purpose, _time);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Журнал независим от рассылки: ошибка видна в метриках и не останавливает обработку.
+        }
+    }
 }

@@ -406,6 +406,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
                 continue;
 
             delivery.SetCapturedForTest(workerId, now + lockDuration, now);
+            delivery.CountTransitionForTest();
             captured.Add(delivery);
         }
 
@@ -438,6 +439,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
             else
             {
                 delivery.SetWaitingForTest(now);
+                delivery.CountTransitionForTest();
                 delivery.SetNextAttemptForTest(null);
             }
         }
@@ -464,6 +466,7 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         var delivery = _store.SingleOrDefault(row => row.Id == deliveryId &&
             row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId && row.LockExpiresAt == lockExpiresAt);
         delivery?.SetWaitingForTest(now);
+        delivery?.CountTransitionForTest();
         return Task.FromResult(delivery);
     }
 
@@ -497,6 +500,10 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         return Task.FromResult(_store.Any(d => d.CampaignId == campaignId &&
             d.DeliveryStatus is DeliveryStatus.Waiting or DeliveryStatus.InProgress));
     }
+
+    // Фейк не хранит журнал: пропуски проверяются интеграционными тестами на PostgreSQL.
+    public Task<IReadOnlyList<DeliveryJournalGap>> GetJournalGapsAsync(Guid campaignId, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<DeliveryJournalGap>>([]);
 }
 
 internal sealed class FakeMessageSender : IMessageSender
@@ -519,11 +526,21 @@ internal sealed class FakeJournal : IDeliveryStatusJournal
     public bool Fail { get; set; }
     public Action? OnAppend { get; set; }
     public List<StatusChangeEntry> Entries { get; } = new();
+    public int BatchCount { get; private set; }
     public Task AppendAsync(StatusChangeEntry entry, CancellationToken ct)
     {
         OnAppend?.Invoke();
         if (Fail) throw new IOException("secret-canary");
         Entries.Add(entry);
+        return Task.CompletedTask;
+    }
+
+    public Task AppendBatchAsync(IReadOnlyList<StatusChangeEntry> entries, CancellationToken ct)
+    {
+        OnAppend?.Invoke();
+        if (Fail) throw new IOException("secret-canary");
+        BatchCount++;
+        Entries.AddRange(entries);
         return Task.CompletedTask;
     }
 }

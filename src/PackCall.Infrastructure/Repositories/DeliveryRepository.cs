@@ -115,6 +115,7 @@ public sealed class DeliveryRepository(
                     SET delivery_status = {{inProgress}},
                         worker_id = {{workerId}},
                         lock_expires_at = lease_time.now + {{lockDuration}},
+                        transition_count = delivery.transition_count + 1,
                         updated_at = lease_time.now
                     FROM candidates CROSS JOIN lease_time
                     WHERE delivery.id = candidates.id
@@ -206,6 +207,7 @@ public sealed class DeliveryRepository(
                         THEN {{unknown}} ELSE {{waiting}} END,
                         worker_id = NULL,
                         lock_expires_at = NULL,
+                        transition_count = delivery.transition_count + 1,
                         unknown_count = delivery.unknown_count +
                             CASE WHEN delivery.attempt_count > delivery.outcome_count THEN 1 ELSE 0 END,
                         outcome_count = GREATEST(delivery.outcome_count, delivery.attempt_count),
@@ -250,6 +252,7 @@ public sealed class DeliveryRepository(
                 UPDATE deliveries AS delivery
                 SET unknown_count = delivery.unknown_count + 1,
                     outcome_count = delivery.outcome_count + 1,
+                    transition_count = delivery.transition_count + 1,
                     delivery_status = CASE WHEN delivery.unknown_count + 1 >= {{maxUnknown}}
                         THEN {{unknown}} ELSE {{waiting}} END,
                     completed_at = CASE WHEN delivery.unknown_count + 1 >= {{maxUnknown}}
@@ -279,7 +282,8 @@ public sealed class DeliveryRepository(
         var released = await dbContext.Deliveries
             .FromSqlInterpolated($$"""
                 UPDATE deliveries
-                SET delivery_status = {{waiting}}, worker_id = NULL, lock_expires_at = NULL, updated_at = {{now}}
+                SET delivery_status = {{waiting}}, worker_id = NULL, lock_expires_at = NULL,
+                    transition_count = transition_count + 1, updated_at = {{now}}
                 WHERE id = {{deliveryId}} AND delivery_status = {{inProgress}}
                   AND worker_id = {{workerId}} AND lock_expires_at = {{lockExpiresAt}}
                 RETURNING *
@@ -315,7 +319,8 @@ public sealed class DeliveryRepository(
             UPDATE deliveries AS delivery
             SET delivery_status = {{terminal}}, updated_at = {{delivery.UpdatedAt}},
                 completed_at = {{delivery.CompletedAt}}, worker_id = NULL, lock_expires_at = NULL,
-                outcome_count = delivery.outcome_count + 1
+                outcome_count = delivery.outcome_count + 1,
+                transition_count = delivery.transition_count + 1
             FROM locked
             WHERE delivery.id = locked.id AND delivery.delivery_status = {{inProgress}}
               AND delivery.worker_id = {{workerId}} AND delivery.lock_expires_at = {{lockExpiresAt}}
@@ -331,4 +336,26 @@ public sealed class DeliveryRepository(
                 (delivery.DeliveryStatus == DeliveryStatus.Waiting ||
                  delivery.DeliveryStatus == DeliveryStatus.InProgress),
             ct);
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<DeliveryJournalGap>> GetJournalGapsAsync(Guid campaignId, CancellationToken ct)
+    {
+        // Сравнение числа переходов с максимальным номером журнала выявляет и последний пропуск.
+        var gaps = await dbContext.Database.SqlQuery<DeliveryJournalGap>($"""
+            SELECT delivery.id AS "DeliveryId",
+                   delivery.transition_count AS "TransitionCount",
+                   journal.max_no AS "MaxJournalTransitionNo"
+            FROM deliveries AS delivery
+            LEFT JOIN (
+                SELECT delivery_id, max(transition_no) AS max_no
+                FROM delivery_status_journal
+                WHERE transition_no IS NOT NULL
+                GROUP BY delivery_id
+            ) AS journal ON journal.delivery_id = delivery.id
+            WHERE delivery.campaign_id = {campaignId}
+              AND delivery.transition_count > coalesce(journal.max_no, 0)
+            ORDER BY delivery.id
+            """).ToListAsync(ct);
+        return gaps;
+    }
 }

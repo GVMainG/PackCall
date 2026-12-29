@@ -91,6 +91,7 @@ internal static class DeliveryTestData
         else
         {
             delivery.SetWaitingForTest(now);
+            delivery.CountTransitionForTest();
             Set(delivery, nameof(Delivery.NextAttemptAt), now + (unknown == 1 ? retry.FirstDelay : retry.SecondDelay));
         }
     }
@@ -100,6 +101,10 @@ internal static class DeliveryTestData
 
     public static void SetOutcomeForTest(this Delivery delivery) =>
         Set(delivery, nameof(Delivery.OutcomeCount), delivery.OutcomeCount + 1);
+
+    /// <summary>Отражает выделение номера перехода вместе с изменением состояния в SQL.</summary>
+    public static void CountTransitionForTest(this Delivery delivery) =>
+        Set(delivery, nameof(Delivery.TransitionCount), delivery.TransitionCount + 1);
 
     private static void Set(Delivery delivery, string property, object? value) =>
         typeof(Delivery).GetProperty(property)!.SetValue(delivery, value);

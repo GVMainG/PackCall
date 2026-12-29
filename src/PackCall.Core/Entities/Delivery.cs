@@ -110,6 +110,7 @@ public sealed class Delivery
         WorkerId = null;
         LockExpiresAt = null;
         DeliveryStatus = target;
+        TransitionCount++;
     }
 
     #endregion Смена статусов

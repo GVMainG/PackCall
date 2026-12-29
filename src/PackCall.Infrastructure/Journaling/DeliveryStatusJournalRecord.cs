@@ -38,7 +38,9 @@ internal sealed class DeliveryStatusJournalRecord
             NewStatus = entry.NewStatus,
             WorkerId = entry.WorkerId,
             OccurredAt = entry.OccurredAt,
-            OperatorResult = entry.OperatorResult
+            OperatorResult = entry.OperatorResult,
+            TransitionNo = entry.TransitionNo,
+            AttemptNo = entry.AttemptNo
         };
     }
 }

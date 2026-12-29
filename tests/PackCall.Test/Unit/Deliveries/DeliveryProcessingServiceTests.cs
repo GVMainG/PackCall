@@ -250,4 +250,52 @@ public class DeliveryProcessingServiceTests
         Assert.Null(delivery.WorkerId);
         Assert.Equal(CampaignStatus.Completed, campaign.Status);
     }
+
+    [Fact]
+    public async Task CaptureBatch_WritesJournalAsOneBatchWithTransitionNumbers()
+    {
+        var campaign = CreateStartedCampaign();
+        AddWaitingDelivery(campaign);
+        AddWaitingDelivery(campaign);
+
+        var captured = await _service.CaptureBatchAsync(10, "worker-1", TimeSpan.FromMinutes(2), CancellationToken.None);
+
+        Assert.Equal(2, captured.Count);
+        Assert.Equal(1, _journal.BatchCount);
+        Assert.Equal(2, _journal.Entries.Count);
+        Assert.All(_journal.Entries, entry => Assert.Equal(1, entry.TransitionNo));
+        Assert.All(_journal.Entries, entry => Assert.Null(entry.AttemptNo));
+    }
+
+    [Fact]
+    public async Task ReleaseExpiredLocks_WritesJournalAsOneBatch()
+    {
+        var campaign = CreateStartedCampaign();
+        var first = AddWaitingDelivery(campaign);
+        var second = AddWaitingDelivery(campaign);
+        var now = DateTime.UtcNow;
+        first.SetCapturedForTest("worker-dead", now.AddSeconds(-5), now);
+        second.SetCapturedForTest("worker-dead", now.AddSeconds(-5), now);
+
+        Assert.Equal(2, await _service.ReleaseExpiredLocksAsync(CancellationToken.None));
+
+        Assert.Equal(1, _journal.BatchCount);
+        Assert.Equal(2, _journal.Entries.Count);
+        Assert.All(_journal.Entries, entry => Assert.Equal(1, entry.TransitionNo));
+    }
+
+    [Fact]
+    public async Task JournalFailure_DoesNotBlockProcessingOrCancelResult()
+    {
+        var campaign = CreateStartedCampaign();
+        var delivery = AddWaitingDelivery(campaign);
+        _journal.Fail = true;
+
+        var captured = Assert.Single(await _service.CaptureBatchAsync(1, "worker-1", TimeSpan.FromMinutes(2), CancellationToken.None));
+        await _service.ProcessAsync(captured, CancellationToken.None);
+
+        Assert.Equal(DeliveryStatus.Sent, delivery.DeliveryStatus);
+        Assert.Equal(CampaignStatus.Completed, campaign.Status);
+        Assert.Single(_sender.Requests);
+    }
 }

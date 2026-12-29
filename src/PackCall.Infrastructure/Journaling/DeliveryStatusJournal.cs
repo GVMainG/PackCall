@@ -17,4 +17,17 @@ internal sealed class DeliveryStatusJournal(IDbContextFactory<AppDbContext> cont
         context.DeliveryStatusJournal.Add(DeliveryStatusJournalRecord.FromEntry(entry));
         await context.SaveChangesAsync(ct);
     }
+
+    /// <inheritdoc/>
+    public async Task AppendBatchAsync(IReadOnlyList<StatusChangeEntry> entries, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        if (entries.Count == 0)
+            return;
+
+        // Один контекст и одно сохранение на пакет фактических переходов.
+        await using var context = await contextFactory.CreateDbContextAsync(ct);
+        context.DeliveryStatusJournal.AddRange(entries.Select(DeliveryStatusJournalRecord.FromEntry));
+        await context.SaveChangesAsync(ct);
+    }
 }

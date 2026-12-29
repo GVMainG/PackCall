@@ -32,9 +32,13 @@ public class WorkerPostgresTests : PostgresTestBase
         await using (var scope = _provider!.CreateAsyncScope())
         {
             var services = scope.ServiceProvider;
+            // Сбой сверки кампании после terminal: восстановление обязано досверить кампанию.
+            var faultCampaigns = A.Fake<ICampaignRepository>(o => o.Wrapping(services.GetRequiredService<ICampaignRepository>()));
+            A.CallTo(() => faultCampaigns.TryUpdateStatusAsync(A<Campaign>._, A<CampaignStatus>._, A<CancellationToken>._))
+                .Throws(new IOException("injected_campaign_completion_failure")).Once();
             var processor = new DeliveryProcessingService(
                 services.GetRequiredService<IDeliveryRepository>(),
-                services.GetRequiredService<ICampaignRepository>(),
+                faultCampaigns,
                 (_, _) => _sender,
                 new FaultAfterTerminalJournal(services.GetRequiredService<IDeliveryStatusJournal>()));
             var delivery = Assert.Single(await processor.CaptureBatchAsync(1, "worker-A", TimeSpan.FromSeconds(90), default));
@@ -218,6 +222,13 @@ public class WorkerPostgresTests : PostgresTestBase
         {
             await inner.AppendAsync(entry, ct);
             if (entry.NewStatus is DeliveryStatus.Sent or DeliveryStatus.Failed)
+                throw new IOException("injected_after_terminal_journal");
+        }
+
+        public async Task AppendBatchAsync(IReadOnlyList<StatusChangeEntry> entries, CancellationToken ct)
+        {
+            await inner.AppendBatchAsync(entries, ct);
+            if (entries.Any(entry => entry.NewStatus is DeliveryStatus.Sent or DeliveryStatus.Failed))
                 throw new IOException("injected_after_terminal_journal");
         }
     }
