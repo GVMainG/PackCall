@@ -111,6 +111,25 @@ docker run --rm --network packcall-dev-144-net -w /work `
   в чистый том (маркер `prod`, контакт, миграция на месте); все проекты удалены с томами.
 - Продвижение в master и публикация тега выполняются только после подтверждения владельца.
 
+### Продвижение и публикация (подтверждение владельца 2026-12-29)
+
+- Продвижение: `release.py promote --commit 53ca93f1cc6f9bfff7e31a1ae098c0abe36edc53
+  --local-report artifacts/release-local-beta2/report.json --apply` — fast-forward
+  master до кандидата; master и test совпали.
+- GitHub master: run [52520246907](https://github.com/GVMainG/PackCall/actions/runs/52520246907)
+  success (проверки исходников, сверка комплекта по digest, изолированный Runner
+  `packcall-isolated-vm105-b2m`); публикация образов на master пропущена, комплект
+  взят из test-прогона того же SHA.
+- Публикация: `release.py publish --commit 53ca93f1cc6f9bfff7e31a1ae098c0abe36edc53
+  --tag v0.1.0-beta.2.0 --local-report artifacts/release-local-beta2/report.json
+  --notes docs/releases/v0.1.0-beta.2.0.md --output artifacts/release-kit-beta2 --apply`.
+- Аннотированный тег `v0.1.0-beta.2.0` указывает на коммит
+  `53ca93f1cc6f9bfff7e31a1ae098c0abe36edc53`; GitHub Release — prerelease,
+  активы `packcall-v0.1.0-beta.2.0.zip` (102439 байт) и `SHA256SUMS`.
+- Сверка: SHA тега = SHA master = SHA test = SHA локального отчёта = SHA манифеста;
+  digest образов в манифесте совпадают со стендовым отчётом.
+- Заметки: [docs/releases/v0.1.0-beta.2.0.md](../../releases/v0.1.0-beta.2.0.md).
+
 ## Задача 2.6 (#147): окружение и одно окно подтверждения запуска
 
 - Дата: 2026-12-29.
