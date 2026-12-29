@@ -5,6 +5,9 @@ x-packcall: &packcall
   TEST_OPERATOR_URL: http://http:8000/
   TEST_OPERATOR_TIMEOUT_SECONDS: "3"
   ConnectionStrings__Postgres: "Host=db;Database=sm6;Username=sm6;Password=${SM6_DB_PASSWORD:?}"
+  DeliveryRetry__FirstDelay: "00:00:02"
+  DeliveryRetry__SecondDelay: "00:00:04"
+  DeliveryRetry__Jitter: "00:00:00.5"
 
 services:
   db:
@@ -45,6 +48,15 @@ services:
     volumes: ["./http_fixture.py:/fixture.py:ro", "${SM6_CONTROL:?}:/control"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=1)"]
+      interval: 1s
+      timeout: 3s
+      retries: 40
+
+  toxiproxy:
+    image: shopify/toxiproxy:2.9.0
+    ports: ["127.0.0.1::8474"]
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "list"]
       interval: 1s
       timeout: 3s
       retries: 40
