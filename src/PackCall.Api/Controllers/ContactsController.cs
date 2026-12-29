@@ -4,13 +4,14 @@ using PackCall.Api.Models;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
 using PackCall.Core.Repositorys;
+using PackCall.Core.Services;
 
 namespace PackCall.Api.Controllers;
 
 /// <summary>Управление контактами и адресами.</summary>
 [ApiController]
 [Route("api/contacts")]
-public sealed class ContactsController(IContactRepository contacts) : ControllerBase
+public sealed class ContactsController(IContactRepository contacts, ContactImportService import) : ControllerBase
 {
     /// <summary>Создаёт контакт с адресами каналов и возвращает 201 со ссылкой на созданный контакт.</summary>
     [HttpPost]
@@ -27,6 +28,23 @@ public sealed class ContactsController(IContactRepository contacts) : Controller
         contact.DisplayName = request.DisplayName;
         var created = await contacts.CreateAsync(contact, ct);
         return CreatedAtAction(nameof(Get), new { id = created.Id }, created.ToContactResponse());
+    }
+
+    /// <summary>Импортирует пакет до 10 000 записей; возвращает число сохранённых и пропуски с исходными значениями.</summary>
+    [HttpPost("import")]
+    [ProducesResponseType<ImportContactsResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json")]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable, "application/problem+json")]
+    public async Task<ActionResult<ImportContactsResponse>> Import(ImportContactsRequest request, CancellationToken ct)
+    {
+        var entries = request.Contacts.Select(record => new ContactImportEntry(
+            record?.DisplayName,
+            record?.Channels?.Select(channel => (Channel: channel?.Channel, Address: channel?.Address)).ToArray()))
+            .ToArray();
+        var result = await import.ImportAsync(request.FirstRecordNumber, entries, ct);
+        var skipped = result.Skipped.Select(skip => new ImportSkippedRecordResponse(
+            skip.RecordNumber, request.Contacts[skip.RecordNumber - request.FirstRecordNumber], skip.Reasons)).ToArray();
+        return Ok(new ImportContactsResponse(result.ImportedCount, skipped.Length, skipped));
     }
 
     /// <summary>Возвращает страницу контактов с адресами каналов.</summary>

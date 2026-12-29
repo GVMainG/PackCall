@@ -40,7 +40,8 @@ namespace PackCall.Infrastructure
 
         /// <summary>Регистрирует репозитории и сервис управления кампаниями.</summary>
         public static IServiceCollection AddCampaignManagement(this IServiceCollection services) => services
-            .AddRepositories().AddScoped<ICampaignService, CampaignService>();
+            .AddRepositories().AddScoped<ICampaignService, CampaignService>()
+            .AddScoped<ContactImportService>();
 
         /// <summary>Регистрирует сервис обработки доставок, журнал, часы закрепления и выбор отправителя.</summary>
         public static IServiceCollection AddDeliveryProcessing(this IServiceCollection services) => services
