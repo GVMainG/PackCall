@@ -1,0 +1,236 @@
+{
+  "mode": "all",
+  "started_at": "2026-12-29T08:04:57.357376+00:00",
+  "commit": "06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+  "dirty": false,
+  "environment": {
+    "os": "Linux-6.8.0-107-generic-x86_64-with-glibc2.39",
+    "arch": "x86_64",
+    "python": "3.12.3",
+    "dotnet_sdk": "10.0.405",
+    "docker_engine": "29.4.0"
+  },
+  "commands": [
+    {
+      "argv": [
+        "git",
+        "rev-parse",
+        "HEAD"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.002
+    },
+    {
+      "argv": [
+        "git",
+        "status",
+        "--porcelain"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.051
+    },
+    {
+      "argv": [
+        "/home/packcall-admin/release-venv/bin/python",
+        "scripts/ci/check_utf8_sources.py"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.056
+    },
+    {
+      "argv": [
+        "/home/packcall-admin/release-venv/bin/python",
+        "-m",
+        "pytest",
+        "tests/tools/ci",
+        "tests/tools/performance",
+        "tests/tools/operators",
+        "-q",
+        "--junitxml=/home/packcall-admin/release-report/python.xml"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 1.895
+    },
+    {
+      "argv": [
+        "/home/packcall-admin/release-venv/bin/python",
+        "scripts/ci/check_junit.py",
+        "--forbid-skipped",
+        "/home/packcall-admin/release-report/python.xml"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.039
+    },
+    {
+      "argv": [
+        "dotnet",
+        "--version"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.123
+    },
+    {
+      "argv": [
+        "dotnet",
+        "build",
+        "PackCall.slnx",
+        "-c",
+        "Release"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 28.51
+    },
+    {
+      "argv": [
+        "docker",
+        "version",
+        "--format",
+        "{{.Server.Version}}"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.066
+    },
+    {
+      "argv": [
+        "/home/packcall-admin/release-venv/bin/python",
+        "scripts/performance/postgres_tests.py",
+        "--output",
+        "/home/packcall-admin/release-report/postgres"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 176.336
+    },
+    {
+      "argv": [
+        "docker",
+        "build",
+        "--pull",
+        "-f",
+        "src/PackCall.Api/Dockerfile",
+        "-t",
+        "packcall-ci-api:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+        "--label",
+        "org.opencontainers.image.revision=06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+        "."
+      ],
+      "exit_code": 0,
+      "duration_seconds": 23.529
+    },
+    {
+      "argv": [
+        "docker",
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        "packcall-ci-api:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.064
+    },
+    {
+      "argv": [
+        "docker",
+        "build",
+        "--pull",
+        "-f",
+        "src/PackCall.Worker/Dockerfile",
+        "-t",
+        "packcall-ci-worker:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+        "--label",
+        "org.opencontainers.image.revision=06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+        "."
+      ],
+      "exit_code": 0,
+      "duration_seconds": 11.686
+    },
+    {
+      "argv": [
+        "docker",
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        "packcall-ci-worker:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.063
+    },
+    {
+      "argv": [
+        "docker",
+        "build",
+        "--pull",
+        "-f",
+        "src/PackCall.Migrator/Dockerfile",
+        "-t",
+        "packcall-ci-migrator:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+        "--label",
+        "org.opencontainers.image.revision=06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+        "."
+      ],
+      "exit_code": 0,
+      "duration_seconds": 10.515
+    },
+    {
+      "argv": [
+        "docker",
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        "packcall-ci-migrator:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.061
+    },
+    {
+      "argv": [
+        "docker",
+        "build",
+        "--pull",
+        "-f",
+        "tests/Emulators/Email/Dockerfile",
+        "-t",
+        "packcall-ci-email-emulator:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+        "--label",
+        "org.opencontainers.image.revision=06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+        "tests/Emulators/Email"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 1.506
+    },
+    {
+      "argv": [
+        "docker",
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        "packcall-ci-email-emulator:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.073
+    }
+  ],
+  "images": {
+    "api": {
+      "reference": "packcall-ci-api:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+      "id": "sha256:a2ba5e6c13589b2041af30ba913421730394cfa8550e27f40cbb0784c75f1146"
+    },
+    "worker": {
+      "reference": "packcall-ci-worker:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+      "id": "sha256:3e5833c7d6c9c264fa42c9a3d0fbf602bf850b769d0cfcacfd061ce54af5b3a9"
+    },
+    "migrator": {
+      "reference": "packcall-ci-migrator:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+      "id": "sha256:e878fd64eed8e54c5714a8591117dfad190847b83a3c87dbf1985b17e098e5f3"
+    },
+    "email-emulator": {
+      "reference": "packcall-ci-email-emulator:06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+      "id": "sha256:417d1c0d857eddf3134276a59e347746cb72a828a17023d7c8a9a9aa7fd04a77"
+    }
+  },
+  "status": "passed",
+  "duration_seconds": 254.577
+}

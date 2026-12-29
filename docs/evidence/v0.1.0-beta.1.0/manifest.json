@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "commit": "06b4a8a37b8dc1b960ad67f14a0e73fcd067ed6e",
+  "images": {
+    "api": "ghcr.io/gvmaing/packcall-api@sha256:4990ef7ff8637faf9f82b043dc97b2474d3ecd28d1b3ef3a27f2ac6b9ef0e012",
+    "worker": "ghcr.io/gvmaing/packcall-worker@sha256:a114f24d9c95037ae2f05893f7e70f44605555b5237db4529ad6db5541d55a2d",
+    "migrator": "ghcr.io/gvmaing/packcall-migrator@sha256:72f9b1401d50b34b996790f0dd40b30610985232780ba68b099ceb85eee6d355",
+    "email-emulator": "ghcr.io/gvmaing/packcall-email-emulator@sha256:cee7195a9d090b881c22447e146e616d5b5dce82d6db182067727263789c9423"
+  },
+  "runtime_images": {
+    "postgres": "docker.io/library/postgres@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b",
+    "caddy": "docker.io/library/caddy@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d",
+    "telegram": "docker.io/library/python@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89"
+  },
+  "compose": {
+    "file": "packcall-compose.zip",
+    "digest": "sha256:748a1d6e32377c4f8f2f056b74e3720d11e97283d6fc9a5867f1658ae7a3f2cb"
+  }
+}
