@@ -1408,6 +1408,9 @@ async def main():
                 await wait_text("#contact-picker", addr)
                 await page.locator("#contact-picker .pick input").first.check()
             await wait_text("#picked-count", "Выбрано контактов: 3")
+            # Enter в поиске не отправляет форму черновика.
+            assert await current_hash() == "#/campaigns/new"
+            assert not any(r["method"] == "POST" and urlsplit(r["url"]).path == "/api/campaigns" for r in requests_log)
             await page.click("#save-draft")
             await wait_text(".page-head h1", "Охват 2 из 3")
             cid = UUID_RE.search(await current_hash()).group(0)

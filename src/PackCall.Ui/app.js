@@ -874,7 +874,7 @@
           <div class="filter-bar">
             <label>Поиск
               <input id="contacts-search" type="search" v-model="contacts.search" placeholder="Имя, email или chat ID"
-                     autocomplete="off" @change="searchContacts">
+                     autocomplete="off" @change="searchContacts" @keydown.enter.prevent="searchContacts">
             </label>
             <label>Канал
               <select id="contacts-channel" v-model="contacts.channel" @change="searchContacts">
@@ -1031,7 +1031,7 @@
                 <div class="filter-bar">
                   <label>Поиск
                     <input id="picker-search" type="search" v-model="picker.search" placeholder="Имя, email или chat ID"
-                           autocomplete="off" @change="searchPicker">
+                           autocomplete="off" @change="searchPicker" @keydown.enter.prevent="searchPicker">
                   </label>
                   <label>Канал
                     <select id="picker-channel" v-model="picker.channel" @change="searchPicker">
