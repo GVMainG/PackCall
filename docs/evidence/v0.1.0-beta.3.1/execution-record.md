@@ -3,7 +3,9 @@
 Эпик [#178](https://github.com/GVMainG/PackCall/issues/178), исправляющий выпуск плана
 [#134](https://github.com/GVMainG/PackCall/issues/134) после #136 и до #137.
 Основание — аудит #127, #135 и #136 на `fd1359b8938350743d45c2974fa45418812f7b0a`.
-Коммиты исправлений набраны в `dev`; кандидат и его SHA фиксируются в задаче 3.1.10.
+Кандидат: `fda95ac6806bd28b332649286f5658e2f8767d05` — единственный коммит на базе
+master `fd1359b8938350743d45c2974fa45418812f7b0a`; диапазон dev
+`fd6d4ea90c8b23f0a96777f718d1e9d1f89ba38f..74ab6b2209dfbe0e50ba3144d46fb229083d84e5`.
 
 ## 3.1.1 (#150) Подтверждение при кратком обрыве PostgreSQL
 
@@ -116,3 +118,42 @@
 - Матрица гарантий и описание CI-скриптов обновлены: `docs/guarantees.md`,
   `scripts/ci/README.md`, `docs/architecture/README.md`. Заметки выпуска:
   [docs/releases/v0.1.0-beta.3.1.md](../../releases/v0.1.0-beta.3.1.md).
+
+## Задача 3.1.10 (#178): кандидат, Actions, стенд и публикация
+
+- Кандидат `fda95ac6806bd28b332649286f5658e2f8767d05`: дерево совпадает с `dev`
+  `74ab6b2209dfbe0e50ba3144d46fb229083d84e5`, родитель — master
+  `fd1359b8938350743d45c2974fa45418812f7b0a`, трейлеры `PackCall-Dev-From` и
+  `PackCall-Dev-To`. Кандидат отправлен в `test` 2026-12-30.
+- Локальный полный прогон `checks.py all` из чистой копии кандидата: passed,
+  17 команд exit 0, .NET 1000 passed / 0 skipped, Python 130 passed (231 с подтестами),
+  4 образа собраны. Отчёт скопирован в `artifacts/release-local-beta31/` (вне Git).
+- GitHub Actions test: run [52716691230](https://github.com/GVMainG/PackCall/actions/runs/52716691230)
+  — success: «Проверки исходников», «Опубликовать комплект кандидата», «Сверить комплект
+  по digest», «Изолированный Runner» (`packcall-isolated-vm105-b31t` на ВМ 105 с rootless
+  Docker). Переносимость пропущена: трейлер не добавлен.
+- Продвижение: `release.py promote --commit fda95ac… --local-report … --apply` —
+  fast-forward master до кандидата (подтверждение владельца 2026-12-30).
+- GitHub Actions master: run [52722934096](https://github.com/GVMainG/PackCall/actions/runs/52722934096)
+  — success: «Проверки исходников», «Сверить комплект по digest», «Изолированный Runner»
+  (`packcall-isolated-vm105-b31m`). Публикация образов на master пропущена (шаг только
+  для test).
+- Публикация: `release.py publish --commit fda95ac… --tag v0.1.0-beta.3.1
+  --local-report … --notes docs/releases/v0.1.0-beta.3.1.md --output artifacts/release-kit-beta31 --apply`.
+  Аннотированный тег `v0.1.0-beta.3.1` (`e441b2b303dd8cdc1c445779352f2188492f6624`)
+  указывает на `fda95ac6806bd28b332649286f5658e2f8767d05`; GitHub Release — prerelease,
+  опубликован 2026-12-30T09:47:53Z; активы: `packcall-v0.1.0-beta.3.1.zip` (103 295 байт),
+  `SHA256SUMS` (95 байт).
+- SHA test = SHA master = SHA тега = SHA локального отчёта = SHA манифеста:
+  `fda95ac6806bd28b332649286f5658e2f8767d05`. Digest образов из манифеста:
+  - api `ghcr.io/gvmaing/packcall-api@sha256:b184b9ea07c360ca13cc5d7485924dbb185641145f795389b7621bb3d89bfab0`;
+  - worker `ghcr.io/gvmaing/packcall-worker@sha256:b96d0f780e32681d41a86c74306be66feb916c76753d4600f2fa4179933d3e62`;
+  - migrator `ghcr.io/gvmaing/packcall-migrator@sha256:4f6ba2564980948b71a977a1cc478f3c42ceb9f87bc43e20f4a98cba19112b70`;
+  - email-emulator `ghcr.io/gvmaing/packcall-email-emulator@sha256:00098f380ca6a8a3abc65ffbd0bf629713fae3c366890a0b9aace423dbcb14fb`;
+  - runtime: postgres `docker.io/library/postgres@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b`,
+    caddy `docker.io/library/caddy@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d`,
+    python `docker.io/library/python@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89`.
+- ВМ 105 после каждого задания остановлена и возвращена к снимку `packcall-clean`;
+  одноразовые регистрации раннеров удалены после задания. Временные worktree и файлы
+  репетиции удалены.
+- Приёмка выпуска: [v0.1.0-beta.3.1](https://github.com/GVMainG/PackCall/releases/tag/v0.1.0-beta.3.1).
