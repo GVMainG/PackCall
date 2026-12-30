@@ -109,6 +109,9 @@ public class PerformancePostgresTests : PostgresTestBase
             using var history = JsonDocument.Parse(await Journal(delivery.Id));
             Assert.DoesNotContain(history.RootElement.EnumerateArray(), entry =>
                 (DeliveryStatus)entry.GetProperty("new_status").GetInt32() is DeliveryStatus.Sent or DeliveryStatus.Failed);
+            // Замеры сверяют пропуск диагностикой: терминальный переход не записан.
+            var gap = Assert.Single(await target.GetJournalGapsAsync(delivery.CampaignId, CancellationToken.None));
+            Assert.Equal(1, gap.MissingTransitions);
         }
         if (scenario == "timeout") Assert.NotNull(exception);
         else Assert.Null(exception);

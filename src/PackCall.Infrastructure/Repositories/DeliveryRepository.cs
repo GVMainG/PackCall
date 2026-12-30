@@ -340,20 +340,24 @@ public sealed class DeliveryRepository(
     /// <inheritdoc/>
     public async Task<IReadOnlyList<DeliveryJournalGap>> GetJournalGapsAsync(Guid campaignId, CancellationToken ct)
     {
-        // Сравнение числа переходов с максимальным номером журнала выявляет и последний пропуск.
+        // Пропуск — любое расхождение нумерованных строк с диапазоном 1..transition_count:
+        // максимум выявляет последний пропуск, число уникальных номеров — первый и промежуточные.
+        // Строки без номера (до введения нумерации) в счётчик переходов не входят.
         var gaps = await dbContext.Database.SqlQuery<DeliveryJournalGap>($"""
             SELECT delivery.id AS "DeliveryId",
                    delivery.transition_count AS "TransitionCount",
-                   journal.max_no AS "MaxJournalTransitionNo"
+                   journal.max_no AS "MaxJournalTransitionNo",
+                   delivery.transition_count - coalesce(journal.numbered_count, 0) AS "MissingTransitions"
             FROM deliveries AS delivery
             LEFT JOIN (
-                SELECT delivery_id, max(transition_no) AS max_no
+                SELECT delivery_id, max(transition_no) AS max_no, count(DISTINCT transition_no) AS numbered_count
                 FROM delivery_status_journal
                 WHERE transition_no IS NOT NULL
                 GROUP BY delivery_id
             ) AS journal ON journal.delivery_id = delivery.id
             WHERE delivery.campaign_id = {campaignId}
-              AND delivery.transition_count > coalesce(journal.max_no, 0)
+              AND (coalesce(journal.max_no, 0) <> delivery.transition_count
+                   OR coalesce(journal.numbered_count, 0) <> delivery.transition_count)
             ORDER BY delivery.id
             """).ToListAsync(ct);
         return gaps;
