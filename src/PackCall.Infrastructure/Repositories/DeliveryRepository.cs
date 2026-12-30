@@ -187,9 +187,10 @@ public sealed class DeliveryRepository(
         var unknown = (int)DeliveryStatus.Unknown;
         var policy = retry.Value;
         var maxUnknown = policy.MaxUnknownOutcomes;
-        var firstDelay = policy.FirstDelay.TotalSeconds;
-        var secondDelay = policy.SecondDelay.TotalSeconds;
-        var jitter = policy.Jitter.TotalSeconds;
+        var firstDelay = policy.BaseDelay(1).TotalSeconds;
+        var firstJitter = (policy.MaxDelay(1) - policy.BaseDelay(1)).TotalSeconds;
+        var secondDelay = policy.BaseDelay(2).TotalSeconds;
+        var secondJitter = (policy.MaxDelay(2) - policy.BaseDelay(2)).TotalSeconds;
 
         // При восстановлении проверяем срок повторно после блокировки строки.
         // Зарегистрированная попытка без исхода расходует неопределённость; лимит даёт конечный Unknown.
@@ -218,7 +219,8 @@ public sealed class DeliveryRepository(
                                 OR delivery.unknown_count + 1 >= {{maxUnknown}}
                             THEN NULL
                             ELSE clock_timestamp() + (CASE WHEN delivery.unknown_count = 0
-                                THEN {{firstDelay}} ELSE {{secondDelay}} END + random() * {{jitter}}) * interval '1 second' END,
+                                THEN {{firstDelay}} + random() * {{firstJitter}}
+                                ELSE {{secondDelay}} + random() * {{secondJitter}} END) * interval '1 second' END,
                         updated_at = clock_timestamp()
                     FROM locked
                     WHERE delivery.id = locked.id AND locked.delivery_status = {{inProgress}}
@@ -241,8 +243,8 @@ public sealed class DeliveryRepository(
         var unknown = (int)DeliveryStatus.Unknown;
         var policy = retry.Value;
         var maxUnknown = policy.MaxUnknownOutcomes;
-        var secondDelay = policy.SecondDelay.TotalSeconds;
-        var jitter = policy.Jitter.TotalSeconds;
+        var secondDelay = policy.BaseDelay(2).TotalSeconds;
+        var secondJitter = (policy.MaxDelay(2) - policy.BaseDelay(2)).TotalSeconds;
         // Отказ не доказывает провал прежней неопределённой попытки: повтор в пределах лимита.
         var updated = await dbContext.Deliveries
             .FromSqlInterpolated($$"""
@@ -260,7 +262,7 @@ public sealed class DeliveryRepository(
                     worker_id = NULL, lock_expires_at = NULL,
                     next_attempt_at = CASE WHEN delivery.unknown_count + 1 >= {{maxUnknown}}
                         THEN NULL
-                        ELSE clock_timestamp() + ({{secondDelay}} + random() * {{jitter}}) * interval '1 second' END,
+                        ELSE clock_timestamp() + ({{secondDelay}} + random() * {{secondJitter}}) * interval '1 second' END,
                     updated_at = clock_timestamp()
                 FROM locked
                 WHERE delivery.id = locked.id AND delivery.delivery_status = {{inProgress}}

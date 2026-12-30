@@ -7,7 +7,6 @@ x-packcall: &packcall
   ConnectionStrings__Postgres: "Host=db;Database=sm6;Username=sm6;Password=${SM6_DB_PASSWORD:?}"
   DeliveryRetry__FirstDelay: "00:00:02"
   DeliveryRetry__SecondDelay: "00:00:04"
-  DeliveryRetry__Jitter: "00:00:00.5"
 
 services:
   db:
