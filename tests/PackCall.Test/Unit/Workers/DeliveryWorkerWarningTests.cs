@@ -51,8 +51,8 @@ public sealed class DeliveryWorkerWarningTests
         var dbNow = DateTime.UtcNow;
         row.SetCapturedForTest("worker", dbNow.AddSeconds(5.2));
 
-        A.CallTo(() => _processor.ProcessAsync(row, A<CancellationToken>.That.Matches(ct => ct.CanBeCanceled), A<CancellationToken>._))
-            .ReturnsLazily((Delivery _, CancellationToken ct, CancellationToken shutdownCt) => Task.Delay(Timeout.InfiniteTimeSpan, ct));
+        A.CallTo(() => _processor.ProcessAsync(row, A<CancellationToken>.That.Matches(ct => ct.CanBeCanceled), A<CancellationToken>._, A<Func<bool>?>._))
+            .ReturnsLazily((Delivery _, CancellationToken ct, CancellationToken _, Func<bool>? _) => Task.Delay(Timeout.InfiniteTimeSpan, ct));
         await Invoke(worker, _processor, new TestLeaseClock(() => dbNow), row, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
         A.CallTo(_processor).MustHaveHappenedOnceExactly();
 

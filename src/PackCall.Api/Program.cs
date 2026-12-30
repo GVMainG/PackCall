@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using PackCall.Api.Middleware;
 using PackCall.Api.OpenApi;
 using PackCall.Core.Hosting;
+using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Operators;
@@ -23,6 +24,10 @@ try
 
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
     builder.Services.AddCampaignManagement();
+    builder.Services.AddOptions<CampaignSendingOptions>()
+        .BindConfiguration("Campaigns")
+        .Validate(options => options.MaxSendingAge > TimeSpan.Zero, "Campaigns:MaxSendingAge must be positive.")
+        .ValidateOnStart();
     builder.Services.AddOperatorCatalog(builder.Configuration, environment);
     builder.Services.AddSchemaGate(environment);
     builder.Services.AddPerformanceMeasurement(builder.Configuration, "api");

@@ -16,8 +16,12 @@ public sealed class CampaignService(
     ICampaignRepository campaignRepository,
     IDeliveryRepository deliveryRepository,
     IContactRepository recipientRepository,
-    IOperatorCatalog catalog) : ICampaignService
+    IOperatorCatalog catalog,
+    CampaignSendingOptions? sendingOptions = null,
+    TimeProvider? timeProvider = null) : ICampaignService
 {
+    private readonly CampaignSendingOptions _sendingOptions = sendingOptions ?? new();
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     /// <summary>Создаёт кампанию со снимком выборки в статусе Forming и возвращает её идентификатор.</summary>
     public async Task<Guid> CreateCampaignSnapshotAsync(string name, string messageText,
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct)
@@ -245,6 +249,27 @@ public sealed class CampaignService(
         throw new DomainException("Статус кампании изменился другим запросом. Повторите операцию.");
     }
 
+    public async Task<Campaign> CreateRetryAsync(Guid parentId, IReadOnlyList<DeliveryStatus> statuses,
+        IReadOnlyList<(string Channel, string Name)> operators, CancellationToken ct)
+    {
+        if (statuses.Count == 0 || statuses.Any(status => status is not (DeliveryStatus.Failed or DeliveryStatus.Unknown)))
+            throw new ArgumentException("Выберите Failed, Unknown или обе категории.", nameof(statuses));
+
+        var pinned = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (operators.Count > 0)
+        {
+            var channels = await campaignRepository.GetChannelsAsync(parentId, ct);
+            foreach (var (channel, name) in operators)
+            {
+                if (!catalog.Routes.Any(route => route.Channel == channel && route.Name == name) ||
+                    !channels.Contains(channel, StringComparer.Ordinal) || !pinned.TryAdd(channel, name))
+                    throw new ArgumentException($"Недопустимый выбор оператора: '{channel}/{name}'.", nameof(operators));
+            }
+        }
+
+        return await campaignRepository.CreateRetryAsync(parentId, statuses, pinned, ct);
+    }
+
     /// <inheritdoc/>
     public async Task<bool> DeleteCampaignAsync(Guid campaignId, CancellationToken ct)
     {
@@ -252,6 +277,8 @@ public sealed class CampaignService(
         var result = await campaignRepository.DeleteIfInactiveAsync(campaignId, ct);
         if (result == CampaignDeleteResult.Active)
             throw new InvalidOperationException("Нельзя удалить запущенную или приостановленную кампанию.");
+        if (result == CampaignDeleteResult.HasRetries)
+            throw new DomainException("У кампании есть связанные повторы.");
         return result == CampaignDeleteResult.Deleted;
     }
 
@@ -273,6 +300,8 @@ public sealed class CampaignService(
 
         if (campaign.Status == CampaignStatus.InProgress)
             return campaign;
+        if (campaign.ParentCampaignId.HasValue && await campaignRepository.TryCompleteFinishedRetryAsync(campaign.Id, ct))
+            return await GetRequiredCampaignAsync(campaign.Id, ct);
 
         ct.ThrowIfCancellationRequested();
         var toPin = new List<(string Channel, string Operator)>();
@@ -292,14 +321,17 @@ public sealed class CampaignService(
             }
         }
         ct.ThrowIfCancellationRequested();
-        campaign.StatusFromDraftToInProgress();
+        var now = _time.GetUtcNow().UtcDateTime;
+        campaign.StatusFromDraftToInProgress(now, _sendingOptions.MaxSendingAge);
         if (!await deliveryRepository.HasPendingDeliveriesAsync(campaign.Id, ct))
-            campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
+            campaign.StatusFromInProgressToCompleted(now);
         // Закрепление ключей и CAS статуса — одна транзакция; проигравший конкурентный старт получает конфликт.
         if (!await campaignRepository.TryStartAsync(campaign, CampaignStatus.Draft, toPin, ct))
         {
             // Конкурентное удаление даёт 404, конкурентный старт — 409 без перезаписи ключей.
-            await GetRequiredCampaignAsync(campaignId, ct);
+            var current = await GetRequiredCampaignAsync(campaignId, ct);
+            if (current.ParentCampaignId.HasValue && current.Status == CampaignStatus.Completed && current.StartedAt is null)
+                return current;
             throw new DomainException("Статус кампании изменился другим запросом. Повторите операцию.");
         }
         return campaign;
@@ -315,14 +347,22 @@ public sealed class CampaignService(
     }
 
     /// <inheritdoc/>
-    public async Task<Campaign> ResumeCampaignAsync(Guid campaignId, CancellationToken ct)
+    public async Task<Campaign> ResumeCampaignAsync(Guid campaignId, CancellationToken ct, bool confirmCurrent = false)
     {
         var campaign = await GetRequiredCampaignAsync(campaignId, ct);
         var previousStatus = campaign.Status;
-        campaign.StatusFromPausedToInProgress(DateTime.UtcNow);
+        var now = _time.GetUtcNow().UtcDateTime;
+        campaign.StatusFromPausedToInProgress(now);
 
         if (!await deliveryRepository.HasPendingDeliveriesAsync(campaign.Id, ct))
-            campaign.StatusFromInProgressToCompleted(DateTime.UtcNow);
+            campaign.StatusFromInProgressToCompleted(now);
+        else if (previousStatus == CampaignStatus.Paused && campaign.HasExpired(now))
+        {
+            if (!confirmCurrent)
+                throw new CampaignExpiredException();
+
+            campaign.ConfirmSendingIsCurrent(now, _sendingOptions.MaxSendingAge);
+        }
 
         var saved = await SaveStatusChangeAsync(campaign, previousStatus, ct);
         if (previousStatus != CampaignStatus.Paused || saved.Status != CampaignStatus.InProgress)
@@ -336,7 +376,7 @@ public sealed class CampaignService(
         if (current?.Status != CampaignStatus.InProgress)
             return current ?? saved;
 
-        current.StatusFromInProgressToCompleted(DateTime.UtcNow);
+        current.StatusFromInProgressToCompleted(_time.GetUtcNow().UtcDateTime);
         if (await campaignRepository.TryUpdateStatusAsync(current, CampaignStatus.InProgress, CancellationToken.None))
             return current;
         return await campaignRepository.GetAsync(saved.Id, CancellationToken.None) ?? saved;

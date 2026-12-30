@@ -26,6 +26,7 @@ services:
       dockerfile: src/PackCall.Api/Dockerfile
     environment:
       <<: *prod-environment
+      Campaigns__MaxSendingAge: "${Campaigns__MaxSendingAge:-02:00:00}"
       # HTTP-порт API внутри контейнера (фиксированный).
       ASPNETCORE_HTTP_PORTS: 8080
     # Стабильный loopback-порт API: PACKCALL_API_PORT — число (по умолчанию 8080); 0 = случайный свободный порт.

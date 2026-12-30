@@ -187,7 +187,7 @@ internal sealed class AdmissionProcessor(int batchSize, bool blockFirst = false)
         return Task.FromResult<IReadOnlyList<Delivery>>(batch);
     }
 
-    public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
+    public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null)
     {
         var number = Interlocked.Increment(ref _entered);
         lock (Processed) Processed.Add(delivery.Id);

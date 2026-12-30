@@ -22,6 +22,24 @@ namespace PackCall.Infrastructure.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("OperatorRouteQuota", b =>
+                {
+                    b.Property<string>("channel")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("operator")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long>("quota_id")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("channel", "operator");
+
+                    b.ToTable("operator_route_quotas", (string)null);
+                });
+
             modelBuilder.Entity("PackCall.Core.Entities.Campaign", b =>
                 {
                     b.Property<Guid>("Id")
@@ -36,6 +54,10 @@ namespace PackCall.Infrastructure.Migrations
                     b.Property<DateTime?>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
+
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
 
                     b.Property<string>("IdempotencyFingerprint")
                         .HasMaxLength(64)
@@ -57,6 +79,14 @@ namespace PackCall.Infrastructure.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)")
                         .HasColumnName("name");
+
+                    b.Property<Guid?>("ParentCampaignId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("parent_campaign_id");
+
+                    b.Property<Guid?>("RootCampaignId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("root_campaign_id");
 
                     b.Property<DateTime?>("StartedAt")
                         .HasColumnType("timestamp with time zone")
@@ -80,6 +110,8 @@ namespace PackCall.Infrastructure.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_campaigns_idempotency_key")
                         .HasFilter("idempotency_key IS NOT NULL");
+
+                    b.HasIndex("ParentCampaignId");
 
                     b.HasIndex("Status")
                         .HasDatabaseName("ix_campaigns_status");
@@ -193,6 +225,14 @@ namespace PackCall.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<Guid?>("AcceptedByCampaignId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("accepted_by_campaign_id");
+
+                    b.Property<Guid?>("AcceptedByDeliveryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("accepted_by_delivery_id");
+
                     b.Property<string>("AddressSnapshot")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)")
@@ -207,6 +247,14 @@ namespace PackCall.Infrastructure.Migrations
                     b.Property<Guid>("CampaignId")
                         .HasColumnType("uuid")
                         .HasColumnName("campaign_id");
+
+                    b.Property<Guid?>("CancelledByCampaignId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cancelled_by_campaign_id");
+
+                    b.Property<Guid?>("CancelledByDeliveryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cancelled_by_delivery_id");
 
                     b.Property<string>("Channel")
                         .IsRequired()
@@ -230,6 +278,10 @@ namespace PackCall.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("delivery_status");
 
+                    b.Property<DateTime?>("LastProgressAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_progress_at");
+
                     b.Property<DateTime?>("LockExpiresAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("lock_expires_at");
@@ -248,6 +300,14 @@ namespace PackCall.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(0)
                         .HasColumnName("outcome_count");
+
+                    b.Property<Guid?>("ParentDeliveryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("parent_delivery_id");
+
+                    b.Property<Guid?>("RootDeliveryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("root_delivery_id");
 
                     b.Property<int>("TransitionCount")
                         .ValueGeneratedOnAdd()
@@ -280,6 +340,11 @@ namespace PackCall.Infrastructure.Migrations
 
                     b.HasIndex("DeliveryStatus")
                         .HasDatabaseName("ix_deliveries_status");
+
+                    b.HasIndex("RootDeliveryId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_deliveries_active_retry")
+                        .HasFilter("root_delivery_id IS NOT NULL AND delivery_status IN (0, 1)");
 
                     b.HasIndex("CampaignId", "Channel");
 
@@ -395,6 +460,14 @@ namespace PackCall.Infrastructure.Migrations
                     b.HasKey("bot_id");
 
                     b.ToTable("telegram_bot_quotas", (string)null);
+                });
+
+            modelBuilder.Entity("PackCall.Core.Entities.Campaign", b =>
+                {
+                    b.HasOne("PackCall.Core.Entities.Campaign", null)
+                        .WithMany()
+                        .HasForeignKey("ParentCampaignId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("PackCall.Core.Entities.CampaignChannel", b =>

@@ -9,6 +9,11 @@ namespace PackCall.Core.Test;
 
 internal sealed class FakeCampaignRepository : ICampaignRepository
 {
+    public Task<Campaign> CreateRetryAsync(Guid parentId, IReadOnlyList<DeliveryStatus> statuses,
+        IReadOnlyDictionary<string, string> operators, CancellationToken ct) => throw new NotSupportedException();
+
+    public Task<bool> TryCompleteFinishedRetryAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
+
     private readonly Dictionary<Guid, Campaign> _store = new();
     private readonly Dictionary<Guid, CampaignStatus> _statuses = new();
     private readonly Dictionary<Guid, (Contact[] Contacts, IReadOnlyList<string> Channels)> _snapshots = new();
@@ -62,8 +67,11 @@ internal sealed class FakeCampaignRepository : ICampaignRepository
         var reach = _deliveries is null ? 0
             : _deliveries.Items.Where(delivery => delivery.CampaignId == id)
                 .Select(delivery => delivery.ContactId).Distinct().LongCount();
+        var confirmedReach = _deliveries is null ? 0
+            : _deliveries.Items.Where(delivery => delivery.CampaignId == id && delivery.DeliveryStatus == DeliveryStatus.Sent)
+                .Select(delivery => delivery.ContactId).Distinct().LongCount();
         return new CampaignDetails(campaign, counts, contacts?.LongLength ?? 0,
-            channels?.Order(StringComparer.Ordinal).ToArray() ?? [], reach);
+            channels?.Order(StringComparer.Ordinal).ToArray() ?? [], reach, confirmedReach);
     }
 
     public Task<PageResult<Campaign>> GetPage(int pageNumber, int pageSize, CancellationToken ct)
@@ -318,6 +326,9 @@ internal sealed class FakeContactRepository : IContactRepository
 
 internal sealed class FakeDeliveryRepository : IDeliveryRepository
 {
+    public Task<IReadOnlyList<RetryCancellation>> CancelSupersededRetriesAsync(Guid? rootId, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<RetryCancellation>>([]);
+
     private readonly List<Delivery> _store = new();
 
     public FakeDeliveryRepository()

@@ -102,6 +102,8 @@ public sealed record UpdateCampaignRequest
     public string? MessageText { get; init; }
 }
 
+public sealed record CreateCampaignRetryRequest(DeliveryStatus[]? Categories, CampaignOperatorRequest[]? Operators);
+
 /// <summary>Кампания.</summary>
 public sealed record CampaignResponse(
     Guid Id,
@@ -111,7 +113,10 @@ public sealed record CampaignResponse(
     DateTimeOffset? CreatedAt,
     DateTimeOffset? UpdatedAt,
     DateTimeOffset? StartedAt,
-    DateTimeOffset? CompletedAt);
+    DateTimeOffset? CompletedAt,
+    DateTimeOffset? ExpiresAt = null,
+    Guid? ParentCampaignId = null,
+    Guid? RootCampaignId = null);
 
 /// <summary>Количество доставок кампании по статусам.</summary>
 public sealed record DeliveryStatisticsResponse(
@@ -126,4 +131,12 @@ public sealed record CampaignFormationResponse(
 
 /// <summary>Кампания со статистикой доставок и итогами формирования.</summary>
 public sealed record CampaignDetailsResponse(
-    CampaignResponse Campaign, DeliveryStatisticsResponse Deliveries, CampaignFormationResponse Formation);
+    CampaignResponse Campaign, DeliveryStatisticsResponse Deliveries, CampaignFormationResponse Formation,
+    CampaignSummaryResponse Summary);
+
+/// <summary>Прогресс доставок и охват уникальных контактов.</summary>
+public sealed record CampaignSummaryResponse(decimal DeliveryProgressPercent, long ConfirmedReachCount, decimal ReachPercent,
+    IReadOnlyList<CampaignRouteNoticeResponse> RouteNotices, IReadOnlyList<RetryCancellationBasisResponse> RetryCancellationBases);
+
+public sealed record CampaignRouteNoticeResponse(string Channel, string? Operator, string Reason);
+public sealed record RetryCancellationBasisResponse(Guid DeliveryId, Guid? CampaignId, int DeliveryCount);

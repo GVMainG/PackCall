@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
@@ -43,7 +44,14 @@ namespace PackCall.Infrastructure
 
         /// <summary>Регистрирует репозитории и сервис управления кампаниями.</summary>
         public static IServiceCollection AddCampaignManagement(this IServiceCollection services) => services
-            .AddRepositories().AddScoped<ICampaignService, CampaignService>()
+            .AddRepositories()
+            .AddScoped<ICampaignService>(provider => new CampaignService(
+                provider.GetRequiredService<ICampaignRepository>(),
+                provider.GetRequiredService<IDeliveryRepository>(),
+                provider.GetRequiredService<IContactRepository>(),
+                provider.GetRequiredService<IOperatorCatalog>(),
+                provider.GetService<IOptions<CampaignSendingOptions>>()?.Value,
+                provider.GetService<TimeProvider>()))
             .AddScoped<ContactImportService>();
 
         /// <summary>Регистрирует сервис обработки доставок, журнал, часы закрепления и выбор отправителя.</summary>

@@ -13,4 +13,7 @@ public sealed record DeliveryResponse(
     DateTimeOffset UpdatedAt,
     DateTimeOffset? CompletedAt,
     string? WorkerId,
-    DateTimeOffset? LockExpiresAt);
+    DateTimeOffset? LockExpiresAt,
+    Guid? ParentDeliveryId = null,
+    Guid? RootDeliveryId = null,
+    Guid? CancelledByDeliveryId = null);

@@ -6,7 +6,11 @@ namespace PackCall.Operators.Telegram.TelegramBot;
 public sealed class TelegramQuota(ISendQuotaStore store, long quotaId, TimeSpan interval) : ITelegramQuota
 {
     /// <inheritdoc/>
-    public Task WaitForPermitAsync(CancellationToken ct) => store.WaitForPermitAsync(quotaId, interval, ct);
+    public async Task WaitForPermitAsync(CancellationToken ct)
+    {
+        await store.BindRouteAsync(TelegramBotModule.RouteKey, quotaId, ct);
+        await store.WaitForPermitAsync(quotaId, interval, ct);
+    }
 
     /// <inheritdoc/>
     public Task PauseAsync(TimeSpan retryAfter, CancellationToken ct) => store.PauseAsync(quotaId, retryAfter, ct);

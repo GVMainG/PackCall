@@ -42,7 +42,8 @@ internal sealed class ApiExceptionHandler(Serilog.ILogger logger) : IExceptionHa
         {
             Status = status,
             Title = title,
-            Detail = exception is ChannelOperatorUnavailableException or CampaignRouteAmbiguousException ? exception.Message : null,
+            Detail = exception is ChannelOperatorUnavailableException or CampaignRouteAmbiguousException or CampaignExpiredException
+                ? exception.Message : null,
             Instance = httpContext.Request.Path
         }, options: null,
             contentType: exception is ChannelOperatorUnavailableException or CampaignRouteAmbiguousException or CampaignFormationException ||

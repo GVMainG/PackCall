@@ -32,6 +32,7 @@ public class TelegramQuotaTests
         var retryAfter = TimeSpan.FromSeconds(7);
         using var cts = new CancellationTokenSource();
         CancellationToken waitToken = default, pauseToken = default;
+        A.CallTo(() => store.BindRouteAsync(TelegramKey, 777, cts.Token)).Returns(Task.CompletedTask);
         A.CallTo(() => store.WaitForPermitAsync(777, Interval, A<CancellationToken>._))
             .ReturnsLazily((long _, TimeSpan _, CancellationToken token) =>
             {
@@ -51,6 +52,7 @@ public class TelegramQuotaTests
 
         Assert.Equal(cts.Token, waitToken);
         Assert.Equal(cts.Token, pauseToken);
+        A.CallTo(() => store.BindRouteAsync(TelegramKey, 777, cts.Token)).MustHaveHappenedOnceExactly();
         A.CallTo(() => store.WaitForPermitAsync(777, Interval, A<CancellationToken>._))
             .MustHaveHappenedOnceExactly();
         A.CallTo(() => store.PauseAsync(777, retryAfter, A<CancellationToken>._))

@@ -1138,6 +1138,50 @@ public class WorkerRoutePostgresTests : PostgresTestBase
     }
 
     [PostgresFact]
+    public async Task CampaignExpiry_DuringTelegramQuotaWaitDoesNotRegisterOrSend()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var permitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quota = FakeItEasy.A.Fake<ITelegramQuota>();
+        FakeItEasy.A.CallTo(() => quota.WaitForPermitAsync(FakeItEasy.A<CancellationToken>._))
+            .ReturnsLazily(_ => { entered.TrySetResult(); return permitted.Task; });
+        var calls = 0;
+        await using var server = await OperatorServer.Start(context =>
+        {
+            Interlocked.Increment(ref calls);
+            context.Response.StatusCode = 500;
+            return Task.CompletedTask;
+        });
+        using var sender = new TelegramSender(server.Url, quota);
+        await using var worker = BuildRouteProvider((TelegramKey, sender));
+        await using var scope = worker.CreateAsyncScope();
+        await using var control = worker.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var contact = await services.GetRequiredService<IContactRepository>()
+            .CreateAsync(Contact.Create([(ContactChannel.Telegram, "42")], DateTime.UtcNow), default);
+        var campaigns = services.GetRequiredService<ICampaignService>();
+        var campaign = await campaigns.CreateCampaignAsync("Quota", "text", [contact.Id], [ContactChannel.Telegram], default);
+        await campaigns.StartCampaignAsync(campaign.Id, default);
+        var processor = services.GetRequiredService<IDeliveryProcessingService>();
+        var delivery = Assert.Single(await processor.CaptureBatchAsync(1, "quota-worker", Lease, default));
+        var processing = processor.ProcessAsync(delivery, default);
+        await entered.Task.WaitAsync(Timeout);
+        try
+        {
+            Assert.Equal(0, (await ReadDelivery(delivery.Id)).AttemptCount);
+            await control.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE campaigns SET expires_at = statement_timestamp() WHERE id = {campaign.Id}");
+        }
+        finally
+        {
+            permitted.TrySetResult();
+            await processing.WaitAsync(Timeout);
+        }
+        Assert.Equal(0, Volatile.Read(ref calls));
+        Assert.Equal(0, (await ReadDelivery(delivery.Id)).AttemptCount);
+    }
+
+    [PostgresFact]
     public async Task AllowedPairsFilterBeforeLimitAndLeaveForbiddenRowsUntouched()
     {
         using var channelA = ChannelRegistry.Register(new NamedChannel("filter-a"));
@@ -1691,9 +1735,9 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             return inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, allowed);
         }
 
-        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null)
         {
-            try { await inner.ProcessAsync(delivery, ct, shutdownCt); }
+            try { await inner.ProcessAsync(delivery, ct, shutdownCt, canStart); }
             finally { onProcessed?.Invoke(); }
         }
         public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => inner.ReleaseExpiredLocksAsync(ct);

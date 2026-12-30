@@ -82,5 +82,7 @@ namespace PackCall.Core.Repositorys
         /// <returns>Результат записи или null, если доставка уже Sent, попытка неизвестна или доставка удалена.</returns>
         Task<LateSuccessResult?> TryApplyLateSuccessAsync(Guid deliveryId, int attemptNo, CancellationToken ct);
 
+        /// <summary>Прекращает незапущенные попытки повтора в подтверждённой цепочке.</summary>
+        Task<IReadOnlyList<RetryCancellation>> CancelSupersededRetriesAsync(Guid? rootId, CancellationToken ct);
     }
 }

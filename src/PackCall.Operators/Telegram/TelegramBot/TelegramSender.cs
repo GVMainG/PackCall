@@ -12,14 +12,19 @@ namespace PackCall.Operators.Telegram.TelegramBot;
 
 /// <summary>Отправляет сообщения через Telegram Bot API с соблюдением квоты и обработкой ограничений частоты.</summary>
 public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? allowedChatId = null, ILogger<TelegramSender>? logger = null)
-    : IMessageSender, IDisposable
+    : IQuotaControlledSender, IDisposable
 {
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonDocumentOptions ResponseOptions = new() { AllowDuplicateProperties = false };
     private readonly OperatorHttpTransport _transport = new(endpoint, RequestTimeout, useProxy: false);
 
     /// <inheritdoc/>
-    public async Task<SendResult> SendAsync(SendRequest request, CancellationToken ct)
+    public async Task<SendResult> SendAsync(SendRequest request, CancellationToken ct) =>
+        (await SendWhenAdmittedAsync(request, static _ => Task.FromResult(true), ct))!;
+
+    /// <inheritdoc/>
+    public async Task<SendResult?> SendWhenAdmittedAsync(SendRequest request,
+        Func<CancellationToken, Task<bool>> registerAttempt, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (request.Channel != ContactChannel.Telegram || request.Address.Contains('\0')
@@ -27,11 +32,15 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
             || chatId == 0)
             throw new TestOperatorValidationException();
 
-        if (allowedChatId is { } allowed && chatId != allowed)
+        var chatAllowed = allowedChatId is null || chatId == allowedChatId;
+        if (chatAllowed)
+            await quota.WaitForPermitAsync(ct);
+        if (!await registerAttempt(ct))
+            return null;
+        ct.ThrowIfCancellationRequested();
+        if (!chatAllowed)
             return SendResult.Failure("TelegramChatNotAllowed");
 
-        await quota.WaitForPermitAsync(ct);
-        ct.ThrowIfCancellationRequested();
         var result = await _transport.SendAsync(
             () => new StringContent(JsonSerializer.Serialize(new { chat_id = chatId, text = request.MessageText }),
                 Encoding.UTF8, "application/json"),

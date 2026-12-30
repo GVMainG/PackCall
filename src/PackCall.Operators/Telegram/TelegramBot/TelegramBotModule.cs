@@ -13,6 +13,7 @@ namespace PackCall.Operators.Telegram.TelegramBot;
 public sealed class TelegramBotModule : IOperatorModule
 {
     private static readonly TimeSpan QuotaInterval = TimeSpan.FromMilliseconds(33.5);
+    internal static readonly OperatorKey RouteKey = new(ContactChannel.Telegram, "telegram-bot");
     private readonly Func<Uri, CancellationToken, Task<long>> _getMe;
     private TelegramOperatorSettings? _settings;
 
@@ -25,7 +26,7 @@ public sealed class TelegramBotModule : IOperatorModule
         _getMe = getMe;
     }
 
-    public OperatorKey Key => new(ContactChannel.Telegram, "telegram-bot");
+    public OperatorKey Key => RouteKey;
 
     public IReadOnlyList<PackCallEnvironment> SupportedEnvironments { get; } = [PackCallEnvironment.Test, PackCallEnvironment.Prod];
 

@@ -540,7 +540,7 @@ public class DeliveryWorkerTests
             return Task.FromResult<IReadOnlyList<Delivery>>(deliveries);
         }
 
-        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null)
         {
             ConcurrentProcessingCounts.Add(Interlocked.Increment(ref _active));
             try
@@ -585,7 +585,7 @@ public class DeliveryWorkerTests
             return [];
         }
 
-        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default) => Task.CompletedTask;
+        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null) => Task.CompletedTask;
         public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => Task.FromResult(0);
         public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
     }
@@ -630,7 +630,7 @@ public class DeliveryWorkerTests
             return Task.FromResult<IReadOnlyList<Delivery>>([delivery]);
         }
 
-        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default) => Task.CompletedTask;
+        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null) => Task.CompletedTask;
         public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => Task.FromResult(0);
         public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
     }
@@ -661,7 +661,7 @@ public class DeliveryWorkerTests
             return Task.FromResult<IReadOnlyList<Delivery>>([]);
         }
 
-        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default) => Task.CompletedTask;
+        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null) => Task.CompletedTask;
         public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => Task.FromResult(0);
         public Task<bool> CompleteCampaignIfFinishedAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
     }
@@ -695,7 +695,7 @@ public class DeliveryWorkerTests
             return Task.FromResult<IReadOnlyList<Delivery>>([delivery]);
         }
 
-        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
+        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null)
         {
             recorder.Processes.Enqueue(new ProcessRecord(marker.Id, delivery.Id));
             return Task.CompletedTask;
@@ -751,7 +751,7 @@ public class DeliveryWorkerTests
             return Task.FromResult<IReadOnlyList<Delivery>>([first, delivery]);
         }
 
-        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null)
         {
             if (delivery.Id == _failedDeliveryId)
                 throw coreOnlyFailure ? new CoreOnlySendException() : new TestOperatorProtocolException();
@@ -927,7 +927,7 @@ public class DeliveryWorkerTests
             return Task.FromResult<IReadOnlyList<Delivery>>([delivery]);
         }
 
-        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null)
         {
             Interlocked.Increment(ref EnteredCount);
             Entered.TrySetResult();

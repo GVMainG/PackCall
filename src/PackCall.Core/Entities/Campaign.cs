@@ -14,7 +14,10 @@ public sealed class Campaign
     public DateTime? CreatedAt { get; private set; }
     public DateTime? UpdatedAt { get; private set; }
     public DateTime? StartedAt { get; private set; }
+    public DateTime? ExpiresAt { get; private set; }
     public DateTime? CompletedAt { get; private set; }
+    public Guid? ParentCampaignId { get; private set; }
+    public Guid? RootCampaignId { get; private set; }
     public string? IdempotencyKey { get; private set; }
     public string? IdempotencyFingerprint { get; private set; }
 
@@ -49,6 +52,14 @@ public sealed class Campaign
         return result;
     }
 
+    public static Campaign CreateRetry(Campaign parent)
+    {
+        var retry = Create(parent.Name, parent.MessageText);
+        retry.ParentCampaignId = parent.Id;
+        retry.RootCampaignId = parent.RootCampaignId ?? parent.Id;
+        return retry;
+    }
+
     /// <summary>Изменяет название и текст черновика; для нечерновика бросает InvalidOperationException.</summary>
     public void UpdateDetails(string name, string messageText, DateTime now)
     {
@@ -56,6 +67,8 @@ public sealed class Campaign
             throw new InvalidOperationException("Редактировать можно только кампанию в статусе черновика.");
 
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (ParentCampaignId is not null && messageText != MessageText)
+            throw new DomainException("Текст связанного повтора должен совпадать с исходным.");
         if (messageText != MessageText)
             ArgumentException.ThrowIfNullOrWhiteSpace(messageText);
 
@@ -97,7 +110,10 @@ public sealed class Campaign
     /// <exception cref="ArgumentException">
     /// Название или текст сообщения кампании пусты либо состоят только из пробельных символов.
     /// </exception>
-    public void StatusFromDraftToInProgress()
+    public void StatusFromDraftToInProgress() =>
+        StatusFromDraftToInProgress(DateTime.UtcNow, TimeSpan.FromHours(2));
+
+    public void StatusFromDraftToInProgress(DateTime now, TimeSpan maxSendingAge)
     {
         if (Status == CampaignStatus.InProgress)
             return;
@@ -108,8 +124,8 @@ public sealed class Campaign
         ArgumentException.ThrowIfNullOrWhiteSpace(MessageText);
 
         Status = CampaignStatus.InProgress;
-        var now = DateTime.UtcNow;
         StartedAt = now;
+        ExpiresAt = now + maxSendingAge;
         UpdatedAt = now;
     }
 
@@ -133,6 +149,11 @@ public sealed class Campaign
         Status = CampaignStatus.InProgress;
         UpdatedAt = now;
     }
+
+    public bool HasExpired(DateTime now) => ExpiresAt <= now;
+
+    public void ConfirmSendingIsCurrent(DateTime now, TimeSpan maxSendingAge) =>
+        ExpiresAt = now + maxSendingAge;
 
     /// <summary>
     /// Переводит кампанию из статуса "Запущена" в статус "Завершена"
