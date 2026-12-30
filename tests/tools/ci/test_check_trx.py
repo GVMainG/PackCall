@@ -96,6 +96,21 @@ class CheckTrxTests(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn("cannot read TRX", result.stderr)
 
+    # #178 (3.1.6): результат Failed в TRX не должен проходить при успешной сводке.
+    def test_failed_result_fails_with_successful_counters(self):
+        content = trx(("One", "Passed"), ("Two", "Failed"),
+                      counters='<ResultSummary><Counters total="2" executed="2" passed="2" failed="0" /></ResultSummary>')
+        result = self.run_on(content)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("reports failures", result.stderr)
+
+    def test_failed_counter_fails_without_failed_results(self):
+        content = trx(("One", "Passed"),
+                      counters='<ResultSummary><Counters total="1" executed="1" passed="1" failed="1" /></ResultSummary>')
+        result = self.run_on(content)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("reports failures", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

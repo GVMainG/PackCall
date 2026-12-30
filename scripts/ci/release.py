@@ -73,6 +73,18 @@ def local_evidence(path, commit):
             or report["status"] != "passed" or not report["commands"] or set(report["images"]) != set(IMAGES)
             or any(step["exit_code"] != 0 for step in report["commands"])):
         raise ValueError("A successful full local report from a clean checkout of this SHA is required")
+    argvs = [" ".join(map(str, step.get("argv", []))) for step in report["commands"]]
+    required = {
+        "UTF-8 check": any("check_utf8_sources.py" in argv for argv in argvs),
+        "Python tests": any(" -m pytest" in f" {argv}" for argv in argvs),
+        "JUnit check": any("check_junit.py" in argv for argv in argvs),
+        ".NET build": any(argv.startswith("dotnet build") for argv in argvs),
+        ".NET tests": any("postgres_tests.py" in argv for argv in argvs),
+        "image builds": sum(1 for argv in argvs if argv.startswith("docker build")) >= len(IMAGES),
+    }
+    missing = [name for name, present in required.items() if not present]
+    if missing:
+        raise ValueError("The local report is incomplete; missing: " + ", ".join(missing))
     command(sys.executable, ROOT / "scripts/ci/check_junit.py", "--forbid-skipped", path.parent / "python.xml")
     command(sys.executable, ROOT / "scripts/ci/check_trx.py", "--forbid-skipped", path.parent / "postgres/full.trx")
 
