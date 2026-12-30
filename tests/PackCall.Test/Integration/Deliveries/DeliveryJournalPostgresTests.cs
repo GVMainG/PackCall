@@ -95,6 +95,7 @@ public class DeliveryJournalPostgresTests : PostgresTestBase
         Assert.Equal(delivery.Id, gap.DeliveryId);
         Assert.Equal(2, gap.TransitionCount);
         Assert.Equal(1, gap.MaxJournalTransitionNo);
+        Assert.Equal(1, gap.MissingTransitions);
 
         // Повторная сверка не вызывает оператора снова.
         Assert.Equal(0, await service.ReleaseExpiredLocksAsync(CancellationToken.None));
@@ -125,6 +126,100 @@ public class DeliveryJournalPostgresTests : PostgresTestBase
         Assert.Equal(delivery.Id, gap.DeliveryId);
         Assert.Equal(2, gap.TransitionCount);
         Assert.Equal(1, gap.MaxJournalTransitionNo);
+        Assert.Equal(1, gap.MissingTransitions);
+    }
+
+    // #178 (3.1.3): первый, промежуточный и последний пропуски видны диагностике, Sent сохраняется.
+    [PostgresFact]
+    public async Task FirstMiddleAndLastGaps_DetectedWhileSentPreserved()
+    {
+        var campaignId = await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var service = new DeliveryProcessingService(repository,
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
+            scope.ServiceProvider.GetRequiredService<IDeliveryStatusJournal>());
+        var delivery = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await ExpireAll(campaignId);
+        Assert.Equal(1, await service.ReleaseExpiredLocksAsync(CancellationToken.None));
+        var recaptured = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await service.ProcessAsync(recaptured, CancellationToken.None);
+        Assert.Equal(4, (await ReadDelivery(delivery.Id)).TransitionCount);
+
+        await DeleteJournalRow(delivery.Id, 2);
+        var gap = Assert.Single(await repository.GetJournalGapsAsync(campaignId, CancellationToken.None));
+        Assert.Equal(1, gap.MissingTransitions);
+        Assert.Equal(4, gap.MaxJournalTransitionNo);
+        await DeleteJournalRow(delivery.Id, 1);
+        gap = Assert.Single(await repository.GetJournalGapsAsync(campaignId, CancellationToken.None));
+        Assert.Equal(2, gap.MissingTransitions);
+        await DeleteJournalRow(delivery.Id, 4);
+        gap = Assert.Single(await repository.GetJournalGapsAsync(campaignId, CancellationToken.None));
+        Assert.Equal(3, gap.MissingTransitions);
+        Assert.Equal(3, gap.MaxJournalTransitionNo);
+
+        var stored = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(1, stored.OutcomeCount);
+        Assert.Single(_sender.Requests);
+    }
+
+    [PostgresFact]
+    public async Task LegacyRowsWithoutNumber_DoNotCreateGap()
+    {
+        var campaignId = await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var service = new DeliveryProcessingService(repository,
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
+            scope.ServiceProvider.GetRequiredService<IDeliveryStatusJournal>());
+        var delivery = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await service.ProcessAsync(delivery, CancellationToken.None);
+
+        // Строки до введения нумерации не входят в счётчик переходов и не создают пропуск.
+        await InsertLegacyRow(delivery.Id, delivery.CampaignId);
+        await InsertLegacyRow(delivery.Id, delivery.CampaignId);
+        Assert.Empty(await repository.GetJournalGapsAsync(campaignId, CancellationToken.None));
+
+        var legacyId = Guid.NewGuid();
+        var legacyContactId = Guid.NewGuid();
+        await using (var insert = _provider!.CreateAsyncScope())
+        {
+            var db = insert.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO contacts (id, created_at, updated_at)
+                VALUES ({legacyContactId}, clock_timestamp(), clock_timestamp())
+                """);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO campaign_contacts (campaign_id, contact_id)
+                VALUES ({campaignId}, {legacyContactId})
+                """);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO deliveries (id, campaign_id, contact_id, channel, address_snapshot,
+                    delivery_status, created_at, updated_at)
+                VALUES ({legacyId}, {campaignId}, {legacyContactId}, 'email', 'legacy@example.com',
+                    {(int)DeliveryStatus.Waiting}, clock_timestamp(), clock_timestamp())
+                """);
+        }
+        await InsertLegacyRow(legacyId, campaignId);
+        Assert.Empty(await repository.GetJournalGapsAsync(campaignId, CancellationToken.None));
+    }
+
+    private async Task DeleteJournalRow(Guid deliveryId, int transitionNo)
+    {
+        await using var scope = _provider!.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM delivery_status_journal WHERE delivery_id = {deliveryId} AND transition_no = {transitionNo}");
+    }
+
+    private async Task InsertLegacyRow(Guid deliveryId, Guid campaignId)
+    {
+        await using var scope = _provider!.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO delivery_status_journal (campaign_id, delivery_id, previous_status, new_status,
+                worker_id, occurred_at, operator_result, transition_no, attempt_no)
+            VALUES ({campaignId}, {deliveryId}, 0, 1, 'legacy-worker', clock_timestamp(), NULL, NULL, NULL)
+            """);
     }
 
     private async Task<List<JsonElement>> CampaignJournal(Guid campaignId)

@@ -1245,6 +1245,34 @@ async def main():
             assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 10001
         await check("S27-import-interrupt", s27)
 
+        # --- S31 пустой элемент канала в импорте: пропуск без TypeError, остальные записи видны (#178) ---
+        async def s31():
+            records = [
+                {"channels": [None]},
+                {"channels": [{"channel": "email", "address": "null-channel-ok@example.test"}]},
+                {"channels": [{"channel": "email", "address": "bad"}]},
+            ]
+            path = RUN / "import-null-channel.json"
+            path.write_text(json.dumps(records), encoding="utf-8")
+            before = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
+            await goto("#/contacts/import")
+            await wait_selector("#import-file")
+            await page.set_input_files("#import-file", str(path))
+            await wait_text("#import-summary", "Записей: 3")
+            await page.click("#run-import")
+            await wait_text("#import-result", "Импорт завершён")
+            text = await page.locator("#import-result").text_content()
+            assert "Сохранено контактов: 1" in text and "Пропущено записей: 2" in text
+            numbers = await page.locator("#import-skipped tbody tr td:first-child").all_text_contents()
+            assert numbers == ["1", "3"], "номера пропусков с пустым каналом: " + str(numbers)
+            values = await page.locator("#import-skipped tbody tr td:nth-child(2)").all_text_contents()
+            assert values[0].strip() == "—" and "bad" in values[1], "исходные значения пропусков: " + str(values)
+            reasons = await page.locator("#import-skipped tbody tr td:last-child").all_text_contents()
+            assert "Укажите канал и адрес для каждой записи." in reasons[0], "причина пропуска: " + str(reasons[0])
+            assert reasons[1].strip(), "нет причины второго пропуска"
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 1
+        await check("S31-import-null-channel", s31)
+
         # --- S28 поиск и фильтр канала в справочнике и форме кампании (#145) ---
         async def s28():
             status, _, contact = api_call("POST", "contacts", {

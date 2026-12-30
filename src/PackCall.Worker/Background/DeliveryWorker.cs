@@ -258,7 +258,7 @@ public sealed class DeliveryWorker : BackgroundService
                     foreach (var delivery in captured)
                     {
                         ct.ThrowIfCancellationRequested();
-                        if (_drainCts.IsCancellationRequested)
+                        if (_drainCts.IsCancellationRequested || !_gate.IsAvailable)
                             break;
                         await ProcessCapturedAsync(processor, leaseClock, delivery, ct);
                     }
@@ -373,13 +373,20 @@ public sealed class DeliveryWorker : BackgroundService
                 return;
             }
 
+            // Остановка или потеря связи во время проверки срока закрепления не допускают новую регистрацию и вызов.
+            if (_drainCts.IsCancellationRequested || !_gate.IsAvailable)
+            {
+                outcome = Outcome.Cancelled;
+                return;
+            }
+
             // Запрашиваем отмену обработки при остановке воркера или исчерпании оставшегося времени.
             using var leaseCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, _callsCts.Token);
             leaseCancellation.CancelAfter(remaining);
             try
             {
                 enteredService = true;
-                await processor.ProcessAsync(delivery, leaseCancellation.Token);
+                await processor.ProcessAsync(delivery, leaseCancellation.Token, ct);
                 outcome = observation?.Outcome ?? Outcome.Success;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && leaseCancellation.IsCancellationRequested)

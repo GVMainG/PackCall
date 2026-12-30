@@ -1691,9 +1691,9 @@ public class WorkerRoutePostgresTests : PostgresTestBase
             return inner.CaptureBatchAsync(batchSize, workerId, lockDuration, ct, allowed);
         }
 
-        public async Task ProcessAsync(Delivery delivery, CancellationToken ct)
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
         {
-            try { await inner.ProcessAsync(delivery, ct); }
+            try { await inner.ProcessAsync(delivery, ct, shutdownCt); }
             finally { onProcessed?.Invoke(); }
         }
         public Task<int> ReleaseExpiredLocksAsync(CancellationToken ct) => inner.ReleaseExpiredLocksAsync(ct);

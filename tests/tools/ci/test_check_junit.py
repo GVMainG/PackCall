@@ -63,6 +63,30 @@ class CheckJunitTests(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn("cannot read JUnit", result.stderr)
 
+    # #178 (3.1.6): ошибка в JUnit не должна проходить при успешной сводке.
+    def test_error_in_testcase_fails_with_successful_summary(self):
+        content = (
+            '<testsuites><testsuite name="pytest" tests="2" failures="0" errors="0" skipped="0">'
+            '<testcase name="ok" /><testcase name="bad"><error message="boom" /></testcase>'
+            '</testsuite></testsuites>')
+        result = self.run_on(content)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("failure(s) or error(s)", result.stderr)
+
+    def test_failure_in_testcase_fails_with_successful_summary(self):
+        content = (
+            '<testsuites><testsuite name="pytest" tests="2" failures="0" errors="0" skipped="0">'
+            '<testcase name="ok" /><testcase name="bad"><failure message="boom" /></testcase>'
+            '</testsuite></testsuites>')
+        result = self.run_on(content)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("failure(s) or error(s)", result.stderr)
+
+    def test_summary_failures_attribute_fails_without_failure_elements(self):
+        result = self.run_on(junit(2, failures=1))
+        self.assertEqual(1, result.returncode)
+        self.assertIn("failure(s) or error(s)", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

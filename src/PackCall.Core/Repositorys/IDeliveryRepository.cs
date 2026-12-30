@@ -70,7 +70,8 @@ namespace PackCall.Core.Repositorys
         Task<bool> HasPendingDeliveriesAsync(Guid campaignId, CancellationToken ct);
 
         /// <summary>
-        /// Выявляет пропуски журнала: доставки, у которых число переходов больше максимального номера в журнале.
+        /// Выявляет пропуски журнала: нумерованные записи не покрывают диапазон 1..transition_count.
+        /// Строки без номера до введения нумерации не учитываются и пропуск не создают.
         /// </summary>
         Task<IReadOnlyList<DeliveryJournalGap>> GetJournalGapsAsync(Guid campaignId, CancellationToken ct);
 

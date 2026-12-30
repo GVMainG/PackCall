@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when a TRX test report contains no executed tests (and optionally skips).
+"""Fail when a TRX test report contains no executed tests, failures or skips.
 
 Usage:
     python3 scripts/ci/check_trx.py artifacts/test-results/unit.trx
@@ -9,7 +9,9 @@ The CI gates use this so a broken test filter cannot silently turn a test job
 into a no-op, and so the integration job can prove that no test was skipped.
 VSTest writes skipped tests as `UnitTestResult outcome="NotExecuted"` and keeps
 `Counters@notExecuted` at 0, so this script counts the results themselves rather
-than trusting the counters.
+than trusting the counters. Any result without Passed or NotExecuted fails the
+gate, as do failure counters (failed, error, timeout, aborted, inconclusive)
+that contradict the results.
 
 Exit codes: 0 when the report is acceptable, 1 when no test executed or a skip
 is forbidden and present, 2 when the TRX cannot be read or parsed.
@@ -23,6 +25,8 @@ import xml.etree.ElementTree as ET
 
 _NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 _NOT_EXECUTED = "NotExecuted"
+_PASSED = "Passed"
+_FAILURE_COUNTERS = ("failed", "error", "timeout", "aborted", "inconclusive")
 
 
 def main(argv: list[str]) -> int:
@@ -43,9 +47,24 @@ def main(argv: list[str]) -> int:
 
     results = root.findall(".//t:UnitTestResult", _NS)
     skipped = sum(1 for result in results if result.get("outcome") == _NOT_EXECUTED)
+    failed = sum(1 for result in results if result.get("outcome") not in (_PASSED, _NOT_EXECUTED))
+    declared = 0
+    counters = root.find(".//t:Counters", _NS)
+    if counters is not None:
+        try:
+            declared = sum(int(counters.get(key) or 0) for key in _FAILURE_COUNTERS)
+        except ValueError:
+            declared = 1
     executed = len(results) - skipped
     if executed == 0:
         print(f"FAIL: TRX {args.report} contains no executed tests", file=sys.stderr)
+        return 1
+    if failed or declared:
+        print(
+            f"FAIL: TRX {args.report} reports failures: {failed} result(s) not Passed/NotExecuted, "
+            f"summary counters report {declared}",
+            file=sys.stderr,
+        )
         return 1
     if args.forbid_skipped and skipped > 0:
         print(

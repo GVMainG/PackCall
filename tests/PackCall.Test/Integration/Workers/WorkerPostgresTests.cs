@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using PackCall.Core.Entities;
 using PackCall.Core.Hosting;
@@ -11,6 +12,7 @@ using PackCall.Core.Repositorys;
 using PackCall.Core.Services;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
+using PackCall.Worker.Background;
 using Serilog;
 
 namespace PackCall.Core.Test;
@@ -266,6 +268,132 @@ public class WorkerPostgresTests : PostgresTestBase
         Assert.Equal(CampaignStatus.InProgress,
             (await scope.ServiceProvider.GetRequiredService<ICampaignRepository>().GetAsync(campaignId, CancellationToken.None))!.Status);
     }
+
+    // #178 (3.1.2): остановка и потеря связи до допуска не дают ни регистрации, ни HTTP-вызова.
+    [PostgresFact]
+    public async Task StopDuringLeaseCheck_NoRegistrationNoHttp()
+    {
+        await CreateStartedCampaignAsync();
+        var deliveryId = await SingleDeliveryIdAsync();
+        var clock = new GatedLeaseClock();
+        await using var provider = BuildWorkerProvider(services => services.AddSingleton<ILeaseClock>(clock));
+        using var worker = CreateWorker(provider, new DbAvailabilityGate());
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await clock.Entered.Task.WaitAsync(Timeout);
+            var captured = await ReadDelivery(deliveryId);
+            Assert.Equal(DeliveryStatus.InProgress, captured.DeliveryStatus);
+            Assert.Equal(0, captured.AttemptCount);
+            var stop = worker.StopAsync(CancellationToken.None);
+            clock.Release.TrySetResult();
+            await stop.WaitAsync(Timeout);
+            Assert.Empty(_sender.Requests);
+            var stored = await ReadDelivery(deliveryId);
+            Assert.Equal(0, stored.AttemptCount);
+            Assert.Equal(DeliveryStatus.InProgress, stored.DeliveryStatus);
+        }
+        finally
+        {
+            clock.Release.TrySetResult();
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [PostgresFact]
+    public async Task GateClosedDuringLeaseCheck_NoRegistrationNoHttp()
+    {
+        await CreateStartedCampaignAsync();
+        var deliveryId = await SingleDeliveryIdAsync();
+        var clock = new GatedLeaseClock();
+        var gate = new DbAvailabilityGate();
+        await using var provider = BuildWorkerProvider(services => services.AddSingleton<ILeaseClock>(clock));
+        using var worker = CreateWorker(provider, gate);
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await clock.Entered.Task.WaitAsync(Timeout);
+            gate.MarkUnavailable();
+            clock.Release.TrySetResult();
+            await Task.Delay(300);
+            Assert.Empty(_sender.Requests);
+            var stored = await ReadDelivery(deliveryId);
+            Assert.Equal(0, stored.AttemptCount);
+            Assert.Equal(DeliveryStatus.InProgress, stored.DeliveryStatus);
+        }
+        finally
+        {
+            clock.Release.TrySetResult();
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [PostgresFact]
+    public async Task Reconnect_ProbeVerifiesSchemaAndMarkerBeforeCaptureResumes()
+    {
+        await CreateStartedCampaignAsync();
+        var deliveryId = await SingleDeliveryIdAsync();
+        await using var db = await _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        await db.Database.ExecuteSqlRawAsync(
+            "CREATE TABLE \"__EFMigrationsHistory\" (\"MigrationId\" varchar(150) PRIMARY KEY, \"ProductVersion\" varchar(32) NOT NULL)");
+        var migrations = db.Database.GetMigrations().Order().ToArray();
+        // Отстающая схема: проверка возвращает отказ без остановки Worker, захваты не возобновляются.
+        foreach (var id in migrations.SkipLast(1))
+            await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO \"__EFMigrationsHistory\" VALUES ({id}, '10.0.4')");
+        await db.Database.ExecuteSqlRawAsync(
+            "INSERT INTO packcall_environment (environment, bound_at) VALUES ('test', clock_timestamp())");
+        var gate = new DbAvailabilityGate();
+        gate.MarkUnavailable();
+        await using var provider = BuildWorkerProvider();
+        using var worker = CreateWorker(provider, gate);
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await Task.Delay(300);
+            Assert.False(gate.IsAvailable);
+            Assert.Empty(_sender.Requests);
+            Assert.Equal(DeliveryStatus.Waiting, (await ReadDelivery(deliveryId)).DeliveryStatus);
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT INTO \"__EFMigrationsHistory\" VALUES ({migrations[^1]}, '10.0.4')");
+            using var deadline = new CancellationTokenSource(Timeout);
+            while ((await ReadDelivery(deliveryId)).DeliveryStatus != DeliveryStatus.Sent)
+                await Task.Delay(20, deadline.Token);
+            Assert.True(gate.IsAvailable);
+            Assert.Single(_sender.Requests);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private async Task<Guid> SingleDeliveryIdAsync()
+    {
+        await using var scope = _provider!.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<AppDbContext>().Deliveries
+            .Select(delivery => delivery.Id).SingleAsync();
+    }
+
+    private ServiceProvider BuildWorkerProvider(Action<IServiceCollection>? configure = null)
+    {
+        var services = new ServiceCollection();
+        AddServices(services);
+        configure?.Invoke(services);
+        return services.BuildServiceProvider();
+    }
+
+    private static DeliveryWorker CreateWorker(IServiceProvider provider, DbAvailabilityGate gate) =>
+        new(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new DeliveryWorkerOptions
+            {
+                Parallelism = 1,
+                BatchSize = 1,
+                LockDuration = TimeSpan.FromSeconds(30),
+                IdleDelay = TimeSpan.FromMilliseconds(20),
+                RecoveryInterval = TimeSpan.FromMilliseconds(50),
+                ErrorDelay = TimeSpan.FromMilliseconds(50)
+            }),
+            new LoggerConfiguration().CreateLogger(), gate: gate);
 
     private sealed class FaultAfterTerminalJournal(IDeliveryStatusJournal inner) : IDeliveryStatusJournal
     {

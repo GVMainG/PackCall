@@ -471,7 +471,9 @@
       },
       importAddressText(contact) {
         if (!contact) return '—';
-        return (contact.channels || []).map(c => (c.channel || '?') + ' · ' + (c.address == null ? '' : c.address)).join('; ') || '—';
+        return (contact.channels || [])
+          .map(c => c ? (c.channel || '?') + ' · ' + (c.address == null ? '' : c.address) : '—')
+          .join('; ') || '—';
       },
 
       /* --- Черновик кампании --- */

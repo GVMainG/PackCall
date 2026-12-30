@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using FakeItEasy;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -102,5 +103,116 @@ public class DbResiliencePostgresTests : PostgresTestBase
         Assert.Equal(DeliveryStatus.Waiting, recovered.DeliveryStatus);
         Assert.Equal(1, recovered.UnknownCount);
         Assert.Single(_sender.Requests);
+    }
+
+    // #178 (3.1.1): краткий отказ БД не прерывает штатный повтор сохранения подтверждения.
+    [PostgresFact]
+    public async Task SixSecondOutage_WorkerRunning_PersistsConfirmationWithSingleSend()
+    {
+        var campaignId = await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var target = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var repository = A.Fake<IDeliveryRepository>(o => o.Wrapping(target));
+        var outage = Stopwatch.StartNew();
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .ReturnsLazily((Delivery row, string? owner, DateTime? expiry, CancellationToken ct) =>
+                outage.Elapsed < TimeSpan.FromSeconds(6)
+                    ? Task.FromException<bool>(new NpgsqlException("injected_outage"))
+                    : target.TryCompleteAsync(row, owner, expiry, ct));
+        A.CallTo(() => repository.Get(A<Guid>._, A<CancellationToken>._))
+            .ReturnsLazily((Guid id, CancellationToken ct) =>
+                outage.Elapsed < TimeSpan.FromSeconds(6)
+                    ? Task.FromException<Delivery?>(new NpgsqlException("injected_outage"))
+                    : target.Get(id, ct));
+        var service = new DeliveryProcessingService(repository,
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
+            scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>());
+
+        var delivery = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await service.ProcessAsync(delivery, CancellationToken.None);
+
+        var stored = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(1, stored.AttemptCount);
+        Assert.Equal(1, stored.OutcomeCount);
+        Assert.Equal(0, stored.UnknownCount);
+        Assert.Single(_sender.Requests);
+        Assert.Equal(CampaignStatus.Completed,
+            (await scope.ServiceProvider.GetRequiredService<ICampaignRepository>().GetAsync(campaignId, CancellationToken.None))!.Status);
+        Assert.Empty(await target.GetJournalGapsAsync(campaignId, CancellationToken.None));
+    }
+
+    [PostgresFact]
+    public async Task SixSecondOutage_LeaseExpired_LateSuccessAppliesWithoutSecondSend()
+    {
+        await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var target = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var repository = A.Fake<IDeliveryRepository>(o => o.Wrapping(target));
+        var outage = Stopwatch.StartNew();
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .ReturnsLazily((Delivery row, string? owner, DateTime? expiry, CancellationToken ct) =>
+                outage.Elapsed < TimeSpan.FromSeconds(6)
+                    ? Task.FromException<bool>(new NpgsqlException("injected_outage"))
+                    : target.TryCompleteAsync(row, owner, expiry, ct));
+        A.CallTo(() => repository.Get(A<Guid>._, A<CancellationToken>._))
+            .ReturnsLazily((Guid id, CancellationToken ct) =>
+                outage.Elapsed < TimeSpan.FromSeconds(6)
+                    ? Task.FromException<Delivery?>(new NpgsqlException("injected_outage"))
+                    : target.Get(id, ct));
+        var service = new DeliveryProcessingService(repository,
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
+            scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>());
+
+        // Закрепление истекает во время отказа: поздний успех применяется без нового вызова отправителя.
+        var delivery = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", TimeSpan.FromSeconds(2), CancellationToken.None));
+        await service.ProcessAsync(delivery, CancellationToken.None);
+
+        var stored = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(1, stored.OutcomeCount);
+        Assert.Single(_sender.Requests);
+        await using (var shift = _provider!.CreateAsyncScope())
+            await shift.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE deliveries SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE id = {delivery.Id}");
+        var recovery = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        Assert.Equal(0, await recovery.ReleaseExpiredLocksAsync(CancellationToken.None));
+        Assert.Empty(await recovery.CaptureBatchAsync(1, "worker-B", Lease, CancellationToken.None));
+        Assert.Single(_sender.Requests);
+    }
+
+    [PostgresFact]
+    public async Task LostAcknowledgement_OutageDelaysReread_DoesNotDoubleWrite()
+    {
+        await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var target = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var repository = A.Fake<IDeliveryRepository>(o => o.Wrapping(target));
+        var outage = Stopwatch.StartNew();
+        // Коммит применён, ответ потерян; перечитывание тоже отказывает, пока идёт краткий обрыв.
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .ReturnsLazily(async (Delivery row, string? owner, DateTime? expiry, CancellationToken ct) =>
+            {
+                Assert.True(await target.TryCompleteAsync(row, owner, expiry, ct));
+                return await Task.FromException<bool>(new NpgsqlException("injected_lost_acknowledgement"));
+            });
+        A.CallTo(() => repository.Get(A<Guid>._, A<CancellationToken>._))
+            .ReturnsLazily((Guid id, CancellationToken ct) =>
+                outage.Elapsed < TimeSpan.FromSeconds(6)
+                    ? Task.FromException<Delivery?>(new NpgsqlException("injected_outage"))
+                    : target.Get(id, ct));
+        var service = new DeliveryProcessingService(repository,
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
+            scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>());
+
+        var delivery = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await service.ProcessAsync(delivery, CancellationToken.None);
+
+        var stored = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(1, stored.OutcomeCount);
+        Assert.Single(_sender.Requests);
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .MustHaveHappenedOnceExactly();
     }
 }

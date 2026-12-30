@@ -38,12 +38,14 @@ def assert_journal(state, delivery_id, transitions, workers):
 def journal_gaps(stand, campaign_id):
     return json.loads(stand.sql(f"""
         SELECT json_build_object(
-            'gap_deliveries', count(*) FILTER (WHERE d.transition_count > coalesce(j.max_no, 0)),
-            'missing_transitions', coalesce(sum(d.transition_count - coalesce(j.max_no, 0))
-                FILTER (WHERE d.transition_count > coalesce(j.max_no, 0)), 0))
+            'gap_deliveries', count(*) FILTER (WHERE coalesce(j.max_no, 0) <> d.transition_count
+                OR coalesce(j.numbered, 0) <> d.transition_count),
+            'missing_transitions', coalesce(sum(d.transition_count - coalesce(j.numbered, 0))
+                FILTER (WHERE coalesce(j.max_no, 0) <> d.transition_count
+                    OR coalesce(j.numbered, 0) <> d.transition_count), 0))
         FROM deliveries d
         LEFT JOIN (
-            SELECT delivery_id, max(transition_no) AS max_no
+            SELECT delivery_id, max(transition_no) AS max_no, count(DISTINCT transition_no) AS numbered
             FROM delivery_status_journal WHERE transition_no IS NOT NULL GROUP BY delivery_id
         ) j ON j.delivery_id = d.id
         WHERE d.campaign_id = '{campaign_id}'
@@ -262,7 +264,8 @@ def run_d(stand, report):
             "Journal gaps after late success")
     check_transition_numbers(final)
     report["cases"]["D"] = {"result": "passed", "late_attempt": 1, "successor_attempt": 2,
-                            "stale_rejection_downgraded": False, "terminal": "Sent", "campaign": "Completed"}
+                            "stale_rejection_downgraded": False, "terminal": "Sent", "campaign": "Completed",
+                            "campaign_id": str(campaign_id), "delivery_id": str(delivery_id)}
     report.pop("current_case")
     print("PASS D: late success applied for attempt 1, stale rejection did not downgrade Sent", flush=True)
 
@@ -305,10 +308,41 @@ def run_e(stand, report):
     print("PASS E: journal failure preserved Sent, gap visible, no new operator call", flush=True)
 
 
+def run_f(stand, report):
+    # Диагностика выявляет первый, промежуточный и последний пропуски на реальном журнале сценария D.
+    campaign_id = report["cases"]["D"]["campaign_id"]
+    delivery_id = report["cases"]["D"]["delivery_id"]
+    report["current_case"] = "F"
+    folder = stand.output / "control" / "journal-gaps"
+    folder.mkdir()
+
+    def gaps():
+        return journal_gaps(stand, campaign_id)
+
+    require(gaps() == {"gap_deliveries": 0, "missing_transitions": 0}, "Unexpected gaps before detection check")
+    numbers = sorted(row["transition_no"] for row in stand.snapshot(campaign_id)["journal"])
+    require(len(numbers) >= 4, "Detection check needs at least four journal transitions")
+    stand.sql(f"DELETE FROM delivery_status_journal WHERE delivery_id = '{delivery_id}' AND transition_no = {numbers[1]}")
+    require(gaps() == {"gap_deliveries": 1, "missing_transitions": 1}, "Middle journal gap not visible")
+    stand.sql(f"DELETE FROM delivery_status_journal WHERE delivery_id = '{delivery_id}' AND transition_no = {numbers[0]}")
+    require(gaps() == {"gap_deliveries": 1, "missing_transitions": 2}, "First journal gap not visible")
+    stand.sql(f"DELETE FROM delivery_status_journal WHERE delivery_id = '{delivery_id}' AND transition_no = {numbers[-1]}")
+    require(gaps() == {"gap_deliveries": 1, "missing_transitions": 3}, "Last journal gap not visible")
+    row = delivery(stand.snapshot(campaign_id))
+    require(row["delivery_status"] == SENT and row["outcome_count"] == 1, "Journal damage changed the delivery result")
+    save(folder / "gaps.json", {"first": numbers[0], "middle": numbers[1], "last": numbers[-1], "gaps": gaps()})
+    report["cases"]["F"] = {"result": "passed", "journal_mutated_for_detection_check": True,
+                            "first_gap_visible": True, "middle_gap_visible": True, "last_gap_visible": True,
+                            "terminal": "Sent"}
+    report.pop("current_case")
+    print("PASS F: first, middle and last journal gaps visible, Sent preserved", flush=True)
+
+
 def run_cases(stand, report):
     run_b_c(stand, report)
     run_d(stand, report)
     run_e(stand, report)
+    run_f(stand, report)
     report.update(false_sent=0, false_failed=0)
 
 

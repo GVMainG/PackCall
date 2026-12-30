@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -120,3 +121,52 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn(kit, calls[-2])
             self.assertEqual(calls[-1][:3], ("gh", "release", "edit"))
             self.assertIn("--draft=false", calls[-1])
+
+    # #178 (3.1.6): неполный или противоречивый локальный отчёт блокирует продвижение.
+    def test_local_evidence_requires_build_and_clean_reports(self):
+        sha = "a" * 40
+        commands = [
+            {"argv": ["python", "scripts/ci/check_utf8_sources.py"], "exit_code": 0},
+            {"argv": ["python", "-m", "pytest", "tests/tools/ci"], "exit_code": 0},
+            {"argv": ["python", "scripts/ci/check_junit.py", "--forbid-skipped", "python.xml"], "exit_code": 0},
+            {"argv": ["dotnet", "--version"], "exit_code": 0},
+            {"argv": ["dotnet", "build", "PackCall.slnx", "-c", "Release"], "exit_code": 0},
+            {"argv": ["docker", "version", "--format", "{{.Server.Version}}"], "exit_code": 0},
+            {"argv": ["python", "scripts/performance/postgres_tests.py", "--output", "postgres"], "exit_code": 0},
+            *({"argv": ["docker", "build", "--pull", "-f", f"src/{role}/Dockerfile", "-t", role, "."],
+               "exit_code": 0} for role in IMAGES),
+        ]
+        report = {"mode": "all", "commit": sha, "dirty": False, "status": "passed", "commands": commands,
+                  "images": {role: {"reference": role, "id": "sha256:" + "b" * 64} for role in IMAGES}}
+        junit_report = (
+            '<testsuites><testsuite name="pytest" tests="2" failures="0" errors="0" skipped="0">'
+            '<testcase name="a" /><testcase name="b" /></testsuite></testsuites>')
+        trx_report = (
+            '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'
+            '<ResultSummary><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>'
+            '<Results><UnitTestResult testId="1" testName="a" outcome="Passed" /></Results></TestRun>')
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def evidence(name, mutate=None, junit=junit_report, trx=trx_report):
+                directory = root / name
+                (directory / "postgres").mkdir(parents=True)
+                value = deepcopy(report)
+                if mutate is not None:
+                    mutate(value)
+                (directory / "report.json").write_text(json.dumps(value), encoding="utf-8")
+                (directory / "python.xml").write_text(junit, encoding="utf-8")
+                (directory / "postgres" / "full.trx").write_text(trx, encoding="utf-8")
+                return directory / "report.json"
+
+            release.local_evidence(evidence("ok"), sha)
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                release.local_evidence(evidence("no-build", lambda value: value.update(
+                    commands=[step for step in value["commands"] if step["argv"][:2] != ["dotnet", "build"]])), sha)
+            with self.assertRaises(ValueError):
+                release.local_evidence(evidence("junit-error", junit=junit_report.replace(
+                    '<testcase name="b" />', '<testcase name="b"><error message="boom" /></testcase>')), sha)
+            with self.assertRaises(ValueError):
+                release.local_evidence(evidence("trx-failed", trx=trx_report.replace(
+                    'outcome="Passed"', 'outcome="Failed"')), sha)
