@@ -31,7 +31,8 @@ CREATE TABLE campaigns(id uuid, status integer);
 CREATE TABLE deliveries(campaign_id uuid, delivery_status integer, lock_expires_at timestamptz,
                         created_at timestamptz, channel text, address_snapshot text);
 CREATE TABLE delivery_status_journal(id integer);
-INSERT INTO campaigns (id, status) VALUES ('{campaign}',1), ('{paused}',4);
+INSERT INTO campaigns (id, status, expires_at)
+VALUES ('{campaign}', 1, now() + interval '2 hours'), ('{paused}', 4, now() + interval '2 hours');
 INSERT INTO deliveries (campaign_id, delivery_status, lock_expires_at, created_at, channel, address_snapshot)
 VALUES ('{campaign}',0,NULL,now()-interval '1 hour','email','valid@example.test'),
 ('{campaign}',1,now()-interval '1 second',now()-interval '3 hours','email','recovered@example.test'),

@@ -23,6 +23,8 @@ namespace PackCall.Core.Repositorys
         Task<bool> CreateWithSnapshotAsync(Campaign campaign, Guid[]? contactIds,
             IReadOnlyList<string> channels, CancellationToken ct,
             IReadOnlyDictionary<string, string>? operators = null);
+        Task<Campaign> CreateRetryAsync(Guid parentId, IReadOnlyList<DeliveryStatus> statuses,
+            IReadOnlyDictionary<string, string> operators, CancellationToken ct);
         /// <summary>Сохраняет название и текст, если кампания всё ещё черновик; возвращает false при смене статуса.</summary>
         Task<bool> TryUpdateDraftDetailsAsync(Campaign campaign, CancellationToken ct);
         /// <summary>Сохраняет только статус и даты, если статус в БД всё ещё равен ожидаемому.</summary>
@@ -35,6 +37,8 @@ namespace PackCall.Core.Repositorys
             IReadOnlyList<(string Channel, string Operator)> routes, CancellationToken ct);
         /// <summary>Завершает запущенные кампании без незавершённых доставок и возвращает число завершённых.</summary>
         Task<int> CompleteFinishedCampaignsAsync(CancellationToken ct);
+        /// <summary>Завершает непустой связанный повтор из Draft или Paused, если все исходы конечны.</summary>
+        Task<bool> TryCompleteFinishedRetryAsync(Guid campaignId, CancellationToken ct);
         /// <summary>Переводит формируемую кампанию в черновик; возвращает false, если статус уже не Forming.</summary>
         Task<bool> TryPublishDraftAsync(Campaign campaign, CancellationToken ct);
         /// <summary>Удаляет неактивную кампанию и возвращает исход: не найдена, удалена или ещё активна.</summary>
@@ -50,6 +54,7 @@ namespace PackCall.Core.Repositorys
     {
         NotFound,
         Deleted,
-        Active
+        Active,
+        HasRetries
     }
 }

@@ -11,6 +11,12 @@ public sealed class Delivery
     public Guid Id { get; private set; }
     public Guid CampaignId { get; private set; }
     public Guid ContactId { get; private set; }
+    public Guid? ParentDeliveryId { get; private set; }
+    public Guid? RootDeliveryId { get; private set; }
+    public Guid? AcceptedByDeliveryId { get; private set; }
+    public Guid? AcceptedByCampaignId { get; private set; }
+    public Guid? CancelledByDeliveryId { get; private set; }
+    public Guid? CancelledByCampaignId { get; private set; }
 
     /// <summary>
     /// Снимок адреса получателя на момент создания доставки.
@@ -52,6 +58,7 @@ public sealed class Delivery
     /// Время следующей попытки после неопределённого исхода; null — повтор не назначен.
     /// </summary>
     public DateTime? NextAttemptAt { get; private set; }
+    public DateTime? LastProgressAt { get; private set; }
 
     /// <summary>
     /// Число зафиксированных смен состояния; с ним сверяются номера переходов журнала.

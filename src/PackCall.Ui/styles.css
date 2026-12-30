@@ -93,9 +93,6 @@ button.danger:hover { background: color-mix(in srgb, var(--pc-red) 12%, transpar
 .tag.pause { color: var(--pc-amber); background: color-mix(in srgb, var(--pc-amber) 16%, transparent); }
 .tag.bad { color: var(--pc-red); background: color-mix(in srgb, var(--pc-red) 14%, transparent); }
 
-.bar { height: 8px; display: flex; gap: 2px; background: color-mix(in srgb, var(--pc-muted) 15%, transparent); border-radius: 6px; overflow: hidden; margin: 0.8rem 0; }
-.bar-sent { background: #21896a; }
-.bar-failed { background: #d46364; }
 .stats { display: flex; gap: 1.2rem; flex-wrap: wrap; justify-content: space-between; }
 .stats strong { display: block; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
 

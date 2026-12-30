@@ -386,7 +386,8 @@ public sealed class DeliveryWorker : BackgroundService
             try
             {
                 enteredService = true;
-                await processor.ProcessAsync(delivery, leaseCancellation.Token, ct);
+                await processor.ProcessAsync(delivery, leaseCancellation.Token, ct,
+                    () => !_drainCts.IsCancellationRequested && _gate.IsAvailable);
                 outcome = observation?.Outcome ?? Outcome.Success;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && leaseCancellation.IsCancellationRequested)

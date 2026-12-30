@@ -15,8 +15,8 @@ def email_deliveries(campaign_id, fixture, count=1, *, create_campaign=True, del
     assert isinstance(count, int) and count > 0 and (delivery_id is None or count == 1)
     # AD-5: the fixture starts InProgress (1); each new delivery is Waiting (0).
     start = f"""
-    INSERT INTO campaigns (id, name, message_text, status, created_at, updated_at, started_at)
-    VALUES ('{campaign_id}', '{fixture}', 'synthetic', 1, now(), now(), now());
+    INSERT INTO campaigns (id, name, message_text, status, created_at, updated_at, started_at, expires_at)
+    VALUES ('{campaign_id}', '{fixture}', 'synthetic', 1, now(), now(), now(), now() + interval '2 hours');
     INSERT INTO campaign_channels (campaign_id, channel) VALUES ('{campaign_id}', 'email');
     """ if create_campaign else ""
     return f"""

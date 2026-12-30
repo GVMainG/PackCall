@@ -33,8 +33,8 @@ public sealed class WorkerMeasurementTests
         CaptureTiming.Record(rows, clock);
         ticks += 100; // capture journal
         var processed = new List<Delivery>();
-        A.CallTo(() => _processor.ProcessAsync(A<Delivery>._, A<CancellationToken>.That.Matches(ct => ct.CanBeCanceled), A<CancellationToken>._))
-            .ReturnsLazily((Delivery delivery, CancellationToken _, CancellationToken shutdownCt) =>
+        A.CallTo(() => _processor.ProcessAsync(A<Delivery>._, A<CancellationToken>.That.Matches(ct => ct.CanBeCanceled), A<CancellationToken>._, A<Func<bool>?>._))
+            .ReturnsLazily((Delivery delivery, CancellationToken _, CancellationToken shutdownCt, Func<bool>? _) =>
             {
                 processed.Add(delivery);
                 ticks += 200;
@@ -95,8 +95,8 @@ public sealed class WorkerMeasurementTests
         row.SetCapturedForTest("worker", dbNow.AddSeconds(host ? 60 : 5.2));
         using var cancellation = new CancellationTokenSource();
         if (host && !afterStart) cancellation.Cancel();
-        A.CallTo(() => _processor.ProcessAsync(row, A<CancellationToken>.That.Matches(ct => ct.CanBeCanceled), A<CancellationToken>._))
-            .ReturnsLazily((Delivery _, CancellationToken ct, CancellationToken shutdownCt) =>
+        A.CallTo(() => _processor.ProcessAsync(row, A<CancellationToken>.That.Matches(ct => ct.CanBeCanceled), A<CancellationToken>._, A<Func<bool>?>._))
+            .ReturnsLazily((Delivery _, CancellationToken ct, CancellationToken shutdownCt, Func<bool>? _) =>
             {
                 var waiting = Task.Delay(Timeout.InfiniteTimeSpan, ct);
                 if (afterStart)

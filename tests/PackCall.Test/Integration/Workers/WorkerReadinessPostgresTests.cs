@@ -489,9 +489,9 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
         await using var scope = _provider!.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO campaigns (id, name, message_text, status, created_at, updated_at, started_at)
+            INSERT INTO campaigns (id, name, message_text, status, created_at, updated_at, started_at, expires_at)
             VALUES ({campaignId}, 'Readiness', 'text', {(int)CampaignStatus.InProgress},
-                clock_timestamp(), clock_timestamp(), clock_timestamp())
+                clock_timestamp(), clock_timestamp(), clock_timestamp(), clock_timestamp() + interval '2 hours')
             """);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO contacts (id, created_at, updated_at)
@@ -607,10 +607,10 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
             return captured;
         }
 
-        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
+        public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null)
         {
             if (probe.ProcessGate is { } gate) await gate.Task.WaitAsync(ct);
-            await inner.ProcessAsync(delivery, ct, shutdownCt);
+            await inner.ProcessAsync(delivery, ct, shutdownCt, canStart);
             probe.Record("process-complete");
         }
 

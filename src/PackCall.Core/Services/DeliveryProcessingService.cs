@@ -90,7 +90,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     /// Обрабатывает одну захваченную доставку: передаёт сообщение оператору канала,
     /// фиксирует ответ и проверяет завершение кампании.
     /// </summary>
-    public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
+    public async Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default,
+        Func<bool>? canStart = null)
     {
         var outcome = Outcome.TerminalPathComplete;
         var applied = false;
@@ -153,18 +154,38 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 outcome = Outcome.StaleResult;
                 return;
             }
-            if (await _deliveryRepository.RegisterAttemptAsync(delivery.Id, workerId, leaseExpiry, ct) is not { } attemptNo)
+            var attemptNo = 0;
+            async Task<bool> RegisterAttemptAsync(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                if (canStart?.Invoke() == false ||
+                    await _deliveryRepository.RegisterAttemptAsync(delivery.Id, workerId, leaseExpiry, token) is not { } number)
+                    return false;
+
+                attemptNo = number;
+                delivery.RegisterAttempt(number);
+                return true;
+            }
+
+            var controlled = sender as IQuotaControlledSender;
+            if (controlled is null && !await RegisterAttemptAsync(ct))
             {
                 outcome = Outcome.StaleResult;
                 return;
             }
-            delivery.RegisterAttempt(attemptNo);
 
             ct.ThrowIfCancellationRequested();
             var result = await MeasuredOperation.Run(Operation.OperatorCall,
-                () => sender.SendAsync(request, ct),
-                value => value.RetryAfter.HasValue ? Outcome.Deferred : value.IsSuccess ? Outcome.Accepted : Outcome.Rejected,
+                async () => controlled is null ? await sender.SendAsync(request, ct)
+                    : await controlled.SendWhenAdmittedAsync(request, RegisterAttemptAsync, ct),
+                value => value is null ? Outcome.StaleResult : value.RetryAfter.HasValue ? Outcome.Deferred
+                    : value.IsSuccess ? Outcome.Accepted : Outcome.Rejected,
                 Event.OperatorFinished, time: _time);
+            if (result is null)
+            {
+                outcome = Outcome.StaleResult;
+                return;
+            }
 
             // Провайдер уже ответил: результат сохраняется в пределах срока записи даже при отмене закрепления.
             persistDeadline = CancellationTokenSource.CreateLinkedTokenSource(shutdownCt);
@@ -177,6 +198,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                 var deferred = workerId is not null && lockExpiresAt is { } expiresAt
                     && await _deliveryRepository.DeferCapturedAsync(delivery.Id, workerId, expiresAt, retryAfter, persistDeadline.Token);
                 outcome = deferred ? Outcome.Deferred : Outcome.StaleResult;
+                if (deferred && delivery.RootDeliveryId is { } deferredRoot)
+                    await CancelSupersededRetriesAsync(deferredRoot, persistCt);
                 return;
             }
 
@@ -205,6 +228,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                     workerId, continued.UpdatedAt, OperatorResult: result.Error,
                     TransitionNo: continued.TransitionCount, AttemptNo: AttemptOrNull(continued.AttemptCount)), persistCt,
                     exhausted ? Purpose.Terminal : Purpose.Recovery);
+                if (delivery.RootDeliveryId is { } declinedRoot)
+                    await CancelSupersededRetriesAsync(declinedRoot, persistCt);
                 await CompleteCampaignIfFinishedAsync(delivery.CampaignId, persistCt);
                 return;
             }
@@ -247,6 +272,7 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                         late.CampaignId, late.DeliveryId, late.PreviousStatus, DeliveryStatus.Sent,
                         workerId, late.UpdatedAt, OperatorResult: result.Error ?? "AcceptedByProvider",
                         TransitionNo: late.TransitionCount, AttemptNo: attemptNo), persistCt, Purpose.Terminal);
+                    await CancelSupersededRetriesAsync(delivery.RootDeliveryId ?? delivery.Id, persistCt);
                     await CompleteCampaignIfFinishedAsync(late.CampaignId, persistCt);
                     return;
                 }
@@ -323,12 +349,28 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             TransitionNo: delivery.TransitionCount,
             AttemptNo: AttemptOrNull(delivery.AttemptCount))).ToArray();
         await AppendBatchMeasuredAsync(entries, ct, Purpose.Recovery);
+        await CancelSupersededRetriesAsync(null, ct);
 
         var completed = await _campaignRepository.CompleteFinishedCampaignsAsync(ct);
         if (completed > 0)
             PerformanceMetrics.Count(Event.CampaignCompleted, value: completed);
 
         return released.Count;
+    }
+
+    private async Task CancelSupersededRetriesAsync(Guid? rootId, CancellationToken ct)
+    {
+        var changes = await _deliveryRepository.CancelSupersededRetriesAsync(rootId, ct);
+        if (changes.Count == 0)
+            return;
+
+        var entries = changes.Select(change => new StatusChangeEntry(
+            change.CampaignId, change.DeliveryId, change.PreviousStatus, change.Status, null, change.CompletedAt,
+            $"AcceptedInChain:{change.ConfirmedByDeliveryId}", change.TransitionNo, AttemptOrNull(change.AttemptNo))).ToArray();
+        await AppendBatchMeasuredAsync(entries, ct, Purpose.Recovery);
+        if (rootId.HasValue)
+            foreach (var campaignId in changes.Select(change => change.CampaignId).Distinct())
+                await CompleteCampaignIfFinishedAsync(campaignId, ct);
     }
 
     /// <summary>
@@ -347,8 +389,16 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         ct.ThrowIfCancellationRequested();
 
         var campaign = await _campaignRepository.GetAsync(campaignId, ct);
-        if (campaign is null || campaign.Status != CampaignStatus.InProgress)
+        if (campaign is null)
             return false;
+        if (campaign.Status != CampaignStatus.InProgress)
+        {
+            if (campaign.ParentCampaignId is null || campaign.Status is not (CampaignStatus.Draft or CampaignStatus.Paused))
+                return false;
+            var completed = await _campaignRepository.TryCompleteFinishedRetryAsync(campaign.Id, ct);
+            if (completed) PerformanceMetrics.Count(Event.CampaignCompleted);
+            return completed;
+        }
 
         ct.ThrowIfCancellationRequested();
         if (await _deliveryRepository.HasPendingDeliveriesAsync(campaignId, ct))

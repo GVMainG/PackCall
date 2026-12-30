@@ -1,7 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using PackCall.Api.Models;
+using PackCall.Core.Entities;
+using PackCall.Infrastructure;
 
 namespace PackCall.Core.Test;
 
@@ -9,6 +13,99 @@ namespace PackCall.Core.Test;
 [Trait("Module", "Campaigns")]
 public sealed class CampaignReachApiPostgresTests : PostgresTestBase
 {
+    [PostgresFact]
+    public async Task CampaignReach_ReportsIdleOnlyWhenRouteHasReadyWorkAndNoProgressForFiveMinutes()
+    {
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        await CreateAsync(client, ("email", "idle@example.test"), ("telegram", "253"));
+        using var created = await client.PostAsJsonAsync("/api/campaigns", new
+        {
+            name = "Простой", messageText = "Текст", selection = "all", channels = new[] { "email", "telegram" }
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE campaigns SET status = {(int)CampaignStatus.InProgress}, updated_at = now() - interval '7 minutes',
+                started_at = now() - interval '7 minutes', expires_at = now() + interval '1 hour' WHERE id = {id};
+            UPDATE deliveries SET created_at = now() - interval '7 minutes',
+                last_progress_at = now() - interval '6 minutes',
+                operator = CASE WHEN channel = 'telegram' THEN 'telegram-bot' ELSE 'EmailMockAgnostic' END
+                WHERE campaign_id = {id};
+            INSERT INTO operator_route_quotas (channel, operator, quota_id) VALUES ('telegram', 'telegram-bot', 12);
+            INSERT INTO telegram_bot_quotas (bot_id, next_request_at) VALUES (12, now() + interval '1 minute');
+            """);
+
+        async Task<string[]> ReadNoticesAsync()
+        {
+            var card = await client.GetFromJsonAsync<JsonElement>($"/api/campaigns/{id}");
+            Assert.Equal("InProgress", card.GetProperty("campaign").GetProperty("status").GetString());
+            return card.GetProperty("summary").GetProperty("routeNotices").EnumerateArray()
+                .Select(notice => notice.GetProperty("channel").GetString() + ":" + notice.GetProperty("reason").GetString())
+                .ToArray();
+        }
+
+        Assert.Equal(["email:Idle", "telegram:Quota"], await ReadNoticesAsync());
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE deliveries SET last_progress_at = now() - interval '4 minutes' WHERE campaign_id = {id} AND channel = 'email';
+            UPDATE deliveries SET next_attempt_at = now() + interval '1 minute' WHERE campaign_id = {id} AND channel = 'telegram';
+            UPDATE telegram_bot_quotas SET next_request_at = now() WHERE bot_id = 12;
+            """);
+        Assert.Equal(["telegram:Retry"], await ReadNoticesAsync());
+    }
+
+    [PostgresFact]
+    public async Task CampaignReach_SeparatesTerminalDeliveryProgressFromUniqueConfirmedContacts()
+    {
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        var first = await CreateAsync(client, ("email", "summary-first@example.com"), ("telegram", "251"));
+        var second = await CreateAsync(client, ("email", "summary-second@example.com"), ("telegram", "252"));
+        using var created = await client.PostAsJsonAsync("/api/campaigns", new
+        {
+            name = "Сводка", messageText = "Текст", selection = "contactIds",
+            contactIds = new[] { first, second }, channels = new[] { "email", "telegram" }
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE deliveries SET delivery_status = CASE
+                WHEN contact_id = {first} THEN {(int)DeliveryStatus.Sent}
+                WHEN channel = 'email' THEN {(int)DeliveryStatus.Unknown}
+                ELSE {(int)DeliveryStatus.Waiting} END
+            WHERE campaign_id = {id}
+            """);
+
+        var card = await client.GetFromJsonAsync<JsonElement>($"/api/campaigns/{id}");
+        Assert.Equal(2, card.GetProperty("formation").GetProperty("plannedReachCount").GetInt64());
+        var summary = card.GetProperty("summary");
+        Assert.Equal(75, summary.GetProperty("deliveryProgressPercent").GetDecimal());
+        Assert.Equal(1, summary.GetProperty("confirmedReachCount").GetInt64());
+        Assert.Equal(50, summary.GetProperty("reachPercent").GetDecimal());
+    }
+
+    [PostgresFact]
+    public async Task CampaignReach_ReportsZeroPercentForEmptySelection()
+    {
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        using var created = await client.PostAsJsonAsync("/api/campaigns", new
+        {
+            name = "Пустая", messageText = "Текст", selection = "all", channels = new[] { "email" }
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var summary = (await client.GetFromJsonAsync<JsonElement>($"/api/campaigns/{id}")).GetProperty("summary");
+        Assert.Equal(0, summary.GetProperty("deliveryProgressPercent").GetDecimal());
+        Assert.Equal(0, summary.GetProperty("confirmedReachCount").GetInt64());
+        Assert.Equal(0, summary.GetProperty("reachPercent").GetDecimal());
+    }
+
     [PostgresFact]
     public async Task PlannedReachCountsContactOnceWithAnyAvailableChannel()
     {

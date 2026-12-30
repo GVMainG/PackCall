@@ -117,7 +117,7 @@ public class WorkerLeaseBudgetTests
             return Task.FromResult<IReadOnlyList<Delivery>>(Batch);
         }
         public Func<Delivery, CancellationToken, Task>? Handler { get; set; }
-        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default)
+        public Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null)
         {
             Sent.Add(delivery);
             return Handler?.Invoke(delivery, ct) ?? Task.CompletedTask;

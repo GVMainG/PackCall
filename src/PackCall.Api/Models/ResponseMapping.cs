@@ -10,13 +10,15 @@ internal static class ResponseMapping
     public static CampaignResponse ToResponse(this Campaign campaign) => new(
         campaign.Id, campaign.Name, campaign.MessageText, campaign.Status,
         ToOffset(campaign.CreatedAt), ToOffset(campaign.UpdatedAt),
-        ToOffset(campaign.StartedAt), ToOffset(campaign.CompletedAt));
+        ToOffset(campaign.StartedAt), ToOffset(campaign.CompletedAt), ToOffset(campaign.ExpiresAt),
+        campaign.ParentCampaignId, campaign.RootCampaignId);
 
     /// <summary>Преобразует доставку в модель ответа API.</summary>
     public static DeliveryResponse ToResponse(this Delivery delivery) => new(
         delivery.Id, delivery.CampaignId, delivery.ContactId, delivery.AddressSnapshot ?? string.Empty,
         delivery.DeliveryStatus, ToOffset(delivery.CreatedAt), ToOffset(delivery.UpdatedAt),
-        ToOffset(delivery.CompletedAt), delivery.WorkerId, ToOffset(delivery.LockExpiresAt));
+        ToOffset(delivery.CompletedAt), delivery.WorkerId, ToOffset(delivery.LockExpiresAt),
+        delivery.ParentDeliveryId, delivery.RootDeliveryId, delivery.CancelledByDeliveryId);
 
     /// <summary>Преобразует получателя в модель ответа с адресом email.</summary>
     public static RecipientResponse ToResponse(this Contact recipient) => new(

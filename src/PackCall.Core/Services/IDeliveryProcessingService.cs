@@ -38,7 +38,8 @@ public interface IDeliveryProcessingService
     /// Отмена остановки процесса. Повтор сохранения подтверждения переживает истечение закрепления
     /// и краткий отказ БД в пределах своего срока; при остановке процесса этот токен прерывает повтор.
     /// </param>
-    Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default);
+    /// <param name="canStart">Проверяет допуск Worker непосредственно перед регистрацией попытки.</param>
+    Task ProcessAsync(Delivery delivery, CancellationToken ct, CancellationToken shutdownCt = default, Func<bool>? canStart = null);
 
     /// <summary>
     /// Возвращает доставки с истёкшим закреплением в Waiting, записывает возврат в журнал

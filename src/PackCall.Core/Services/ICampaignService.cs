@@ -29,6 +29,9 @@ public interface ICampaignService
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct,
         IReadOnlyList<(string Channel, string Name)>? operators = null, string? idempotencyKey = null);
 
+    Task<Campaign> CreateRetryAsync(Guid parentId, IReadOnlyList<DeliveryStatus> statuses,
+        IReadOnlyList<(string Channel, string Name)> operators, CancellationToken ct);
+
     /// <summary>Изменяет название и сообщение черновика и возвращает сохранённую кампанию.</summary>
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
     /// <exception cref="InvalidOperationException">Кампания формируется, запущена, приостановлена или завершена.</exception>
@@ -71,7 +74,7 @@ public interface ICampaignService
     /// <remarks>Если все доставки уже завершены, кампания завершается сразу.</remarks>
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>
     /// <exception cref="DomainException">Текущий статус не допускает возобновление или изменился конкурентно.</exception>
-    Task<Campaign> ResumeCampaignAsync(Guid campaignId, CancellationToken ct);
+    Task<Campaign> ResumeCampaignAsync(Guid campaignId, CancellationToken ct, bool confirmCurrent = false);
 
     /// <summary>Возвращает кампанию или null, если она не найдена.</summary>
     Task<Campaign?> GetCampaignAsync(Guid campaignId, CancellationToken ct);

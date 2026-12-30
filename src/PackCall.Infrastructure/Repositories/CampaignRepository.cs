@@ -33,12 +33,63 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         var contacts = await dbContext.CampaignContacts.LongCountAsync(contact => contact.CampaignId == id, ct);
         var channels = await GetChannelsAsync(id, ct);
         var deliveries = await CountDeliveriesAsync(id, ct);
-        // Планируемый охват: уникальные контакты хотя бы с одной созданной доставкой.
-        var reach = await dbContext.Deliveries.Where(delivery => delivery.CampaignId == id)
+        var campaignDeliveries = dbContext.Deliveries.Where(delivery => delivery.CampaignId == id);
+        var reach = await campaignDeliveries
             .Select(delivery => delivery.ContactId).Distinct().LongCountAsync(ct);
+        var confirmedReach = await campaignDeliveries.Where(delivery => delivery.DeliveryStatus == DeliveryStatus.Sent)
+            .Select(delivery => delivery.ContactId).Distinct().LongCountAsync(ct);
+        var notices = campaign.Status == CampaignStatus.InProgress ? await GetRouteNoticesAsync(campaign, ct) : [];
+        var retryBases = campaign.ParentCampaignId.HasValue ? await dbContext.Database.SqlQuery<RetryCancellationBasis>($"""
+            SELECT d.cancelled_by_delivery_id AS "DeliveryId", accepted_campaign.id AS "CampaignId",
+                count(*)::int AS "DeliveryCount"
+            FROM deliveries AS d
+            LEFT JOIN campaigns AS accepted_campaign ON accepted_campaign.id = d.cancelled_by_campaign_id
+            WHERE d.campaign_id = {id} AND d.cancelled_by_delivery_id IS NOT NULL
+              AND d.delivery_status IN ({(int)DeliveryStatus.Cancelled}, {(int)DeliveryStatus.Unknown})
+            GROUP BY d.cancelled_by_delivery_id, accepted_campaign.id
+            ORDER BY d.cancelled_by_delivery_id
+            """).ToListAsync(ct) : [];
         await transaction.CommitAsync(ct);
-        return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray(), reach);
+        return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray(),
+            reach, confirmedReach) { RouteNotices = notices, RetryCancellationBases = retryBases };
     }
+
+    private Task<List<CampaignRouteNotice>> GetRouteNoticesAsync(Campaign campaign, CancellationToken ct) =>
+        dbContext.Database.SqlQuery<CampaignRouteNotice>($"""
+            WITH activity AS (
+                SELECT channel, operator, max(last_progress_at) AS progressed_at,
+                    min(CASE
+                        WHEN delivery_status = {(int)DeliveryStatus.Waiting}
+                            AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())
+                            AND nullif(btrim(address_snapshot), '') IS NOT NULL
+                        THEN greatest(next_attempt_at, created_at)
+                        WHEN delivery_status = {(int)DeliveryStatus.InProgress} AND lock_expires_at <= statement_timestamp()
+                        THEN lock_expires_at
+                    END) AS ready_at,
+                    bool_or(delivery_status = {(int)DeliveryStatus.Waiting} AND next_attempt_at > statement_timestamp()) AS retry_wait,
+                    bool_or(delivery_status = {(int)DeliveryStatus.InProgress} AND next_attempt_at > statement_timestamp()) AS quota_wait
+                FROM deliveries
+                WHERE campaign_id = {campaign.Id}
+                GROUP BY channel, operator
+            ),
+            notices AS (
+                SELECT activity.channel, activity.operator, CASE
+                    WHEN quota_wait OR (ready_at IS NOT NULL AND quota.next_request_at > statement_timestamp()) THEN 'Quota'
+                    WHEN ready_at IS NOT NULL AND
+                        greatest(ready_at, progressed_at, {campaign.UpdatedAt}) <= statement_timestamp() - interval '5 minutes'
+                    THEN 'Idle'
+                    WHEN ready_at IS NULL AND retry_wait THEN 'Retry'
+                END AS reason
+                FROM activity
+                LEFT JOIN operator_route_quotas AS route ON route.channel = activity.channel
+                    AND (activity.operator IS NULL OR route.operator = activity.operator)
+                LEFT JOIN telegram_bot_quotas AS quota ON quota.bot_id = route.quota_id
+                WHERE {campaign.ExpiresAt} > statement_timestamp()
+            )
+            SELECT channel AS "Channel", operator AS "Operator", reason AS "Reason"
+            FROM notices WHERE reason IS NOT NULL
+            ORDER BY channel, operator
+            """).ToListAsync(ct);
 
     /// <summary>Считает доставки кампании по статусам для статистики.</summary>
     private async Task<DeliveryStatusCounts> CountDeliveriesAsync(Guid campaignId, CancellationToken ct)
@@ -115,6 +166,70 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         return true;
     }
 
+    public async Task<Campaign> CreateRetryAsync(Guid parentId, IReadOnlyList<DeliveryStatus> statuses,
+        IReadOnlyDictionary<string, string> operators, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var parent = await db.Campaigns.FromSqlInterpolated($"""
+            SELECT * FROM campaigns WHERE id = {parentId} FOR NO KEY UPDATE
+            """).AsNoTracking().AsAsyncEnumerable().SingleOrDefaultAsync(ct)
+            ?? throw new KeyNotFoundException($"Кампания {parentId} не найдена.");
+        if (parent.Status is CampaignStatus.Draft or CampaignStatus.Forming)
+            throw new DomainException("Повтор доступен после запуска исходной кампании.");
+
+        var selectedStatuses = statuses.Select(status => (int)status).Distinct().ToArray();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT root.id FROM deliveries AS root
+            WHERE root.id IN (
+                SELECT coalesce(source.root_delivery_id, source.id) FROM deliveries AS source
+                WHERE source.campaign_id = {parentId} AND source.delivery_status = ANY({selectedStatuses}))
+            ORDER BY root.id FOR NO KEY UPDATE
+            """, ct);
+
+        var retry = Campaign.CreateRetry(parent);
+        db.Campaigns.Add(retry);
+        await db.SaveChangesAsync(ct);
+        var channels = operators.Keys.ToArray();
+        var names = channels.Select(channel => operators[channel]).ToArray();
+        var now = retry.CreatedAt!.Value;
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            WITH eligible AS MATERIALIZED (
+                SELECT source.id, source.contact_id, source.channel, source.address_snapshot, root.id AS root_id
+                FROM deliveries AS source
+                JOIN deliveries AS root ON root.id = coalesce(source.root_delivery_id, source.id)
+                WHERE source.campaign_id = {parent.Id} AND source.delivery_status = ANY({selectedStatuses})
+                  AND root.delivery_status <> {(int)DeliveryStatus.Sent}
+                  AND root.accepted_by_delivery_id IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM deliveries AS other
+                      WHERE other.root_delivery_id = root.id
+                      AND other.delivery_status IN ({(int)DeliveryStatus.Waiting}, {(int)DeliveryStatus.InProgress}))
+            ),
+            contacts AS (
+                INSERT INTO campaign_contacts (campaign_id, contact_id)
+                SELECT DISTINCT {retry.Id}, contact_id FROM eligible
+                RETURNING contact_id
+            ),
+            routes AS (
+                INSERT INTO campaign_channels (campaign_id, channel, operator)
+                SELECT {retry.Id}, chosen.channel, coalesce(replacement.operator, saved.operator)
+                FROM (SELECT DISTINCT channel FROM eligible) AS chosen
+                JOIN campaign_channels AS saved ON saved.campaign_id = {parent.Id} AND saved.channel = chosen.channel
+                LEFT JOIN unnest({channels}, {names}) AS replacement(channel, operator) ON replacement.channel = chosen.channel
+                RETURNING channel, operator
+            )
+            INSERT INTO deliveries (id, campaign_id, contact_id, channel, operator, address_snapshot,
+                delivery_status, created_at, updated_at, parent_delivery_id, root_delivery_id)
+            SELECT gen_random_uuid(), {retry.Id}, contacts.contact_id, routes.channel, routes.operator,
+                eligible.address_snapshot, {(int)DeliveryStatus.Waiting}, {now}, {now}, eligible.id, eligible.root_id
+            FROM eligible JOIN contacts ON eligible.contact_id = contacts.contact_id
+            JOIN routes ON eligible.channel = routes.channel
+            """, ct);
+        await transaction.CommitAsync(CancellationToken.None);
+        return retry;
+    }
+
     /// <inheritdoc/>
     public async Task<bool> TryUpdateDraftDetailsAsync(Campaign campaign, CancellationToken ct)
     {
@@ -138,6 +253,9 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
                 .SetProperty(row => row.Status, campaign.Status)
                 .SetProperty(row => row.UpdatedAt, campaign.UpdatedAt)
                 .SetProperty(row => row.StartedAt, campaign.StartedAt)
+                .SetProperty(row => row.ExpiresAt,
+                    row => expectedStatus == CampaignStatus.Draft || expectedStatus == CampaignStatus.Paused
+                        ? campaign.ExpiresAt : row.ExpiresAt)
                 .SetProperty(row => row.CompletedAt, campaign.CompletedAt), ct);
         return updated == 1;
     }
@@ -159,6 +277,8 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         try
         {
             // Сначала CAS статуса, как у DeleteIfInactiveAsync: единый порядок блокировок исключает deadlock.
+            if (campaign.ParentCampaignId.HasValue && !await CanStartRetryAsync(campaign.Id, ct))
+                return false;
             if (!await TryUpdateStatusAsync(campaign, expectedStatus, ct))
                 return false;
             foreach (var (channel, operatorName) in routes)
@@ -210,46 +330,93 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
         }
     }
 
+    private async Task<bool> CanStartRetryAsync(Guid campaignId, CancellationToken ct)
+    {
+        var draft = await dbContext.Database.SqlQuery<Guid?>($"""
+            SELECT id FROM campaigns WHERE id = {campaignId} AND status = {(int)CampaignStatus.Draft}
+            FOR NO KEY UPDATE
+            """).AsAsyncEnumerable().SingleOrDefaultAsync(ct);
+        if (draft is null)
+            return false;
+
+        await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT root.id FROM deliveries AS root
+            WHERE root.id IN (SELECT root_delivery_id FROM deliveries WHERE campaign_id = {campaignId})
+            ORDER BY root.id FOR NO KEY UPDATE
+            """, ct);
+        return await dbContext.Database.SqlQuery<bool>($"""
+            SELECT (NOT EXISTS (SELECT 1 FROM deliveries WHERE campaign_id = {campaignId})
+                OR EXISTS (
+                    SELECT 1 FROM deliveries AS child JOIN deliveries AS root ON root.id = child.root_delivery_id
+                    WHERE child.campaign_id = {campaignId}
+                      AND child.delivery_status IN ({(int)DeliveryStatus.Waiting}, {(int)DeliveryStatus.InProgress})
+                      AND root.accepted_by_delivery_id IS NULL)) AS "Value"
+            """).AsAsyncEnumerable().SingleAsync(ct);
+    }
+
     /// <inheritdoc/>
     public Task<int> CompleteFinishedCampaignsAsync(CancellationToken ct) =>
-        dbContext.Database.ExecuteSqlInterpolatedAsync($"""
-            WITH ready AS MATERIALIZED (
-                SELECT campaign.id, clock_timestamp() AS completed_at
+        dbContext.Database.SqlQuery<int>($"""
+            WITH candidates AS MATERIALIZED (
+                SELECT campaign.id, campaign.status, campaign.expires_at, EXISTS (
+                    SELECT 1 FROM deliveries delivery
+                    WHERE delivery.campaign_id = campaign.id
+                      AND delivery.delivery_status IN ({(int)DeliveryStatus.Waiting}, {(int)DeliveryStatus.InProgress})
+                ) AS has_pending
                 FROM campaigns campaign
                 WHERE campaign.status = {(int)CampaignStatus.InProgress}
-                  AND NOT EXISTS (
-                      SELECT 1 FROM deliveries delivery
-                      WHERE delivery.campaign_id = campaign.id
-                        AND delivery.delivery_status IN ({(int)DeliveryStatus.Waiting}, {(int)DeliveryStatus.InProgress})
-                  )
+                   OR (campaign.status = {(int)CampaignStatus.Paused} AND campaign.expires_at <= statement_timestamp())
+                   OR (campaign.parent_campaign_id IS NOT NULL
+                       AND campaign.status IN ({(int)CampaignStatus.Draft}, {(int)CampaignStatus.Paused})
+                       AND EXISTS (SELECT 1 FROM deliveries WHERE campaign_id = campaign.id))
+            ),
+            updated AS (
+                UPDATE campaigns campaign
+                SET status = CASE WHEN candidates.has_pending
+                        THEN {(int)CampaignStatus.Paused} ELSE {(int)CampaignStatus.Completed} END,
+                    completed_at = CASE WHEN candidates.has_pending THEN campaign.completed_at ELSE statement_timestamp() END,
+                    updated_at = statement_timestamp()
+                FROM candidates
+                WHERE campaign.id = candidates.id AND campaign.status = candidates.status
+                  AND campaign.expires_at IS NOT DISTINCT FROM candidates.expires_at
+                  AND (NOT candidates.has_pending OR (campaign.status = {(int)CampaignStatus.InProgress}
+                       AND campaign.expires_at <= statement_timestamp()))
+                RETURNING campaign.status
             )
-            UPDATE campaigns campaign
-            SET status = {(int)CampaignStatus.Completed},
-                completed_at = ready.completed_at, updated_at = ready.completed_at
-            FROM ready
-            WHERE campaign.id = ready.id AND campaign.status = {(int)CampaignStatus.InProgress}
-            """, ct);
+            SELECT count(*)::int AS "Value" FROM updated WHERE status = {(int)CampaignStatus.Completed}
+            """).AsAsyncEnumerable().SingleAsync(ct).AsTask();
+
+    public async Task<bool> TryCompleteFinishedRetryAsync(Guid campaignId, CancellationToken ct) =>
+        await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE campaigns AS campaign
+            SET status = {(int)CampaignStatus.Completed}, completed_at = statement_timestamp(), updated_at = statement_timestamp()
+            WHERE campaign.id = {campaignId} AND campaign.parent_campaign_id IS NOT NULL
+              AND campaign.status IN ({(int)CampaignStatus.Draft}, {(int)CampaignStatus.Paused})
+              AND EXISTS (SELECT 1 FROM deliveries WHERE campaign_id = campaign.id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM deliveries WHERE campaign_id = campaign.id
+                  AND delivery_status IN ({(int)DeliveryStatus.Waiting}, {(int)DeliveryStatus.InProgress}))
+            """, ct) == 1;
 
     /// <inheritdoc/>
     public async Task<CampaignDeleteResult> DeleteIfInactiveAsync(Guid id, CancellationToken ct)
     {
-        // Блокировка строки привязывает причину отказа к тому же статусу, по которому решается удаление.
-        var results = await dbContext.Database.SqlQuery<int>($"""
-            WITH current_campaign AS (
-                SELECT id, status FROM campaigns WHERE id = {id} FOR UPDATE
-            ), deleted AS (
-                DELETE FROM campaigns USING current_campaign
-                WHERE campaigns.id = current_campaign.id
-                    AND current_campaign.status NOT IN ({(int)CampaignStatus.InProgress}, {(int)CampaignStatus.Paused})
-                RETURNING campaigns.id
-            )
-            SELECT CASE
-                WHEN EXISTS (SELECT 1 FROM deleted) THEN {(int)CampaignDeleteResult.Deleted}
-                WHEN EXISTS (SELECT 1 FROM current_campaign) THEN {(int)CampaignDeleteResult.Active}
-                ELSE {(int)CampaignDeleteResult.NotFound}
-            END
-            """).ToListAsync(ct);
-        return (CampaignDeleteResult)results.Single();
+        await using var transaction = dbContext.Database.CurrentTransaction is null
+            ? await dbContext.Database.BeginTransactionAsync(ct) : null;
+        var status = await dbContext.Database.SqlQuery<int?>($"""
+            SELECT status FROM campaigns WHERE id = {id} FOR UPDATE
+            """).AsAsyncEnumerable().SingleOrDefaultAsync(ct);
+        if (status is null)
+            return CampaignDeleteResult.NotFound;
+        if ((CampaignStatus)status.Value is CampaignStatus.InProgress or CampaignStatus.Paused)
+            return CampaignDeleteResult.Active;
+        if (await dbContext.Campaigns.AnyAsync(campaign => campaign.ParentCampaignId == id, ct))
+            return CampaignDeleteResult.HasRetries;
+
+        await dbContext.Campaigns.Where(campaign => campaign.Id == id).ExecuteDeleteAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(CancellationToken.None);
+        return CampaignDeleteResult.Deleted;
     }
 
     /// <inheritdoc/>

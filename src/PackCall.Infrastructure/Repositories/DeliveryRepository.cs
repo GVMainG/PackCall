@@ -91,11 +91,15 @@ public sealed class DeliveryRepository(
         return await dbContext.Deliveries
             .FromSqlInterpolated($$"""
                 WITH candidates AS MATERIALIZED (
-                    SELECT delivery.id
+                    SELECT delivery.id, campaign.expires_at
                     FROM deliveries AS delivery
                     INNER JOIN campaigns AS campaign ON campaign.id = delivery.campaign_id
                     WHERE delivery.delivery_status = {{waiting}}
                       AND campaign.status = {{campaignInProgress}}
+                      AND campaign.expires_at > statement_timestamp()
+                      AND NOT EXISTS (
+                          SELECT 1 FROM deliveries AS root
+                          WHERE root.id = delivery.root_delivery_id AND root.accepted_by_delivery_id IS NOT NULL)
                       AND ((delivery.operator IS NULL AND delivery.channel = ANY ({{legacyChannels}}))
                            OR (delivery.operator IS NOT NULL AND EXISTS (
                                SELECT 1 FROM unnest({{pairChannels}}, {{pairNames}}) AS r(channel, name)
@@ -118,7 +122,7 @@ public sealed class DeliveryRepository(
                         transition_count = delivery.transition_count + 1,
                         updated_at = lease_time.now
                     FROM candidates CROSS JOIN lease_time
-                    WHERE delivery.id = candidates.id
+                    WHERE delivery.id = candidates.id AND candidates.expires_at > lease_time.now
                     RETURNING delivery.*
                 )
                 SELECT * FROM updated
@@ -137,21 +141,41 @@ public sealed class DeliveryRepository(
         // Регистрация под FOR UPDATE: номер попытки уникален и последователен, право проверяется до HTTP.
         var registered = await dbContext.Deliveries
             .FromSqlInterpolated($$"""
-                WITH locked AS MATERIALIZED (
-                    SELECT delivery.id, delivery.lock_expires_at
+                WITH active_campaign AS MATERIALIZED (
+                    SELECT campaign.id, campaign.expires_at
+                    FROM campaigns AS campaign
+                    JOIN deliveries AS delivery ON delivery.campaign_id = campaign.id
+                    WHERE delivery.id = {{deliveryId}} AND campaign.status = {{campaignInProgress}}
+                      AND campaign.expires_at > statement_timestamp()
+                    FOR SHARE OF campaign
+                ),
+                root_state AS MATERIALIZED (
+                    SELECT root.id, root.accepted_by_delivery_id
+                    FROM active_campaign AS campaign
+                    JOIN deliveries AS source ON source.campaign_id = campaign.id AND source.id = {{deliveryId}}
+                    JOIN deliveries AS root ON root.id = coalesce(source.root_delivery_id, source.id)
+                    FOR NO KEY UPDATE OF root
+                ),
+                locked AS MATERIALIZED (
+                    SELECT delivery.id, delivery.lock_expires_at, campaign.expires_at
                     FROM deliveries AS delivery
-                    INNER JOIN campaigns AS campaign ON campaign.id = delivery.campaign_id
+                    INNER JOIN active_campaign AS campaign ON campaign.id = delivery.campaign_id
+                    INNER JOIN root_state AS root ON root.id = coalesce(delivery.root_delivery_id, delivery.id)
                     WHERE delivery.id = {{deliveryId}} AND delivery.delivery_status = {{inProgress}}
                       AND delivery.worker_id = {{workerId}} AND delivery.lock_expires_at = {{lockExpiresAt}}
-                      AND campaign.status = {{campaignInProgress}}
+                      AND root.accepted_by_delivery_id IS NULL
                     FOR UPDATE OF delivery
+                ),
+                decision AS MATERIALIZED (
+                    SELECT locked.*, clock_timestamp() AS now FROM locked
                 )
                 UPDATE deliveries AS delivery
                 SET attempt_count = CASE WHEN delivery.attempt_count > delivery.outcome_count
                         THEN delivery.attempt_count ELSE delivery.attempt_count + 1 END,
-                    updated_at = clock_timestamp()
-                FROM locked
-                WHERE delivery.id = locked.id AND locked.lock_expires_at > clock_timestamp()
+                    updated_at = decision.now, last_progress_at = decision.now
+                FROM decision
+                WHERE delivery.id = decision.id AND decision.lock_expires_at > decision.now
+                  AND decision.expires_at > decision.now
                 RETURNING delivery.*
                 """)
             .AsNoTracking()
@@ -169,11 +193,14 @@ public sealed class DeliveryRepository(
                 WHERE id = {deliveryId} AND delivery_status = {(int)DeliveryStatus.InProgress}
                   AND worker_id = {workerId} AND lock_expires_at = {lockExpiresAt}
                 FOR UPDATE
+            ), due AS MATERIALIZED (
+                SELECT locked.*, clock_timestamp() AS now FROM locked
             )
-            UPDATE deliveries SET lock_expires_at = clock_timestamp() + {retryAfter},
+            UPDATE deliveries SET lock_expires_at = due.now + {retryAfter},
+                                  next_attempt_at = due.now + {retryAfter},
                                   outcome_count = outcome_count + 1,
-                                  updated_at = clock_timestamp()
-            FROM locked WHERE deliveries.id = locked.id AND locked.lock_expires_at > clock_timestamp()
+                                  updated_at = due.now, last_progress_at = due.now
+            FROM due WHERE deliveries.id = due.id AND due.lock_expires_at > due.now
             """, ct);
         return updated == 1;
     }
@@ -212,6 +239,8 @@ public sealed class DeliveryRepository(
                         unknown_count = delivery.unknown_count +
                             CASE WHEN delivery.attempt_count > delivery.outcome_count THEN 1 ELSE 0 END,
                         outcome_count = GREATEST(delivery.outcome_count, delivery.attempt_count),
+                        last_progress_at = CASE WHEN delivery.attempt_count > delivery.outcome_count
+                            THEN clock_timestamp() ELSE delivery.last_progress_at END,
                         completed_at = CASE WHEN delivery.attempt_count > delivery.outcome_count
                                 AND delivery.unknown_count + 1 >= {{maxUnknown}}
                             THEN clock_timestamp() ELSE delivery.completed_at END,
@@ -263,7 +292,7 @@ public sealed class DeliveryRepository(
                     next_attempt_at = CASE WHEN delivery.unknown_count + 1 >= {{maxUnknown}}
                         THEN NULL
                         ELSE clock_timestamp() + ({{secondDelay}} + random() * {{secondJitter}}) * interval '1 second' END,
-                    updated_at = clock_timestamp()
+                    updated_at = clock_timestamp(), last_progress_at = clock_timestamp()
                 FROM locked
                 WHERE delivery.id = locked.id AND delivery.delivery_status = {{inProgress}}
                   AND delivery.worker_id = {{workerId}} AND delivery.lock_expires_at = {{lockExpiresAt}}
@@ -311,6 +340,13 @@ public sealed class DeliveryRepository(
 
         var inProgress = (int)DeliveryStatus.InProgress;
         var terminal = (int)delivery.DeliveryStatus;
+        var sent = (int)DeliveryStatus.Sent;
+        var childSucceeded = delivery.RootDeliveryId.HasValue && terminal == sent;
+        await using var transaction = childSucceeded && dbContext.Database.CurrentTransaction is null
+            ? await dbContext.Database.BeginTransactionAsync(ct) : null;
+        if (childSucceeded && await LockRootAsync(delivery.Id, ct) is null)
+            return false;
+
         // Срок читается из locked после FOR UPDATE; поле целевой таблицы позволило бы
         // проверить условие до блокировки. clock_timestamp(), в отличие от now(),
         // учитывает время ожидания блокировки.
@@ -320,7 +356,12 @@ public sealed class DeliveryRepository(
             )
             UPDATE deliveries AS delivery
             SET delivery_status = {{terminal}}, updated_at = {{delivery.UpdatedAt}},
+                last_progress_at = clock_timestamp(),
                 completed_at = {{delivery.CompletedAt}}, worker_id = NULL, lock_expires_at = NULL,
+                accepted_by_delivery_id = CASE WHEN delivery.root_delivery_id IS NULL AND {{terminal}} = {{sent}}
+                    THEN coalesce(delivery.accepted_by_delivery_id, delivery.id) ELSE delivery.accepted_by_delivery_id END,
+                accepted_by_campaign_id = CASE WHEN delivery.root_delivery_id IS NULL AND {{terminal}} = {{sent}}
+                    THEN coalesce(delivery.accepted_by_campaign_id, delivery.campaign_id) ELSE delivery.accepted_by_campaign_id END,
                 outcome_count = delivery.outcome_count + 1,
                 transition_count = delivery.transition_count + 1
             FROM locked
@@ -328,6 +369,10 @@ public sealed class DeliveryRepository(
               AND delivery.worker_id = {{workerId}} AND delivery.lock_expires_at = {{lockExpiresAt}}
               AND locked.lock_expires_at > clock_timestamp()
             """, ct);
+        if (affected == 1 && childSucceeded)
+            await RecordAcceptedRootAsync(delivery.RootDeliveryId!.Value, delivery.Id, delivery.CampaignId, ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(CancellationToken.None);
         return affected == 1;
     }
 
@@ -369,6 +414,11 @@ public sealed class DeliveryRepository(
     public async Task<LateSuccessResult?> TryApplyLateSuccessAsync(Guid deliveryId, int attemptNo, CancellationToken ct)
     {
         var sent = (int)DeliveryStatus.Sent;
+        await using var transaction = dbContext.Database.CurrentTransaction is null
+            ? await dbContext.Database.BeginTransactionAsync(ct) : null;
+        if (await LockRootAsync(deliveryId, ct) is not { } rootId)
+            return null;
+
         // Поздний успех — единственное исключение из правила закрепления: попытка зарегистрирована, доставка существует.
         var results = await dbContext.Database.SqlQuery<LateSuccessResult>($"""
             WITH locked AS MATERIALIZED (
@@ -380,8 +430,12 @@ public sealed class DeliveryRepository(
                     completed_at = coalesce(delivery.completed_at, clock_timestamp()),
                     worker_id = NULL, lock_expires_at = NULL, next_attempt_at = NULL,
                     outcome_count = GREATEST(delivery.outcome_count, {attemptNo}),
+                    accepted_by_delivery_id = CASE WHEN delivery.root_delivery_id IS NULL
+                        THEN coalesce(delivery.accepted_by_delivery_id, delivery.id) ELSE delivery.accepted_by_delivery_id END,
+                    accepted_by_campaign_id = CASE WHEN delivery.root_delivery_id IS NULL
+                        THEN coalesce(delivery.accepted_by_campaign_id, delivery.campaign_id) ELSE delivery.accepted_by_campaign_id END,
                     transition_count = delivery.transition_count + 1,
-                    updated_at = clock_timestamp()
+                    updated_at = clock_timestamp(), last_progress_at = clock_timestamp()
                 FROM locked
                 WHERE delivery.id = locked.id
                   AND {attemptNo} >= 1 AND {attemptNo} <= locked.attempt_count
@@ -393,6 +447,53 @@ public sealed class DeliveryRepository(
                    transition_count AS "TransitionCount", updated_at AS "UpdatedAt", completed_at AS "CompletedAt"
             FROM updated
             """).ToListAsync(ct);
-        return results.SingleOrDefault();
+        var result = results.SingleOrDefault();
+        if (result is not null && rootId != deliveryId)
+            await RecordAcceptedRootAsync(rootId, deliveryId, result.CampaignId, ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(CancellationToken.None);
+        return result;
     }
+
+    private Task<Guid?> LockRootAsync(Guid deliveryId, CancellationToken ct) =>
+        dbContext.Database.SqlQuery<Guid?>($"""
+            SELECT root.id
+            FROM deliveries AS source
+            JOIN deliveries AS root ON root.id = coalesce(source.root_delivery_id, source.id)
+            WHERE source.id = {deliveryId} FOR NO KEY UPDATE OF root
+            """).AsAsyncEnumerable().SingleOrDefaultAsync(ct).AsTask();
+
+    private Task<int> RecordAcceptedRootAsync(Guid rootId, Guid deliveryId, Guid campaignId, CancellationToken ct) =>
+        dbContext.Deliveries.Where(delivery => delivery.Id == rootId && delivery.AcceptedByDeliveryId == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(delivery => delivery.AcceptedByDeliveryId, deliveryId)
+                .SetProperty(delivery => delivery.AcceptedByCampaignId, campaignId), ct);
+
+    public async Task<IReadOnlyList<RetryCancellation>> CancelSupersededRetriesAsync(Guid? rootId, CancellationToken ct) =>
+        await dbContext.Database.SqlQuery<RetryCancellation>($"""
+            WITH ready AS MATERIALIZED (
+                SELECT child.id, child.delivery_status, root.accepted_by_delivery_id, root.accepted_by_campaign_id
+                FROM deliveries AS child JOIN deliveries AS root ON root.id = child.root_delivery_id
+                WHERE ({rootId}::uuid IS NULL OR root.id = {rootId})
+                  AND root.accepted_by_delivery_id IS NOT NULL
+                  AND child.delivery_status IN ({(int)DeliveryStatus.Waiting}, {(int)DeliveryStatus.InProgress})
+                  AND child.attempt_count = child.outcome_count
+                ORDER BY child.id FOR UPDATE OF child SKIP LOCKED
+            ), cancelled AS (
+                UPDATE deliveries AS child
+                SET delivery_status = CASE WHEN child.unknown_count = 0
+                        THEN {(int)DeliveryStatus.Cancelled} ELSE {(int)DeliveryStatus.Unknown} END,
+                    worker_id = NULL, lock_expires_at = NULL, next_attempt_at = NULL,
+                    updated_at = statement_timestamp(), completed_at = statement_timestamp(),
+                    cancelled_by_delivery_id = ready.accepted_by_delivery_id,
+                    cancelled_by_campaign_id = ready.accepted_by_campaign_id,
+                    transition_count = child.transition_count + 1
+                FROM ready WHERE child.id = ready.id
+                RETURNING child.campaign_id, child.id, ready.delivery_status AS previous_status, child.delivery_status,
+                    child.cancelled_by_delivery_id, child.completed_at, child.transition_count, child.attempt_count
+            )
+            SELECT campaign_id AS "CampaignId", id AS "DeliveryId", previous_status AS "PreviousStatus",
+                delivery_status AS "Status", cancelled_by_delivery_id AS "ConfirmedByDeliveryId",
+                completed_at AS "CompletedAt", transition_count AS "TransitionNo", attempt_count AS "AttemptNo"
+            FROM cancelled
+            """).ToListAsync(ct);
 }

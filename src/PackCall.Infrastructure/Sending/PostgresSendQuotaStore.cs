@@ -8,6 +8,26 @@ namespace PackCall.Infrastructure.Sending;
 /// <summary>Выдаёт разрешения на отправку и паузы квоты в PostgreSQL по часам базы данных.</summary>
 public sealed class PostgresSendQuotaStore(IDbContextFactory<AppDbContext> factory) : ISendQuotaStore
 {
+    public async Task BindRouteAsync(OperatorKey route, long quotaId, CancellationToken ct)
+    {
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(ct);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO operator_route_quotas (channel, operator, quota_id)
+                SELECT {route.Channel}, {route.Name}, {quotaId}
+                WHERE NOT EXISTS (SELECT 1 FROM operator_route_quotas
+                    WHERE channel = {route.Channel} AND operator = {route.Name} AND quota_id = {quotaId})
+                ON CONFLICT (channel, operator) DO UPDATE SET quota_id = EXCLUDED.quota_id
+                """, ct);
+        }
+        catch (Exception error) when (error is NpgsqlException or TimeoutException)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw Wrap("bind", error);
+        }
+    }
+
     /// <inheritdoc/>
     public async Task WaitForPermitAsync(long quotaId, TimeSpan interval, CancellationToken ct)
     {

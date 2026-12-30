@@ -32,6 +32,15 @@ namespace PackCall.Infrastructure
                 entity.HasKey("bot_id");
             });
 
+            modelBuilder.SharedTypeEntity<Dictionary<string, object>>("OperatorRouteQuota", entity =>
+            {
+                entity.ToTable("operator_route_quotas");
+                entity.IndexerProperty<string>("channel").HasMaxLength(32);
+                entity.IndexerProperty<string>("operator").HasMaxLength(64);
+                entity.IndexerProperty<long>("quota_id");
+                entity.HasKey("channel", "operator");
+            });
+
             // Маркер окружения БД: одна строка, пишет только Migrator, хосты сверяют до доступа к очереди.
             modelBuilder.SharedTypeEntity<Dictionary<string, object>>("PackCallEnvironmentMarker", entity =>
             {
@@ -63,7 +72,11 @@ namespace PackCall.Infrastructure
                 entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.StartedAt).HasColumnName("started_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.ExpiresAt).HasColumnName("expires_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.CompletedAt).HasColumnName("completed_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.ParentCampaignId).HasColumnName("parent_campaign_id");
+                entity.Property(e => e.RootCampaignId).HasColumnName("root_campaign_id");
+                entity.HasOne<Campaign>().WithMany().HasForeignKey(e => e.ParentCampaignId).OnDelete(DeleteBehavior.Restrict);
                 entity.Property(e => e.IdempotencyKey).HasColumnName("idempotency_key").HasMaxLength(255);
                 entity.Property(e => e.IdempotencyFingerprint).HasColumnName("idempotency_fingerprint").HasMaxLength(64);
                 entity.HasIndex(e => e.Status).HasDatabaseName("ix_campaigns_status");
@@ -113,6 +126,15 @@ namespace PackCall.Infrastructure
                 entity.HasKey(e => e.Id).HasName("pk_deliveries_id");
                 entity.Property(e => e.Id).HasColumnName("id");
                 entity.Property(e => e.CampaignId).HasColumnName("campaign_id").IsRequired();
+                entity.Property(e => e.ParentDeliveryId).HasColumnName("parent_delivery_id");
+                entity.Property(e => e.RootDeliveryId).HasColumnName("root_delivery_id");
+                entity.Property(e => e.AcceptedByDeliveryId).HasColumnName("accepted_by_delivery_id");
+                entity.Property(e => e.AcceptedByCampaignId).HasColumnName("accepted_by_campaign_id");
+                entity.Property(e => e.CancelledByDeliveryId).HasColumnName("cancelled_by_delivery_id");
+                entity.Property(e => e.CancelledByCampaignId).HasColumnName("cancelled_by_campaign_id");
+                entity.HasIndex(e => e.RootDeliveryId).IsUnique()
+                    .HasDatabaseName("ux_deliveries_active_retry")
+                    .HasFilter("root_delivery_id IS NOT NULL AND delivery_status IN (0, 1)");
                 entity.Property(e => e.ContactId).HasColumnName("contact_id").IsRequired();
                 entity.Property(e => e.AddressSnapshot).HasColumnName("address_snapshot").HasMaxLength(255);
                 entity.Property(e => e.Channel).HasColumnName("channel").HasMaxLength(32).IsRequired();
@@ -128,6 +150,7 @@ namespace PackCall.Infrastructure
                 entity.Property(e => e.AttemptCount).HasColumnName("attempt_count").HasDefaultValue(0);
                 entity.Property(e => e.UnknownCount).HasColumnName("unknown_count").HasDefaultValue(0);
                 entity.Property(e => e.NextAttemptAt).HasColumnName("next_attempt_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.LastProgressAt).HasColumnName("last_progress_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.TransitionCount).HasColumnName("transition_count").HasDefaultValue(0);
                 entity.Property(e => e.OutcomeCount).HasColumnName("outcome_count").HasDefaultValue(0);
                 entity.HasOne(e => e.Campaign).WithMany(c => c.Deliveries).HasForeignKey(e => e.CampaignId).HasConstraintName("fk_deliveries_campaigns").OnDelete(DeleteBehavior.Cascade);

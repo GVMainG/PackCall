@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using PackCall.Api.Models;
 using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
@@ -34,7 +35,11 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
 
         return Ok(new CampaignDetailsResponse(details.Campaign.ToResponse(), details.Deliveries.ToResponse(),
             new CampaignFormationResponse(details.SelectedContactCount, details.Channels,
-                details.Deliveries.Total, details.SkippedDeliveryCount, details.PlannedReachCount)));
+                details.Deliveries.Total, details.SkippedDeliveryCount, details.PlannedReachCount),
+            new CampaignSummaryResponse(details.DeliveryProgressPercent, details.ConfirmedReachCount, details.ReachPercent,
+                details.RouteNotices.Select(notice => new CampaignRouteNoticeResponse(notice.Channel, notice.Operator, notice.Reason)).ToArray(),
+                details.RetryCancellationBases.Select(basis =>
+                    new RetryCancellationBasisResponse(basis.DeliveryId, basis.CampaignId, basis.DeliveryCount)).ToArray())));
     }
 
     /// <summary>Создаёт кампанию и доставки для выбранных контактов и каналов.</summary>
@@ -129,6 +134,31 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
         }
     }
 
+    /// <summary>Создаёт черновик связанного повтора для выбранных исходов.</summary>
+    [HttpPost("{id:guid}/retry")]
+    [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<CampaignResponse>> CreateRetry(Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateCampaignRetryRequest? request, CancellationToken ct)
+    {
+        try
+        {
+            if (request?.Operators?.Any(item => item is null) == true)
+                throw new ArgumentException("Укажите канал и имя оператора.", "operators");
+
+            var retry = await campaigns.CreateRetryAsync(id, request?.Categories ?? [DeliveryStatus.Failed],
+                request?.Operators?.Select(item => (item.Channel, item.Name)).ToArray() ?? [], ct);
+            return CreatedAtAction(nameof(GetCampaign), new { id = retry.Id }, retry.ToResponse());
+        }
+        catch (ArgumentException error)
+        {
+            ModelState.AddModelError(error.ParamName ?? "categories", error.Message);
+            return ValidationProblem(ModelState);
+        }
+    }
+
     /// <summary>Запускает черновик кампании; повторный запуск уже запущенной кампании безопасен.</summary>
     [HttpPost("{id:guid}/start")]
     [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status200OK)]
@@ -165,8 +195,8 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
     [ProducesResponseType(typeof(CampaignResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public Task<ActionResult<CampaignResponse>> ResumeCampaign(Guid id, CancellationToken ct) =>
-        ApplyTransitionAsync(campaigns.ResumeCampaignAsync, id, ct);
+    public Task<ActionResult<CampaignResponse>> ResumeCampaign(Guid id, CancellationToken ct, [FromQuery] bool confirmCurrent = false) =>
+        ApplyTransitionAsync((campaignId, token) => campaigns.ResumeCampaignAsync(campaignId, token, confirmCurrent), id, ct);
 
     /// <summary>Удаляет кампанию, если она не обрабатывается и не приостановлена.</summary>
     [HttpDelete("{id:guid}")]

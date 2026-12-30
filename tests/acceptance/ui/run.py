@@ -243,8 +243,6 @@ async def check(name, fn):
 EXPECTED_PAIRS = [
     ("GET", "/api/campaigns"),
     ("GET", "/api/campaigns/{id}"),
-    ("GET", "/api/campaigns/{id}/deliveries"),
-    ("GET", "/api/deliveries/{id}"),
     ("GET", "/api/channels"),
     ("GET", "/api/contacts"),
     ("GET", "/api/contacts/{id}"),
@@ -492,12 +490,11 @@ async def main():
             assert await page.input_value("#contact-channel-telegram") == "-100014"
             await goto("#/campaigns/" + state["mixed"])
             await wait_text(".page-head h1", "Смешанная рассылка v2")
-            await page.locator("#deliveries-details summary").click()
-            await wait_selector("#deliveries-details .rows")
-            await set_pager_size("#deliveries-details", 20)
-            rows = await page.locator("#deliveries-details .rows").text_content()
-            assert "vera-ui@example.test" in rows, "снимок адреса не сохранился"
-            assert "-100014" in rows
+            status, _, snapshot = api_call("GET", "campaigns/" + state["mixed"] + "/deliveries?pageSize=20")
+            assert status == 200
+            addresses = {item["recipientEmail"] for item in snapshot["items"]}
+            assert "vera-ui@example.test" in addresses and "-100014" in addresses
+            assert "vera2-ui@example.test" not in addresses
         await check("S04-snapshot", s04)
 
         # --- S06 запуск через UI, счётчики, детали отправки (E10-REQ-04…06, 20) ---
@@ -521,22 +518,17 @@ async def main():
             stats = await page.locator(".stats").text_content()
             assert "Всего" in stats and "Принято оператором" in stats
             values = await page.locator(".stats strong").all_text_contents()
-            total, waiting, in_progress, sent, failed = [int(v) for v in values]
+            total, waiting, in_progress, sent, failed, unknown, cancelled = [int(v) for v in values]
             assert total == 3 and waiting == 0 and in_progress == 0 and sent + failed == 3
-            assert await page.locator(".bar").count() == 1
-            if await page.locator("#deliveries-details").get_attribute("open") is None:
-                await page.locator("#deliveries-details summary").click()
-            await wait_selector("#deliveries-details .rows")
-            await page.locator("#deliveries-details .rows a").first.click()
-            await wait_text(".facts", "Идентификатор")
-            detail = await page.locator(".facts").first.text_content()
-            assert "Кампания" in detail and "Контакт" in detail
-            assert "Создана" in detail and "Завершена" in detail
-            await page.locator("details summary", has_text="Технические поля").click()
-            tech = await page.locator("details .facts").text_content()
-            assert "Worker" in tech and "Захват до" in tech
-            did = UUID_RE.search(await current_hash()).group(0)
-            assert any(r["method"] == "GET" and urlsplit(r["url"]).path == "/api/deliveries/" + did for r in requests_log)
+            assert unknown == 0 and cancelled == 0
+            await wait_text("#delivery-progress", "100%")
+            await wait_selector("#confirmed-reach")
+            status, _, items = api_call("GET", "campaigns/" + state["mixed"] + "/deliveries?pageSize=20")
+            assert status == 200
+            did = items["items"][0]["id"]
+            status, _, detail = api_call("GET", "deliveries/" + did)
+            assert status == 200 and detail["id"] == did and detail["campaignId"] == state["mixed"]
+            assert {"recipientId", "recipientEmail", "workerId", "lockExpiresAt"} <= detail.keys()
         await check("S06-start-delivery", s06)
 
         # --- S05b конфликт правки 409 (E10-REQ-19) ---
@@ -575,27 +567,12 @@ async def main():
                 if values[4] >= 1:
                     failed_seen = True
                     state["failed_campaign"] = cid
-                    await page.locator("#deliveries-details summary").click()
-                    await wait_selector("#deliveries-details .rows")
-                    await set_pager_size("#deliveries-details", 100)
-                    found = False
-                    for _ in range(10):
-                        rows = page.locator("#deliveries-details .rows li")
-                        for i in range(await rows.count()):
-                            if "Ошибка" in ((await rows.nth(i).text_content()) or ""):
-                                await rows.nth(i).locator("a").click()
-                                found = True
-                                break
-                        if found:
-                            break
-                        nxt = page.locator("#deliveries-details .pager-buttons button", has_text="Вперёд")
-                        if await nxt.count() and await nxt.is_enabled():
-                            await nxt.click()
-                            await asyncio.sleep(0.5)
-                        else:
-                            break
-                    assert found, "Failed-строка не найдена в списке"
-                    await wait_text(".facts", "Ошибка")
+                    status, _, items = api_call("GET", "campaigns/" + cid + "/deliveries?pageSize=100")
+                    assert status == 200
+                    failures = [item["id"] for item in items["items"] if item["status"] == "Failed"]
+                    if failures:
+                        status, _, detail = api_call("GET", "deliveries/" + failures[0])
+                        assert status == 200 and detail["status"] == "Failed"
             results["failed_attempts"] = attempts
             assert failed_seen, "Failed не получен за ограниченное число попыток"
         await check("S07-sent-failed", s07)
@@ -690,8 +667,7 @@ async def main():
         async def s10():
             await goto("#/campaigns/" + str(uuid.uuid4()))
             await wait_text(".error-block", "Кампания не найдена")
-            await goto("#/deliveries/" + str(uuid.uuid4()))
-            await wait_text(".error-block", "Отправка не найдена")
+            assert api_call("GET", "deliveries/" + str(uuid.uuid4()))[0] == 404
             await goto("#/campaigns")
             await wait_selector("#campaigns-list")
             await set_pager_size("main", 20)
@@ -826,7 +802,7 @@ async def main():
             await page.locator("#new-campaign").focus()
             await page.keyboard.press("Enter")
             await wait_selector("#campaign-name")
-            # INV-4: пагинация, удаление, ссылки отправок, pause/resume и кнопки диалога.
+            # INV-4: пагинация, удаление, pause/resume и кнопки диалога.
             await goto("#/campaigns")
             await wait_selector("#campaigns-list")
             await set_pager_size("main", 1)
@@ -836,10 +812,6 @@ async def main():
             await goto("#/campaigns/" + state["d2"])
             await wait_selector("#refresh-card")
             await tab_reaches(["refresh-card", "delete-campaign"])
-            if await page.locator("#deliveries-details").get_attribute("open") is None:
-                await page.locator("#deliveries-details summary").click()
-            await wait_selector("#deliveries-details .rows")
-            await tab_reaches(["A|#/deliveries/*"])
             await goto("#/campaigns/" + state["long"])
             await wait_text(".page-head .tag", "Идёт отправка")
             await tab_reaches(["refresh-card", "pause-campaign"])
@@ -868,7 +840,7 @@ async def main():
             state["zero"] = cid
             await wait_selector("#no-deliveries")
             assert "Отправок нет" in await page.locator("#no-deliveries").text_content()
-            assert await page.locator(".bar").count() == 0, "полоса не должна вычисляться при total=0"
+            await wait_text("#delivery-progress", "0%")
             rows = await page.locator(".facts div").all_text_contents()
             assert any("Создано отправок" in r and "0" in r for r in rows)
             assert any("Пропущено пар" in r and "1" in r for r in rows)
@@ -934,19 +906,6 @@ async def main():
                 return {status: r.status, type: r.headers.get('content-type')};
             }""")
             assert missing["status"] == 404 and "problem+json" in missing["type"]
-            async def empty_page(route):
-                await route.fulfill(status=200, content_type="application/json", body=json.dumps(
-                    {"items": [], "pageNumber": 5, "pageSize": 1, "totalCount": 1, "totalPages": 1}))
-            await page.route("**/api/campaigns/" + state["d2"] + "/deliveries*", empty_page)
-            try:
-                await goto("#/campaigns/" + state["d2"])
-                await wait_selector("#refresh-card")
-                if await page.locator("#deliveries-details").get_attribute("open") is None:
-                    await page.locator("#deliveries-details summary").click()
-                await wait_text("#deliveries-details", "На этой странице отправок нет")
-                assert "не найдена" not in await page.locator("main").text_content()
-            finally:
-                await page.unroute("**/api/campaigns/" + state["d2"] + "/deliveries*")
         await check("S17-empty-page", s17)
 
         # --- S18 строка списка и один GET /api/campaigns на страницу (E10-REQ-02) ---
@@ -992,35 +951,42 @@ async def main():
                 await page.unroute("**/api/campaigns/" + sid)
         await check("S19-stub-forming", s19)
 
-        # --- S20 стаб: доставка с пустым адресом, переход по ID (E10-REQ-05) ---
+        # --- S20 ручное обновление сводки (#154) ---
         async def s20():
-            did = str(uuid.uuid4())
-            item = {"id": did, "campaignId": state["d2"], "recipientId": str(uuid.uuid4()),
-                    "recipientEmail": "", "status": "Waiting", "createdAt": "2026-12-24T10:00:00Z",
-                    "updatedAt": "2026-12-24T10:00:00Z", "completedAt": None,
-                    "workerId": None, "lockExpiresAt": None}
-            async def deliveries(route):
-                await route.fulfill(status=200, content_type="application/json", body=json.dumps(
-                    {"items": [item], "pageNumber": 1, "pageSize": 20, "totalCount": 1, "totalPages": 1}))
-            async def delivery(route):
-                await route.fulfill(status=200, content_type="application/json", body=json.dumps(item))
-            await page.route("**/api/campaigns/" + state["d2"] + "/deliveries*", deliveries)
-            await page.route("**/api/deliveries/" + did, delivery)
+            cid = str(uuid.uuid4())
+            requests = 0
+
+            async def summary(route):
+                nonlocal requests
+                requests += 1
+                await route.fulfill(status=200, json={
+                    "campaign": {"id": cid, "name": "Сводка", "messageText": "Текст", "status": "InProgress"},
+                    "formation": {"selectedContactCount": 2, "channels": ["email", "telegram"],
+                                  "createdDeliveryCount": 4, "skippedDeliveryCount": 0, "plannedReachCount": 2},
+                    "deliveries": {"total": 4, "waiting": 1, "inProgress": 0, "sent": 2,
+                                   "failed": 0, "unknown": 1, "cancelled": 0},
+                    "summary": {"deliveryProgressPercent": 75, "confirmedReachCount": 1, "reachPercent": 50,
+                                "routeNotices": [{"channel": "telegram", "operator": "telegram-bot", "reason": "Quota"}]
+                                + ([{"channel": "email", "operator": "EmailMockAgnostic", "reason": "Idle"}]
+                                   if requests > 1 else [])},
+                })
+
+            pattern = "**/api/campaigns/" + cid
+            await page.route(pattern, summary)
             try:
-                await goto("#/campaigns/" + state["d2"])
-                await wait_selector("#refresh-card")
-                if await page.locator("#deliveries-details").get_attribute("open") is None:
-                    await page.locator("#deliveries-details summary").click()
-                await wait_text("#deliveries-details .rows", "Адрес не сохранён")
-                row = page.locator("#deliveries-details .rows li").first
-                assert did in await row.text_content()
-                await row.locator("a").click()
-                await wait_text(".facts", "Адрес не сохранён")
-                assert did in await page.locator(".facts").first.text_content()
+                await goto("#/campaigns/" + cid)
+                await wait_text("#delivery-progress", "75%")
+                await wait_text("#confirmed-reach", "1 из 2 (50%)")
+                await wait_text('#route-notices [data-reason="Quota"]', "Ожидание квоты")
+                assert not await page.locator('#route-notices [data-reason="Idle"]').count()
+                assert await page.locator('a[href^="#/deliveries/"], #deliveries-details').count() == 0
+                await page.click("#refresh-card")
+                await wait_text('#route-notices [data-reason="Idle"]', "Email")
+                await wait_text(".page-head .tag", "Идёт отправка")
+                assert requests == 2
             finally:
-                await page.unroute("**/api/campaigns/" + state["d2"] + "/deliveries*")
-                await page.unroute("**/api/deliveries/" + did)
-        await check("S20-stub-empty-address", s20)
+                await page.unroute(pattern)
+        await check("S20-summary-refresh", s20)
 
         # --- S21 стаб: незнакомый канал sms сохраняется формой и PATCH (E10-REQ-12) ---
         async def s21():
@@ -1053,30 +1019,31 @@ async def main():
                 await page.unroute("**/api/contacts/" + cid)
         await check("S21-stub-unknown-channel", s21)
 
-        # --- S22 запоздалый ответ deliveries прежней кампании не применяется к новой карточке ---
+        # --- S22 запоздалый ответ сводки прежней кампании ---
         async def s22():
             fc = state["failed_campaign"]
+            requested = asyncio.Event()
+            allow_response = asyncio.Event()
+
             async def delayed(route):
-                await asyncio.sleep(1.5)
+                requested.set()
+                await allow_response.wait()
                 await route.continue_()
-            await page.route("**/api/campaigns/" + fc + "/deliveries*", delayed)
+
+            pattern = "**/api/campaigns/" + fc
+            await page.route(pattern, delayed)
             try:
                 await goto("#/campaigns/" + fc)
-                await wait_selector("#refresh-card")
-                if await page.locator("#deliveries-details").get_attribute("open") is None:
-                    await page.locator("#deliveries-details summary").click()
+                await asyncio.wait_for(requested.wait(), timeout=10)
                 await goto("#/campaigns/" + state["d2"])
-                await wait_selector("#refresh-card")
-                await asyncio.sleep(2.0)  # запоздалый ответ успевает прийти до раскрытия отправок
-                if await page.locator("#deliveries-details").get_attribute("open") is None:
-                    await page.locator("#deliveries-details summary").click()
-                await asyncio.sleep(0.5)
-                rows = await page.locator("#deliveries-details .rows").text_content()
-                assert "mark-ui@example.test" in rows, "отправки новой карточки не загружены"
-                assert "bulk-" not in rows, "применён запоздалый ответ прежней кампании"
+                await wait_text(".page-head h1", "Конфликтный черновик")
+                async with page.expect_response(lambda response: response.url.endswith("/api/campaigns/" + fc)):
+                    allow_response.set()
+                assert "Конфликтный черновик" in await page.locator(".page-head h1").text_content()
             finally:
-                await page.unroute("**/api/campaigns/" + fc + "/deliveries*")
-        await check("S22-stale-deliveries", s22)
+                allow_response.set()
+                await page.unroute(pattern)
+        await check("S22-stale-summary", s22)
 
         # --- S23 обрыв каталога операторов: ошибка с повтором, ввод сохраняется (M5, E10-REQ-07) ---
         async def s23():
@@ -1467,6 +1434,35 @@ async def main():
             assert len(starts) == 1
         await check("S30-confirmation-reach", s30)
 
+        # --- S32 выбор категорий и отдельный запуск повтора (#155) ---
+        async def s32():
+            parent = state["failed_campaign"]
+            await goto("#/campaigns/" + parent)
+            await page.locator("#campaign-retry summary").click()
+            assert await page.is_checked("#retry-failed")
+            assert not await page.is_checked("#retry-unknown")
+            await page.check("#retry-unknown")
+            await wait_text("#retry-unknown-warning", "может получить сообщение повторно")
+            await page.uncheck("#retry-failed")
+            assert await page.is_enabled("#create-retry")
+            await page.check("#retry-failed")
+            await page.uncheck("#retry-unknown")
+            before = len(requests_log)
+            await page.click("#create-retry")
+            await wait_text(".page-head .tag", "Черновик")
+            new_id = (await current_hash()).rsplit("/", 1)[-1]
+            assert new_id != parent
+            writes = [r for r in requests_log[before:] if r["method"] == "POST"]
+            assert len(writes) == 1 and urlsplit(writes[0]["url"]).path == "/api/campaigns/" + parent + "/retry"
+            assert json.loads(writes[0]["post_data"])["categories"] == ["Failed"]
+            await page.click("#start-campaign")
+            await wait_selector("dialog[open]")
+            await page.click("#dialog-confirm")
+            await wait_text("#notice", "Сервер подтвердил состояние")
+            assert any(r["method"] == "POST" and urlsplit(r["url"]).path ==
+                       "/api/campaigns/" + new_id + "/start" for r in requests_log[before:])
+        await check("S32-linked-retry", s32)
+
         # Браузер закрываем до проверки остановки: открытые keep-alive соединения
         # удерживают проброс порта Docker Desktop, а повторный старт меняет эфемерный порт.
         await context.close()
@@ -1491,7 +1487,7 @@ async def main():
             results["ui_after_restart"] = "http://" + new_addr
         await check("S12-stop-ui", s12)
 
-        # --- S13 OKR-1: 15 пар, отсутствие recipients/БД/реальных отправок ---
+        # --- S13 OKR-1: 13 пар, отсутствие recipients/БД/реальных отправок ---
         async def s13():
             ui_netloc = urlsplit(UI).netloc
             pairs = set()
@@ -1509,6 +1505,7 @@ async def main():
             assert ("GET", "/api/operators") in pairs, "панель не читала каталог операторов"
             assert ("POST", "/api/contacts/import") in pairs, "панель не импортировала контакты"
             assert ("POST", "/api/campaigns/{id}/cancel") in pairs, "панель не отменяла формирование"
+            assert ("POST", "/api/campaigns/{id}/retry") in pairs, "панель не создавала черновик повтора"
             assert ("GET", "/api/environment") in pairs, "панель не читала окружение"
             results["okr1"] = {"expected": len(EXPECTED_PAIRS), "matched": len(EXPECTED_PAIRS) - len(missing),
                                "missing": [list(p) for p in missing],
