@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using PackCall.Core.Channels;
 using PackCall.Core.Entities;
 using PackCall.Core.Repositorys;
@@ -36,19 +37,19 @@ public sealed class CampaignService(
     {
         var (contacts, channelSnapshot, selectedOperators) = ValidateSelection(contactIds, channels, operators, ct);
         ValidateMessage(messageText, channelSnapshot);
-        var fingerprint = idempotencyKey is null
+        (string Current, string Legacy)? fingerprint = idempotencyKey is null
             ? null
-            : RequestFingerprint(name, messageText, contacts, channelSnapshot, selectedOperators);
+            : RequestFingerprints(name, messageText, contacts, channelSnapshot, selectedOperators);
         if (idempotencyKey is not null)
         {
             var replay = await campaignRepository.GetByIdempotencyKeyAsync(idempotencyKey, ct);
             if (replay is not null)
-                return ReplayOrConflict(replay, fingerprint);
+                return ReplayOrConflict(replay, fingerprint!.Value);
         }
 
         var campaign = CreateFormingCampaign(name, messageText);
         if (idempotencyKey is not null)
-            campaign.AttachIdempotency(idempotencyKey, fingerprint!);
+            campaign.AttachIdempotency(idempotencyKey, fingerprint!.Value.Current);
         try
         {
             if (await campaignRepository.CreateWithSnapshotAsync(campaign, contacts, channelSnapshot, ct, selectedOperators))
@@ -66,7 +67,7 @@ public sealed class CampaignService(
             // Конкурентный запрос с тем же ключом опередил создание: возвращаем его кампанию, даже в Forming.
             var replay = await campaignRepository.GetByIdempotencyKeyAsync(idempotencyKey!, CancellationToken.None);
             if (replay is not null)
-                return ReplayOrConflict(replay, fingerprint);
+                return ReplayOrConflict(replay, fingerprint!.Value);
             throw new DomainException("Ключ идемпотентности освобождён конкурентным удалением. Повторите запрос.");
         }
         catch (Exception creationError)
@@ -90,21 +91,40 @@ public sealed class CampaignService(
     }
 
     /// <summary>Возвращает прежнюю кампанию при совпадении отпечатка запроса; иначе бросает конфликт ключа.</summary>
-    private static Campaign ReplayOrConflict(Campaign existing, string? fingerprint) =>
-        existing.IdempotencyFingerprint == fingerprint ? existing : throw new CampaignIdempotencyConflictException();
+    private static Campaign ReplayOrConflict(Campaign existing, (string Current, string Legacy) fingerprint) =>
+        existing.IdempotencyFingerprint is { } stored && (stored == fingerprint.Current || stored == fingerprint.Legacy)
+            ? existing
+            : throw new CampaignIdempotencyConflictException();
 
     /// <summary>Отпечаток нормализованного запроса: порядок ID и каналов не меняет совпадение.</summary>
-    private static string RequestFingerprint(string name, string messageText, Guid[]? contacts,
+    /// <remarks>
+    /// JSON экранирует переводы строк, поэтому поля нельзя склеить в одинаковое представление.
+    /// Legacy-отпечаток сохраняет воспроизведение ключей, записанных до beta.3.1; для них коллизию
+    /// полей различить нельзя, поэтому он применяется только к совпадению и не записывается в новые кампании.
+    /// </remarks>
+    private static (string Current, string Legacy) RequestFingerprints(string name, string messageText, Guid[]? contacts,
         List<string> channels, Dictionary<string, string>? operators)
     {
-        var canonical = string.Join('\n',
+        var orderedOperators = (operators ?? []).OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => new[] { pair.Key, pair.Value }).ToArray();
+        var canonical = JsonSerializer.Serialize(new object?[]
+        {
+            name,
+            messageText,
+            contacts?.Order().ToArray(),
+            channels.Order(StringComparer.Ordinal).ToArray(),
+            orderedOperators
+        });
+        var legacy = string.Join('\n',
             name,
             messageText,
             contacts is null ? "all" : string.Join(',', contacts.Order()),
             string.Join(',', channels.Order(StringComparer.Ordinal)),
             string.Join(',', (operators ?? []).OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => pair.Key + '=' + pair.Value)));
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+        return (Hash(canonical), Hash(legacy));
+
+        static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     }
 
     /// <summary>Проверяет выборку контактов, каналов и операторов, возвращая снимок для создания кампании.</summary>

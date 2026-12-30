@@ -65,6 +65,18 @@ public sealed class CampaignIdempotencyTests
         Assert.NotEqual(first.Id, second.Id);
     }
 
+    // #178 (3.1.4): перенос перевода строки между именем и текстом не должен совпадать с исходным запросом.
+    [Fact]
+    public async Task NewlineShiftBetweenNameAndTextConflicts()
+    {
+        var first = await _service.CreateCampaignAsync("A", "B\nC", null, [ContactChannel.Email], CancellationToken.None, null, "key-1");
+        await Assert.ThrowsAsync<CampaignIdempotencyConflictException>(() =>
+            _service.CreateCampaignAsync("A\nB", "C", null, [ContactChannel.Email], CancellationToken.None, null, "key-1"));
+        var replay = await _service.CreateCampaignAsync("A", "B\nC", null, [ContactChannel.Email], CancellationToken.None, null, "key-1");
+        Assert.Equal(first.Id, replay.Id);
+        Assert.Single((await _service.GetCampaignsAsync(1, 10, CancellationToken.None)).Items);
+    }
+
     [Fact]
     public async Task ReplayDuringFormingReturnsSameIdAndFormingStatus()
     {

@@ -107,6 +107,49 @@ public sealed class CampaignIdempotencyApiPostgresTests : PostgresTestBase
         Assert.Equal(HttpStatusCode.BadRequest, oversized.StatusCode);
     }
 
+    // #178 (3.1.4): коллизия представления полей и совместимость с ключами, сохранёнными до beta.3.1.
+    [PostgresFact]
+    public async Task NewlineShiftGets409AndLegacyFingerprintStillReplays()
+    {
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        await SeedContactsAsync(client, 2);
+        var body = new { name = "A", messageText = "B\nC", selection = "all", channels = new[] { "email" } };
+        using var first = await PostWithKeyAsync(client, body, "shift-key");
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        var createdId = (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        using var shifted = await PostWithKeyAsync(client,
+            new { name = "A\nB", messageText = "C", selection = "all", channels = new[] { "email" } }, "shift-key");
+        Assert.Equal(HttpStatusCode.Conflict, shifted.StatusCode);
+        using var replay = await PostWithKeyAsync(client, body, "shift-key");
+        Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+        Assert.Equal(createdId, (await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
+
+        // Ключ, сохранённый прежней формулой отпечатка: повтор исходного запроса воспроизводит кампанию.
+        var legacyBody = new { name = "Наследие", messageText = "Текст", selection = "all", channels = new[] { "email" } };
+        using var legacyFirst = await PostWithKeyAsync(client, legacyBody, "legacy-key");
+        Assert.Equal(HttpStatusCode.Created, legacyFirst.StatusCode);
+        var legacyId = (await legacyFirst.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var legacyFingerprint = LegacyFingerprint("Наследие", "Текст");
+        await using (var scope = _provider!.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE campaigns SET idempotency_fingerprint = {legacyFingerprint} WHERE id = {legacyId}");
+        using var legacyReplay = await PostWithKeyAsync(client, legacyBody, "legacy-key");
+        Assert.Equal(HttpStatusCode.Created, legacyReplay.StatusCode);
+        Assert.Equal(legacyId, (await legacyReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
+        using var legacyChanged = await PostWithKeyAsync(client,
+            new { name = "Наследие", messageText = "Другой текст", selection = "all", channels = new[] { "email" } }, "legacy-key");
+        Assert.Equal(HttpStatusCode.Conflict, legacyChanged.StatusCode);
+    }
+
+    // Формула отпечатка до beta.3.1: склейка полей переводом строки, выборка всех контактов и канал email.
+    private static string LegacyFingerprint(string name, string messageText)
+    {
+        var canonical = string.Join('\n', name, messageText, "all", "email", "");
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(canonical)));
+    }
+
     private static async Task SeedContactsAsync(HttpClient client, int count)
     {
         var records = Enumerable.Range(1, count).Select(number =>
