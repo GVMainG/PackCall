@@ -97,6 +97,7 @@ public class TelegramOperatorHttpTests
     [Theory]
     [InlineData(429, """{"ok":true,"error_code":429,"parameters":{"retry_after":2}}""", "TestOperatorProtocol")]
     [InlineData(429, """{"ok":false,"error_code":500}""", "TestOperatorProtocol")]
+    [InlineData(429, """{"ok":false,"error_code":429,"result":{"message_id":1,"chat":{"id":-9223372036854775808}}}""", "TestOperatorProtocol")]
     [InlineData(500, SuccessBody, "TestOperatorService")]
     [InlineData(201, SuccessBody, "TestOperatorProtocol")]
     [InlineData(400, """{"ok":false,"error_code":403}""", "TestOperatorProtocol")]
@@ -112,6 +113,7 @@ public class TelegramOperatorHttpTests
     [InlineData(200, """{"ok":false,"ok":true,"result":{"message_id":1}}""", "TestOperatorProtocol")]
     [InlineData(200, """{"ok":true,"result":{"message_id":0,"message_id":1}}""", "TestOperatorProtocol")]
     [InlineData(200, """{"ok":true,"result":{"message_id":1,"chat":{"id":999}}}""", "TestOperatorProtocol")]
+    [InlineData(200, """{"ok":true,"error_code":429,"result":{"message_id":1,"chat":{"id":-9223372036854775808}}}""", "TestOperatorProtocol")]
     [InlineData(403, """{"ok":false,"error_code":400,"error_code":403}""", "TestOperatorProtocol")]
     [InlineData(200, "body-marker", "TestOperatorProtocol")]
     public async Task UnexpectedResponseLeavesOutcomeUnknownWithSafeCode(int status, string body, string code)

@@ -229,6 +229,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
 
         if (status != HttpStatusCode.OK && root.ValueKind == JsonValueKind.Object
             && root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False
+            && !root.TryGetProperty("result", out _)
             && root.TryGetProperty("error_code", out var error) && error.ValueKind == JsonValueKind.Number
             && error.TryGetInt32(out var errorCode) && errorCode == (int)status)
         {
@@ -260,6 +261,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
         result = default;
         return root.ValueKind == JsonValueKind.Object
             && root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
+            && !root.TryGetProperty("error_code", out _)
             && root.TryGetProperty("result", out result) && result.ValueKind == JsonValueKind.Object;
     }
 
