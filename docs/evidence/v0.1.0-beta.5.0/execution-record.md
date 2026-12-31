@@ -56,3 +56,10 @@
 - Изолированный Runner `packcall-isolated-vm105-b5t` подтвердил миграцию и панель, смешанную кампанию `Sent / Sent`, запрет внешнего маршрута и восстановление Worker. Очистка Compose-проекта прошла. Регистрация Runner удалена, ВМ 105 остановлена и возвращена к `packcall-clean`.
 - Digest комплекта: `sha256:1708456477ca229e3d1dc9429505ae9ae95bc2848ad9d39fa19b2143f7019f64`. Отчёт стенда и манифест сохранены в `artifacts/ci/issue-138-c693d4f-test/`.
 - Предварительный допуск `python scripts/ci/release.py promote --commit c693d4f0b355c21a7ed4038cf3259b11ad6ef024 --local-report artifacts/ci/issue-138-c693d4f-rerun5/report.json` подтвердил fast-forward в `master`.
+
+## Продвижение и публикация
+
+- После подтверждения владельца `master` продвинут до `c693d4f0b355c21a7ed4038cf3259b11ad6ef024`. [Прогон GitHub Actions на master](https://github.com/GVMainG/PackCall/actions/runs/53026736905) завершился успешно с тем же digest комплекта и образов, что на `test`.
+- Изолированный Runner `packcall-isolated-vm105-b5m` подтвердил миграцию, панель, смешанную кампанию, изоляцию сети и восстановление Worker. Нагрузочный сценарий обработал 10 000 доставок за 52,558 секунды. Очистка прошла, ВМ 105 остановлена и возвращена к `packcall-clean`.
+- [Предварительный выпуск v0.1.0-beta.5.0](https://github.com/GVMainG/PackCall/releases/tag/v0.1.0-beta.5.0) опубликован 31 декабря 2026 года. Аннотированный тег `2ed45c96a9cfae2768a8cdd2065006721bde1806` указывает на SHA кандидата.
+- Скачанные `packcall-v0.1.0-beta.5.0.zip` и `SHA256SUMS` проверены. SHA-256 комплекта: `a96fe3428d7de93e6d620fc3f05373f824285f2cfd891bf74e20d49d0b74b44c`.
