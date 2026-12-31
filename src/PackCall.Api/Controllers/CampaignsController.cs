@@ -77,7 +77,8 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
         {
             var campaign = await campaigns.CreateCampaignAsync(request.Name, request.MessageText,
                 request.ContactIds, request.Channels, ct,
-                request.Operators?.Select(selection => (selection.Channel, selection.Name)).ToArray(), idempotencyKey);
+                request.Operators?.Select(selection => (selection.Channel, selection.Name)).ToArray(), idempotencyKey,
+                request.TelegramBudgetStars);
             return CreatedAtAction(nameof(GetCampaign), new { id = campaign.Id }, campaign.ToResponse());
         }
         catch (CampaignContactsNotFoundException)
@@ -149,7 +150,8 @@ public sealed class CampaignsController(ICampaignService campaigns) : Controller
                 throw new ArgumentException("Укажите канал и имя оператора.", "operators");
 
             var retry = await campaigns.CreateRetryAsync(id, request?.Categories ?? [DeliveryStatus.Failed],
-                request?.Operators?.Select(item => (item.Channel, item.Name)).ToArray() ?? [], ct);
+                request?.Operators?.Select(item => (item.Channel, item.Name)).ToArray() ?? [], ct,
+                request?.TelegramBudgetStars ?? 0);
             return CreatedAtAction(nameof(GetCampaign), new { id = retry.Id }, retry.ToResponse());
         }
         catch (ArgumentException error)

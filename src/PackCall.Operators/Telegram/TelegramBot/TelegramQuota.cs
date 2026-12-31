@@ -3,8 +3,14 @@ using PackCall.Core.Sending;
 namespace PackCall.Operators.Telegram.TelegramBot;
 
 /// <summary>Предоставляет разрешения на отправку и паузы квоты конкретного бота через общее хранилище.</summary>
-public sealed class TelegramQuota(ISendQuotaStore store, long quotaId, TimeSpan interval) : ITelegramQuota
+public sealed class TelegramQuota(ISendQuotaStore store, long quotaId, TimeSpan interval, TimeSpan[]? circuitIntervals = null)
+    : ITelegramQuota
 {
+    internal static readonly TimeSpan[] DefaultCircuitIntervals =
+        [TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120),
+         TimeSpan.FromSeconds(240), TimeSpan.FromSeconds(300)];
+
+    internal long BotId => quotaId;
     /// <inheritdoc/>
     public async Task WaitForPermitAsync(CancellationToken ct)
     {
@@ -12,6 +18,23 @@ public sealed class TelegramQuota(ISendQuotaStore store, long quotaId, TimeSpan 
         await store.WaitForPermitAsync(quotaId, interval, ct);
     }
 
+    internal async Task<TelegramSendPermit> WaitForDeliveryPermitAsync(CancellationToken ct)
+    {
+        await store.BindRouteAsync(TelegramBotModule.RouteKey, quotaId, ct);
+        return await store.WaitForDeliveryPermitAsync(quotaId, interval, ct);
+    }
+
+    internal Task<TimeSpan?> GetDispatchDelayAsync(Guid? probeId, CancellationToken ct) =>
+        store.GetTelegramDispatchDelayAsync(quotaId, probeId, ct);
+
+    internal Task RecordFeedbackAsync(Guid? probeId, TelegramFeedback feedback, CancellationToken ct) =>
+        store.RecordTelegramFeedbackAsync(quotaId, probeId, feedback, circuitIntervals ?? DefaultCircuitIntervals, ct);
+
     /// <inheritdoc/>
     public Task PauseAsync(TimeSpan retryAfter, CancellationToken ct) => store.PauseAsync(quotaId, retryAfter, ct);
+
+    public Task<bool> TryReserveStarsAsync(Guid campaignId, CancellationToken ct) =>
+        store.TryReserveTelegramStarsAsync(campaignId, ct);
+
+    public Task RefundStarsAsync(Guid campaignId, CancellationToken ct) => store.RefundTelegramStarsAsync(campaignId, ct);
 }

@@ -10,7 +10,8 @@ namespace PackCall.Core.Test;
 internal sealed class FakeCampaignRepository : ICampaignRepository
 {
     public Task<Campaign> CreateRetryAsync(Guid parentId, IReadOnlyList<DeliveryStatus> statuses,
-        IReadOnlyDictionary<string, string> operators, CancellationToken ct) => throw new NotSupportedException();
+        IReadOnlyDictionary<string, string> operators, CancellationToken ct, decimal telegramBudgetStars = 0) =>
+        throw new NotSupportedException();
 
     public Task<bool> TryCompleteFinishedRetryAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
 
@@ -480,6 +481,9 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         delivery?.CountTransitionForTest();
         return Task.FromResult(delivery);
     }
+
+    public Task<Delivery?> RescheduleCapturedAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt,
+        TimeSpan retryAfter, bool attempted, CancellationToken ct) => throw new NotSupportedException();
 
     public Task<bool> DeferCapturedAsync(
         Guid deliveryId, string workerId, DateTime lockExpiresAt, TimeSpan retryAfter, CancellationToken ct)

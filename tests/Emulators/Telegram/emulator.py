@@ -9,6 +9,7 @@ from threading import Lock
 
 
 SEND_PATH = "/botpackcall-fake/sendMessage"
+GET_ME_PATH = "/botpackcall-fake/getMe"
 RATE_LIMITED, RATE_LIMITED_NO_DELAY, SLOW_REPLY, LOST_REPLY = range(900001, 900005)
 RATE_LIMITED_ONCE = 900005
 
@@ -84,6 +85,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, error(404))
 
     def do_POST(self):
+        if self.path == GET_ME_PATH:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.reply(200, {"ok": True, "result": {"id": 1, "is_bot": True}})
+            return
         if self.path != SEND_PATH:
             self.reply(404, error(404))
             return

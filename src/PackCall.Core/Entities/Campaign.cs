@@ -7,6 +7,8 @@ namespace PackCall.Core.Entities;
 /// </summary>
 public sealed class Campaign
 {
+    public const decimal MaximumTelegramBudgetStars = 999_999_999_999_999.9m;
+
     public Guid Id { get; private set; }
     public string Name { get; private set; } = null!;
     public string MessageText { get; private set; } = null!;
@@ -20,6 +22,8 @@ public sealed class Campaign
     public Guid? RootCampaignId { get; private set; }
     public string? IdempotencyKey { get; private set; }
     public string? IdempotencyFingerprint { get; private set; }
+    public decimal TelegramBudgetStars { get; private set; }
+    public decimal TelegramReservedStars { get; private set; }
 
     public ICollection<Delivery> Deliveries { get; private set; } = new List<Delivery>();
 
@@ -35,8 +39,10 @@ public sealed class Campaign
     }
 
     /// <summary>Создаёт кампанию в статусе черновика с новым идентификатором и датами создания.</summary>
-    public static Campaign Create(string name, string messageText)
+    public static Campaign Create(string name, string messageText, decimal telegramBudgetStars = 0)
     {
+        if (!IsValidTelegramBudget(telegramBudgetStars))
+            throw new ArgumentOutOfRangeException(nameof(telegramBudgetStars));
         var now = DateTime.UtcNow;
 
         var result = new Campaign
@@ -44,6 +50,7 @@ public sealed class Campaign
             Id = Guid.NewGuid(),
             Name = name,
             MessageText = messageText,
+            TelegramBudgetStars = telegramBudgetStars,
             Status = CampaignStatus.Draft,
             CreatedAt = now,
             UpdatedAt = now
@@ -52,9 +59,12 @@ public sealed class Campaign
         return result;
     }
 
-    public static Campaign CreateRetry(Campaign parent)
+    public static bool IsValidTelegramBudget(decimal stars) =>
+        stars is >= 0 and <= MaximumTelegramBudgetStars && decimal.Round(stars, 1) == stars;
+
+    public static Campaign CreateRetry(Campaign parent, decimal telegramBudgetStars = 0)
     {
-        var retry = Create(parent.Name, parent.MessageText);
+        var retry = Create(parent.Name, parent.MessageText, telegramBudgetStars);
         retry.ParentCampaignId = parent.Id;
         retry.RootCampaignId = parent.RootCampaignId ?? parent.Id;
         return retry;

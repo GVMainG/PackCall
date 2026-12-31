@@ -11,6 +11,7 @@ public sealed record OperatorRouteDescription(bool Enabled, OperatorMeasurementP
     bool RequiresIsolation = false)
 {
     public static OperatorRouteDescription Disabled { get; } = new(false, null);
+    public OperatorBroadcastSettings? Broadcast { get; init; }
 }
 
 /// <summary>

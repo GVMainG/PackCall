@@ -296,7 +296,7 @@ public class OperatorModuleTests
         [
             new("email", "EmailMockAgnostic", false),
             new("email", "EmailMockAgnosticHttp", false),
-            new("telegram", "telegram-bot", true, true)
+            new("telegram", "telegram-bot", true, true) { Broadcast = new("free", 30) }
         ];
         Assert.Equal(expectedRoutes, provider.GetRequiredService<IOperatorCatalog>().Routes);
         Assert.Empty(provider.GetServices<IMessageSender>());
@@ -320,7 +320,7 @@ public class OperatorModuleTests
             [
                 new("email", "EmailMockAgnostic", true),
                 new("email", "EmailMockAgnosticHttp", false),
-                new("telegram", "telegram-bot", true, true)
+                new("telegram", "telegram-bot", true, true) { Broadcast = new("free", 30) }
             ];
             Assert.Equal(expectedRoutes, api.GetRequiredService<IOperatorCatalog>().Routes);
             Assert.Empty(api.GetServices<IMessageSender>());

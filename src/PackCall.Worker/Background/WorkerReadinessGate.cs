@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
 using PackCall.Operators;
@@ -7,9 +8,13 @@ using PackCall.Operators;
 namespace PackCall.Worker.Background;
 
 /// <summary>Готовит отправителей включённых пар и проверяет ровно один разрешаемый отправитель до старта обработки.</summary>
-public sealed class WorkerReadinessGate(IServiceScopeFactory scopeFactory, ConfiguredOperators configuredOperators)
-    : IHostedLifecycleService
+public sealed class WorkerReadinessGate(IServiceScopeFactory scopeFactory, ConfiguredOperators configuredOperators,
+    ILogger<WorkerReadinessGate>? logger = null, TimeProvider? timeProvider = null)
+    : BackgroundService, IHostedLifecycleService
 {
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
+    private readonly List<OperatorKey> _backgroundRoutes = [];
+
     /// <summary>Готовит отправителей включённых пар и проверяет ровно один отправитель на пару.</summary>
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
@@ -23,7 +28,16 @@ public sealed class WorkerReadinessGate(IServiceScopeFactory scopeFactory, Confi
             await using var scope = scopeFactory.CreateAsyncScope();
             try
             {
-                foreach (var initializer in scope.ServiceProvider.GetKeyedServices<IWorkerOperatorInitializer>(key))
+                var initializers = scope.ServiceProvider.GetKeyedServices<IWorkerOperatorInitializer>(key).ToArray();
+                var background = initializers.OfType<IBackgroundWorkerOperatorInitializer>().ToArray();
+                if (background.Length > 0)
+                {
+                    foreach (var initializer in background)
+                        initializer.ValidateConfiguration();
+                    _backgroundRoutes.Add(key);
+                    continue;
+                }
+                foreach (var initializer in initializers)
                     await initializer.PrepareAsync(cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -41,37 +55,62 @@ public sealed class WorkerReadinessGate(IServiceScopeFactory scopeFactory, Confi
                     $"Operator {key}: Worker readiness preparation failed ({error.GetType().Name}).");
             }
 
-            IMessageSender[] senders;
-            try
-            {
-                senders = scope.ServiceProvider.GetKeyedServices<IMessageSender>(key).ToArray();
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception error)
-            {
-                // Фабрика или зависимость может раскрыть значения настроек: только ключ и тип исключения.
-                throw new PackCallConfigurationException(
-                    $"Operator {key}: Worker readiness failed ({error.GetType().Name}).");
-            }
-            if (senders.Length == 0 || senders.Length == 1 && senders[0] is null)
-                throw new PackCallConfigurationException($"Operator {key}: no IMessageSender is registered.");
-            if (senders.Length != 1)
-                throw new PackCallConfigurationException(
-                    $"Operator {key}: expected exactly one IMessageSender, found {senders.Length}.");
+            ValidateSender(scope.ServiceProvider, key, cancellationToken);
         }
     }
 
-    /// <summary>Не выполняет действий при запуске: подготовка отправителей происходит в StartingAsync.</summary>
-    public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
-    /// <summary>Не выполняет действий после запуска: подготовка уже выполнена в StartingAsync.</summary>
+    protected override Task ExecuteAsync(CancellationToken ct) =>
+        Task.WhenAll(_backgroundRoutes.Select(key => PrepareInBackgroundAsync(key, ct)));
+
+    private async Task PrepareInBackgroundAsync(OperatorKey key, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var initializers = scope.ServiceProvider.GetKeyedServices<IWorkerOperatorInitializer>(key).ToArray();
+        foreach (var initializer in initializers.OfType<IBackgroundWorkerOperatorInitializer>())
+        {
+            var status = await initializer.TryPrepareAsync(ct);
+            while (status == OperatorPreparationStatus.Retry)
+            {
+                logger?.LogWarning("Маршрут {Operator} временно недоступен. Повтор проверки через {Seconds} с",
+                    key, RetryInterval.TotalSeconds);
+                await Task.Delay(RetryInterval, timeProvider ?? TimeProvider.System, ct);
+                status = await initializer.TryPrepareAsync(ct);
+            }
+            if (status == OperatorPreparationStatus.Rejected)
+            {
+                logger?.LogError("Маршрут {Operator} отключён. Telegram отклонил токен", key);
+                return;
+            }
+        }
+        foreach (var initializer in initializers.Where(item => item is not IBackgroundWorkerOperatorInitializer))
+            await initializer.PrepareAsync(ct);
+        ValidateSender(scope.ServiceProvider, key, ct);
+    }
+
+    private static void ValidateSender(IServiceProvider provider, OperatorKey key, CancellationToken ct)
+    {
+        IMessageSender[] senders;
+        try
+        {
+            senders = provider.GetKeyedServices<IMessageSender>(key).ToArray();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            throw new PackCallConfigurationException(
+                $"Operator {key}: Worker readiness failed ({error.GetType().Name}).");
+        }
+        if (senders.Length == 0 || senders.Length == 1 && senders[0] is null)
+            throw new PackCallConfigurationException($"Operator {key}: no IMessageSender is registered.");
+        if (senders.Length != 1)
+            throw new PackCallConfigurationException(
+                $"Operator {key}: expected exactly one IMessageSender, found {senders.Length}.");
+    }
+
     public Task StartedAsync(CancellationToken ct) => Task.CompletedTask;
-    /// <summary>Не выполняет действий при остановке: шлюз только готовит отправителей при запуске.</summary>
     public Task StoppingAsync(CancellationToken ct) => Task.CompletedTask;
-    /// <summary>Не выполняет действий при остановке служб: шлюз только готовит отправителей при запуске.</summary>
-    public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
-    /// <summary>Не выполняет действий после остановки: шлюз только готовит отправителей при запуске.</summary>
     public Task StoppedAsync(CancellationToken ct) => Task.CompletedTask;
 }

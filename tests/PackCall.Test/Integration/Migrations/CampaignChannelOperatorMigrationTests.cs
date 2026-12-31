@@ -13,6 +13,7 @@ public sealed class CampaignChannelOperatorMigrationTests : IAsyncLifetime
 {
     private const string Previous = "20261220124053_EnvironmentMarker";
     private const string Candidate = "20261220145000_CampaignChannelOperator";
+    private const string Beta4 = "20261230211639_RetryChainConfirmation";
     private readonly string _schema = "migration_route_test_" + Guid.NewGuid().ToString("N");
     private readonly string _server = Environment.GetEnvironmentVariable("PACKCALL_TEST_POSTGRES")
         ?? throw new InvalidOperationException("PACKCALL_TEST_POSTGRES must be set.");
@@ -96,6 +97,35 @@ public sealed class CampaignChannelOperatorMigrationTests : IAsyncLifetime
 
     private AppDbContext Context() => new(new DbContextOptionsBuilder<AppDbContext>()
         .UseNpgsql(ConnectionString).Options);
+
+    [Fact]
+    public async Task TelegramUpgradePreservesExistingCampaignAndBotPause()
+    {
+        await using var db = Context();
+        var migrator = db.GetService<IMigrator>();
+        await migrator.MigrateAsync(Beta4);
+        await SqlAsync("""
+            INSERT INTO campaigns (id, name, message_text, status, created_at, updated_at, started_at, expires_at)
+            VALUES ('00000000-0000-0000-0000-000000000010', 'active', 'original', 1,
+                '2026-01-01Z', '2026-01-01Z', '2026-01-01Z', '2026-01-02Z');
+            INSERT INTO telegram_bot_quotas (bot_id, next_request_at)
+            VALUES (123, clock_timestamp() + interval '36 hours');
+            """);
+
+        await migrator.MigrateAsync();
+        await migrator.MigrateAsync();
+
+        var campaign = await db.Campaigns.AsNoTracking().SingleAsync();
+        Assert.Equal("original", campaign.MessageText);
+        Assert.Equal(new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc), campaign.ExpiresAt);
+        Assert.Equal(0m, campaign.TelegramBudgetStars);
+        Assert.Equal(0m, campaign.TelegramReservedStars);
+        Assert.Equal(true, await SqlAsync("""
+            SELECT next_request_at = limited_until AND limited_until > clock_timestamp() + interval '35 hours'
+               AND consecutive_failures = 0 AND probe_id IS NULL
+            FROM telegram_bot_quotas WHERE bot_id = 123
+            """));
+    }
 
     private async Task<object?> SqlAsync(string sql, string? connectionString = null)
     {

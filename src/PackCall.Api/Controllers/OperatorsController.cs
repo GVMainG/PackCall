@@ -15,5 +15,5 @@ public sealed class OperatorsController(IOperatorCatalog catalog) : ControllerBa
     [ProducesResponseType<IReadOnlyList<OperatorResponse>>(StatusCodes.Status200OK)]
     public ActionResult<IReadOnlyList<OperatorResponse>> GetOperators() =>
         Ok(catalog.Routes.Where(route => route.Enabled)
-            .Select(route => new OperatorResponse(route.Channel, route.Name)).ToArray());
+            .Select(route => new OperatorResponse(route.Channel, route.Name) { Broadcast = route.Broadcast }).ToArray());
 }

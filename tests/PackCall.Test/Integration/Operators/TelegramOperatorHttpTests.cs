@@ -95,9 +95,8 @@ public class TelegramOperatorHttpTests
     }
 
     [Theory]
-    [InlineData(429, """{"ok":false,"error_code":429}""", "TestOperatorProtocol")]
-    [InlineData(429, """{"ok":false,"error_code":429,"parameters":{"retry_after":-1}}""", "TestOperatorProtocol")]
     [InlineData(429, """{"ok":true,"error_code":429,"parameters":{"retry_after":2}}""", "TestOperatorProtocol")]
+    [InlineData(429, """{"ok":false,"error_code":500}""", "TestOperatorProtocol")]
     [InlineData(500, SuccessBody, "TestOperatorService")]
     [InlineData(201, SuccessBody, "TestOperatorProtocol")]
     [InlineData(400, """{"ok":false,"error_code":403}""", "TestOperatorProtocol")]
@@ -130,6 +129,53 @@ public class TelegramOperatorHttpTests
         Assert.Equal(code, error.Message);
         Assert.Null(error.InnerException);
         Assert.Equal(1, Volatile.Read(ref calls));
+    }
+
+    [Fact]
+    public async Task RateLimitUsesHttpDateWhenBodyDelayIsMissing()
+    {
+        var date = DateTimeOffset.UtcNow.AddMinutes(2);
+        await using var server = await OperatorServer.Start(context =>
+        {
+            context.Response.StatusCode = 429;
+            context.Response.Headers.RetryAfter = date.ToString("R");
+            return context.Response.WriteAsync("""{"ok":false,"error_code":429}""");
+        });
+        var quota = Quota();
+        A.CallTo(() => quota.PauseAsync(A<TimeSpan>._, A<CancellationToken>._)).Returns(Task.CompletedTask);
+        using var sender = Sender(server.Url, quota);
+        var result = await sender.SendAsync(Request, default);
+        Assert.False(result.MissingRetryAfter);
+        Assert.InRange(result.RetryAfter!.Value, TimeSpan.FromSeconds(110), TimeSpan.FromMinutes(2));
+    }
+
+    [Theory]
+    [InlineData(null, 0, 60, true)]
+    [InlineData("invalid", -1, 60, true)]
+    [InlineData("0", -1, 60, true)]
+    [InlineData("129600", -1, 129600, false)]
+    [InlineData("2", 129600, 129600, false)]
+    public async Task ConfirmedRateLimitPrefersBodyThenHeaderThenDefault(string? header, int bodySeconds,
+        int expectedSeconds, bool missingRetryAfter)
+    {
+        await using var server = await OperatorServer.Start(context =>
+        {
+            context.Response.StatusCode = 429;
+            if (header is not null)
+                context.Response.Headers.RetryAfter = header;
+            return context.Response.WriteAsJsonAsync(new { ok = false, error_code = 429, parameters = new { retry_after = bodySeconds } });
+        });
+        var quota = Quota();
+        var expected = TimeSpan.FromSeconds(expectedSeconds);
+        var pause = A.CallTo(() => quota.PauseAsync(expected, A<CancellationToken>._));
+        pause.Returns(Task.CompletedTask);
+        using var sender = Sender(server.Url, quota);
+
+        var result = await sender.SendAsync(Request, default);
+        Assert.Equal(expected, result.RetryAfter);
+        Assert.Equal(missingRetryAfter, result.MissingRetryAfter);
+        Assert.True(result.ReleaseCapture);
+        pause.MustHaveHappenedOnceExactly();
     }
 
     [Fact]

@@ -7,4 +7,6 @@ public interface ITelegramQuota
     Task WaitForPermitAsync(CancellationToken ct);
     /// <summary>Приостанавливает квоту бота на время retryAfter после ограничения частоты.</summary>
     Task PauseAsync(TimeSpan retryAfter, CancellationToken ct);
+    Task<bool> TryReserveStarsAsync(Guid campaignId, CancellationToken ct) => Task.FromResult(false);
+    Task RefundStarsAsync(Guid campaignId, CancellationToken ct) => Task.CompletedTask;
 }

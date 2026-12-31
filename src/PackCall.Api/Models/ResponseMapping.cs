@@ -11,7 +11,11 @@ internal static class ResponseMapping
         campaign.Id, campaign.Name, campaign.MessageText, campaign.Status,
         ToOffset(campaign.CreatedAt), ToOffset(campaign.UpdatedAt),
         ToOffset(campaign.StartedAt), ToOffset(campaign.CompletedAt), ToOffset(campaign.ExpiresAt),
-        campaign.ParentCampaignId, campaign.RootCampaignId);
+        campaign.ParentCampaignId, campaign.RootCampaignId)
+    {
+        TelegramBudgetStars = campaign.TelegramBudgetStars,
+        TelegramReservedStars = campaign.TelegramReservedStars
+    };
 
     /// <summary>Преобразует доставку в модель ответа API.</summary>
     public static DeliveryResponse ToResponse(this Delivery delivery) => new(

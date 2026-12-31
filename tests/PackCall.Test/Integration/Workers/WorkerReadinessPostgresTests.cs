@@ -65,60 +65,73 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
         await StopQuietlyAsync(host);
     }
 
-    [PostgresFact]
-    public async Task PendingThenFailingGetMeLeavesDeliveryWaitingWithoutCaptureOrRecovery()
+    [PostgresTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TelegramReadinessDoesNotBlockEmailOrRecovery(bool rejected)
     {
-        await PrepareSchemaGateAsync("prod");
-        var deliveryId = await SeedTelegramDeliveryAsync("99999");
-        var beforeDelivery = await ReadDelivery(deliveryId);
-        var beforeJournal = await Journal(deliveryId);
+        await PrepareSchemaGateAsync("test");
+        var telegramId = await SeedTelegramDeliveryAsync("99999");
+        var emailId = await DeliveryIdAsync(await CreateStartedCampaignAsync());
+        await using (var db = await _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE deliveries SET delivery_status = {(int)DeliveryStatus.InProgress}, worker_id = 'stopped-worker',
+                    lock_expires_at = clock_timestamp() - interval '1 second'
+                WHERE id = {emailId}
+                """);
+
         var probe = new ReadinessProbe();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var getMeCalls = 0;
+        var sendCalls = 0;
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            Interlocked.Increment(ref sendCalls);
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":1,"chat":{"id":99999}}}""");
+        });
         IOperatorModule[] modules =
         [
+            new PackCall.Operators.Email.EmailMockAgnostic.EmailMockAgnosticModule(),
             new TelegramBotModule(async (_, ct) =>
             {
-                Interlocked.Increment(ref getMeCalls);
-                probe.Record("getme-enter");
+                if (Interlocked.Increment(ref getMeCalls) > 1)
+                    return 777L;
                 entered.TrySetResult();
                 await release.Task.WaitAsync(ct);
-                probe.Record("getme-fail");
-                throw new PackCallConfigurationException("TelegramGetMeFailed");
+                throw new PackCallConfigurationException(rejected
+                    ? TelegramSender.TokenRejected
+                    : "TelegramGetMeFailed");
             })
         ];
-        using var host = await BuildHostAsync(ProdTelegramConfig(), PackCallEnvironment.Prod, modules,
-            afterOperators: services =>
-                services.AddKeyedSingleton<IWorkerOperatorInitializer>(TelegramKey, new ReadyObserver(probe)),
-            configureServices: services =>
-            {
-                services.AddSingleton<ISendQuotaStore>(new RecordingQuotaStore());
-                AddProbe(services, probe);
-            });
+        var configuration = Config(PackCallEnvironment.Test, ("Operators:EmailMockAgnostic:Enabled", "true"),
+            ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_API_BASE_URL", server.Url.ToString()));
+        using var host = await BuildHostAsync(configuration, PackCallEnvironment.Test, modules,
+            configureServices: services => AddProbe(services, probe));
 
-        var start = host.StartAsync();
+        await host.StartAsync().WaitAsync(Timeout);
         await entered.Task.WaitAsync(Timeout);
-        await Task.Delay(200);
-        Assert.Equal(0, probe.Count("pair-ready"));
-        Assert.Equal(0, probe.Count("capture-enter"));
-        Assert.Equal(0, probe.Count("recovery"));
-        Assert.Equal(DeliveryStatus.Waiting, beforeDelivery.DeliveryStatus);
-        Assert.Null(beforeDelivery.WorkerId);
-        Assert.Equal(Snapshot(beforeDelivery), Snapshot(await ReadDelivery(deliveryId)));
-        Assert.Equal(beforeJournal, await Journal(deliveryId));
-
+        await WaitUntilAsync(async () => await DeliveryStatusAsync(emailId) == DeliveryStatus.Sent, Timeout);
+        Assert.True(probe.Count("recovery") > 0);
+        Assert.Equal(DeliveryStatus.Waiting, await DeliveryStatusAsync(telegramId));
+        Assert.Equal(0, Volatile.Read(ref sendCalls));
         release.TrySetResult();
-        var error = await Assert.ThrowsAsync<PackCallConfigurationException>(() => start.WaitAsync(Timeout));
 
-        Assert.Equal("TelegramGetMeFailed", error.Message);
-        Assert.Null(error.InnerException);
-        Assert.Equal(1, Volatile.Read(ref getMeCalls));
-        Assert.Equal(0, probe.Count("pair-ready"));
-        Assert.Equal(0, probe.Count("capture-enter"));
-        Assert.Equal(0, probe.Count("recovery"));
-        Assert.Equal(Snapshot(beforeDelivery), Snapshot(await ReadDelivery(deliveryId)));
-        Assert.Equal(beforeJournal, await Journal(deliveryId));
+        if (rejected)
+        {
+            var readiness = host.Services.GetServices<IHostedService>().OfType<WorkerReadinessGate>().Single();
+            await readiness.ExecuteTask!.WaitAsync(Timeout);
+            Assert.Equal(1, Volatile.Read(ref getMeCalls));
+            Assert.Equal(DeliveryStatus.Waiting, await DeliveryStatusAsync(telegramId));
+            Assert.Equal(0, Volatile.Read(ref sendCalls));
+        }
+        else
+        {
+            await WaitUntilAsync(async () => await DeliveryStatusAsync(telegramId) == DeliveryStatus.Sent, Timeout);
+            Assert.Equal(2, Volatile.Read(ref getMeCalls));
+            Assert.Equal(1, Volatile.Read(ref sendCalls));
+        }
         await StopQuietlyAsync(host);
     }
 
@@ -157,15 +170,14 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
                 AddProbe(services, probe);
             });
 
-        var start = host.StartAsync();
+        await host.StartAsync().WaitAsync(Timeout);
         await entered.Task.WaitAsync(Timeout);
-        await Task.Delay(200);
+        await WaitUntilAsync(() => Task.FromResult(probe.Count("recovery") > 0), Timeout);
         Assert.Equal(0, probe.Count("pair-ready"));
-        Assert.Equal(0, probe.Count("capture-enter"));
-        Assert.Equal(0, probe.Count("recovery"));
+        Assert.Equal(0, probe.Count("capture"));
         Assert.Equal(DeliveryStatus.Waiting, await DeliveryStatusAsync(deliveryId));
         release.TrySetResult();
-        await start.WaitAsync(Timeout);
+        await WaitUntilAsync(() => Task.FromResult(probe.Count("pair-ready") == 1), Timeout);
 
         Assert.Equal(1, Volatile.Read(ref getMeCalls));
         Assert.True(probe.IndexOf("schema-ready") >= 0);
