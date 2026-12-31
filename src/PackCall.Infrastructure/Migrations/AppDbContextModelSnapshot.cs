@@ -96,6 +96,20 @@ namespace PackCall.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("status");
 
+                    b.Property<decimal>("TelegramBudgetStars")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(16, 1)
+                        .HasColumnType("numeric(16,1)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("telegram_budget_stars");
+
+                    b.Property<decimal>("TelegramReservedStars")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(16, 1)
+                        .HasColumnType("numeric(16,1)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("telegram_reserved_stars");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -116,7 +130,10 @@ namespace PackCall.Infrastructure.Migrations
                     b.HasIndex("Status")
                         .HasDatabaseName("ix_campaigns_status");
 
-                    b.ToTable("campaigns", (string)null);
+                    b.ToTable("campaigns", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_campaigns_telegram_budget", "telegram_reserved_stars >= 0 AND telegram_reserved_stars <= telegram_budget_stars");
+                        });
                 });
 
             modelBuilder.Entity("PackCall.Core.Entities.CampaignChannel", b =>
@@ -454,8 +471,35 @@ namespace PackCall.Infrastructure.Migrations
                     b.Property<long>("bot_id")
                         .HasColumnType("bigint");
 
+                    b.Property<DateTime?>("circuit_open_until")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("circuit_step")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<int>("consecutive_failures")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<DateTime?>("limited_until")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("missing_retry_after")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<DateTime>("next_request_at")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("probe_expires_at")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("probe_id")
+                        .HasColumnType("uuid");
 
                     b.HasKey("bot_id");
 

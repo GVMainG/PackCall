@@ -107,6 +107,12 @@ public sealed class DeliveryRepository(
                       AND delivery.address_snapshot IS NOT NULL
                       AND btrim(delivery.address_snapshot, U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') <> ''
                       AND (delivery.next_attempt_at IS NULL OR delivery.next_attempt_at <= clock_timestamp())
+                      AND NOT EXISTS (
+                          SELECT 1 FROM operator_route_quotas AS route
+                          JOIN telegram_bot_quotas AS quota ON quota.bot_id = route.quota_id
+                          WHERE route.channel = delivery.channel
+                            AND (route.operator = delivery.operator OR delivery.operator IS NULL)
+                            AND greatest(quota.limited_until, quota.circuit_open_until, quota.probe_expires_at) > statement_timestamp())
                     ORDER BY delivery.id
                     LIMIT {{batchSize}}
                     FOR UPDATE OF delivery SKIP LOCKED
@@ -203,6 +209,28 @@ public sealed class DeliveryRepository(
             FROM due WHERE deliveries.id = due.id AND due.lock_expires_at > due.now
             """, ct);
         return updated == 1;
+    }
+
+    public async Task<Delivery?> RescheduleCapturedAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt,
+        TimeSpan retryAfter, bool attempted, CancellationToken ct)
+    {
+        var rows = await dbContext.Deliveries.FromSqlInterpolated($"""
+            WITH locked AS MATERIALIZED (
+                SELECT id, lock_expires_at FROM deliveries
+                WHERE id = {deliveryId} AND delivery_status = {(int)DeliveryStatus.InProgress}
+                  AND worker_id = {workerId} AND lock_expires_at = {lockExpiresAt}
+                FOR UPDATE
+            ), due AS MATERIALIZED (
+                SELECT locked.*, clock_timestamp() AS now FROM locked
+            )
+            UPDATE deliveries SET delivery_status = {(int)DeliveryStatus.Waiting},
+                worker_id = NULL, lock_expires_at = NULL, next_attempt_at = due.now + {retryAfter},
+                outcome_count = outcome_count + {Convert.ToInt32(attempted)}, transition_count = transition_count + 1,
+                updated_at = due.now, last_progress_at = CASE WHEN {attempted} THEN due.now ELSE last_progress_at END
+            FROM due WHERE deliveries.id = due.id AND due.lock_expires_at > due.now
+            RETURNING deliveries.*
+            """).AsNoTracking().ToListAsync(ct);
+        return rows.SingleOrDefault();
     }
 
     /// <inheritdoc/>

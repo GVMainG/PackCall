@@ -29,6 +29,13 @@ namespace PackCall.Infrastructure
                 entity.ToTable("telegram_bot_quotas");
                 entity.IndexerProperty<long>("bot_id").ValueGeneratedNever();
                 entity.IndexerProperty<DateTime>("next_request_at");
+                entity.IndexerProperty<DateTime?>("limited_until");
+                entity.IndexerProperty<int>("consecutive_failures").HasDefaultValue(0);
+                entity.IndexerProperty<int>("circuit_step").HasDefaultValue(0);
+                entity.IndexerProperty<DateTime?>("circuit_open_until");
+                entity.IndexerProperty<Guid?>("probe_id");
+                entity.IndexerProperty<DateTime?>("probe_expires_at");
+                entity.IndexerProperty<bool>("missing_retry_after").HasDefaultValue(false);
                 entity.HasKey("bot_id");
             });
 
@@ -63,7 +70,8 @@ namespace PackCall.Infrastructure
             // Сопоставление кампании с таблицей
             modelBuilder.Entity<Campaign>(entity =>
             {
-                entity.ToTable("campaigns");
+                entity.ToTable("campaigns", table => table.HasCheckConstraint("ck_campaigns_telegram_budget",
+                    "telegram_reserved_stars >= 0 AND telegram_reserved_stars <= telegram_budget_stars"));
                 entity.HasKey(e => e.Id).HasName("pk_campaigns_id");
                 entity.Property(e => e.Id).HasColumnName("id");
                 entity.Property(e => e.Name).HasColumnName("name").HasMaxLength(255);
@@ -79,6 +87,8 @@ namespace PackCall.Infrastructure
                 entity.HasOne<Campaign>().WithMany().HasForeignKey(e => e.ParentCampaignId).OnDelete(DeleteBehavior.Restrict);
                 entity.Property(e => e.IdempotencyKey).HasColumnName("idempotency_key").HasMaxLength(255);
                 entity.Property(e => e.IdempotencyFingerprint).HasColumnName("idempotency_fingerprint").HasMaxLength(64);
+                entity.Property(e => e.TelegramBudgetStars).HasColumnName("telegram_budget_stars").HasPrecision(16, 1).HasDefaultValue(0m);
+                entity.Property(e => e.TelegramReservedStars).HasColumnName("telegram_reserved_stars").HasPrecision(16, 1).HasDefaultValue(0m);
                 entity.HasIndex(e => e.Status).HasDatabaseName("ix_campaigns_status");
                 // Ключ живёт только пока существует кампания; удаление освобождает ключ.
                 entity.HasIndex(e => e.IdempotencyKey).IsUnique().HasDatabaseName("ix_campaigns_idempotency_key")

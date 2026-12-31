@@ -37,13 +37,15 @@ public sealed class CampaignService(
     /// <inheritdoc/>
     public async Task<Campaign> CreateCampaignAsync(string name, string messageText,
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct,
-        IReadOnlyList<(string Channel, string Name)>? operators = null, string? idempotencyKey = null)
+        IReadOnlyList<(string Channel, string Name)>? operators = null, string? idempotencyKey = null,
+        decimal telegramBudgetStars = 0)
     {
         var (contacts, channelSnapshot, selectedOperators) = ValidateSelection(contactIds, channels, operators, ct);
         ValidateMessage(messageText, channelSnapshot);
-        (string Current, string Legacy)? fingerprint = idempotencyKey is null
+        ValidateTelegramBudget(telegramBudgetStars, channelSnapshot);
+        (string Current, string? Legacy)? fingerprint = idempotencyKey is null
             ? null
-            : RequestFingerprints(name, messageText, contacts, channelSnapshot, selectedOperators);
+            : RequestFingerprints(name, messageText, contacts, channelSnapshot, selectedOperators, telegramBudgetStars);
         if (idempotencyKey is not null)
         {
             var replay = await campaignRepository.GetByIdempotencyKeyAsync(idempotencyKey, ct);
@@ -51,7 +53,7 @@ public sealed class CampaignService(
                 return ReplayOrConflict(replay, fingerprint!.Value);
         }
 
-        var campaign = CreateFormingCampaign(name, messageText);
+        var campaign = CreateFormingCampaign(name, messageText, telegramBudgetStars);
         if (idempotencyKey is not null)
             campaign.AttachIdempotency(idempotencyKey, fingerprint!.Value.Current);
         try
@@ -95,7 +97,7 @@ public sealed class CampaignService(
     }
 
     /// <summary>Возвращает прежнюю кампанию при совпадении отпечатка запроса; иначе бросает конфликт ключа.</summary>
-    private static Campaign ReplayOrConflict(Campaign existing, (string Current, string Legacy) fingerprint) =>
+    private static Campaign ReplayOrConflict(Campaign existing, (string Current, string? Legacy) fingerprint) =>
         existing.IdempotencyFingerprint is { } stored && (stored == fingerprint.Current || stored == fingerprint.Legacy)
             ? existing
             : throw new CampaignIdempotencyConflictException();
@@ -106,19 +108,22 @@ public sealed class CampaignService(
     /// Legacy-отпечаток сохраняет воспроизведение ключей, записанных до beta.3.1; для них коллизию
     /// полей различить нельзя, поэтому он применяется только к совпадению и не записывается в новые кампании.
     /// </remarks>
-    private static (string Current, string Legacy) RequestFingerprints(string name, string messageText, Guid[]? contacts,
-        List<string> channels, Dictionary<string, string>? operators)
+    private static (string Current, string? Legacy) RequestFingerprints(string name, string messageText, Guid[]? contacts,
+        List<string> channels, Dictionary<string, string>? operators, decimal telegramBudgetStars)
     {
         var orderedOperators = (operators ?? []).OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => new[] { pair.Key, pair.Value }).ToArray();
-        var canonical = JsonSerializer.Serialize(new object?[]
-        {
+        object?[] fields =
+        [
             name,
             messageText,
             contacts?.Order().ToArray(),
             channels.Order(StringComparer.Ordinal).ToArray(),
             orderedOperators
-        });
+        ];
+        if (telegramBudgetStars > 0)
+            return (Hash(JsonSerializer.Serialize<object?[]>([.. fields, (long)(telegramBudgetStars * 10)])), null);
+        var canonical = JsonSerializer.Serialize(fields);
         var legacy = string.Join('\n',
             name,
             messageText,
@@ -226,9 +231,9 @@ public sealed class CampaignService(
         deliveryRepository.FormDeliveriesFromSnapshotAsync(campaignId, ct);
 
     /// <summary>Создаёт кампанию и переводит её в статус Forming.</summary>
-    private static Campaign CreateFormingCampaign(string name, string messageText)
+    private static Campaign CreateFormingCampaign(string name, string messageText, decimal telegramBudgetStars = 0)
     {
-        var campaign = Campaign.Create(name, messageText);
+        var campaign = Campaign.Create(name, messageText, telegramBudgetStars);
         campaign.StatusFromDraftToForming();
         return campaign;
     }
@@ -250,15 +255,16 @@ public sealed class CampaignService(
     }
 
     public async Task<Campaign> CreateRetryAsync(Guid parentId, IReadOnlyList<DeliveryStatus> statuses,
-        IReadOnlyList<(string Channel, string Name)> operators, CancellationToken ct)
+        IReadOnlyList<(string Channel, string Name)> operators, CancellationToken ct, decimal telegramBudgetStars = 0)
     {
         if (statuses.Count == 0 || statuses.Any(status => status is not (DeliveryStatus.Failed or DeliveryStatus.Unknown)))
             throw new ArgumentException("Выберите Failed, Unknown или обе категории.", nameof(statuses));
 
         var pinned = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (operators.Count > 0)
+        if (operators.Count > 0 || telegramBudgetStars != 0)
         {
             var channels = await campaignRepository.GetChannelsAsync(parentId, ct);
+            ValidateTelegramBudget(telegramBudgetStars, channels);
             foreach (var (channel, name) in operators)
             {
                 if (!catalog.Routes.Any(route => route.Channel == channel && route.Name == name) ||
@@ -267,7 +273,15 @@ public sealed class CampaignService(
             }
         }
 
-        return await campaignRepository.CreateRetryAsync(parentId, statuses, pinned, ct);
+        return await campaignRepository.CreateRetryAsync(parentId, statuses, pinned, ct, telegramBudgetStars);
+    }
+
+    private static void ValidateTelegramBudget(decimal telegramBudgetStars, IReadOnlyList<string> channels)
+    {
+        if (!Campaign.IsValidTelegramBudget(telegramBudgetStars) ||
+            telegramBudgetStars > 0 && !channels.Contains(ContactChannel.Telegram, StringComparer.Ordinal))
+            throw new ArgumentException("Для Telegram укажите неотрицательный бюджет Stars с точностью до 0,1.",
+                nameof(telegramBudgetStars));
     }
 
     /// <inheritdoc/>

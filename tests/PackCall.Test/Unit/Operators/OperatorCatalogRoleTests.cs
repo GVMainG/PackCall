@@ -98,7 +98,7 @@ public sealed class OperatorCatalogRoleTests
             new("email", "EmailMockAgnostic", true),
             new("email", "EmailMockAgnosticHttp", true),
             new("email", "Preview", false),
-            new("telegram", "telegram-bot", true, true)
+            new("telegram", "telegram-bot", true, true) { Broadcast = new("free", 30) }
         ];
         var apiRoutes = api.GetRequiredService<IOperatorCatalog>().Routes;
         var workerRoutes = worker.GetRequiredService<IOperatorCatalog>().Routes;
@@ -382,7 +382,7 @@ public sealed class OperatorCatalogRoleTests
         [
             new("email", "EmailMockAgnostic", true),
             new("email", "EmailMockAgnosticHttp", true),
-            new("telegram", "telegram-bot", true, true)
+            new("telegram", "telegram-bot", true, true) { Broadcast = new("free", 30) }
         ];
         Assert.Equal(expectedRoutes, api.GetRequiredService<IOperatorCatalog>().Routes);
         Assert.Equal(new[] { LocalKey, HttpKey, TelegramKey }, api.GetRequiredService<ConfiguredOperators>().Keys);
@@ -413,7 +413,7 @@ public sealed class OperatorCatalogRoleTests
         [
             new("email", "EmailMockAgnostic", false),
             new("email", "EmailMockAgnosticHttp", false),
-            new("telegram", "telegram-bot", true, true)
+            new("telegram", "telegram-bot", true, true) { Broadcast = new("free", 30) }
         ];
         Assert.Equal(expectedRoutes, api.GetRequiredService<IOperatorCatalog>().Routes);
         AssertNoSenderDescriptors(apiServices);

@@ -9,8 +9,10 @@ from threading import Lock
 
 
 SEND_PATH = "/botpackcall-fake/sendMessage"
+GET_ME_PATH = "/botpackcall-fake/getMe"
 RATE_LIMITED, RATE_LIMITED_NO_DELAY, SLOW_REPLY, LOST_REPLY = range(900001, 900005)
 RATE_LIMITED_ONCE = 900005
+RECOVERY_PROBE = 900006
 
 
 class Quotas:
@@ -23,6 +25,14 @@ class Quotas:
         self.message_id = 0
         self.tenths_of_stars = 0
         self.retry_after_at = None
+        self.recovery_probe_started = False
+
+    def hold_first_recovery_probe(self):
+        with self.lock:
+            if self.recovery_probe_started:
+                return False
+            self.recovery_probe_started = True
+            return True
 
     def accept(self, chat_id, paid):
         with self.lock:
@@ -84,6 +94,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, error(404))
 
     def do_POST(self):
+        if self.path == GET_ME_PATH:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.reply(200, {"ok": True, "result": {"id": 1, "is_bot": True}})
+            return
         if self.path != SEND_PATH:
             self.reply(404, error(404))
             return
@@ -106,6 +120,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if chat_id in (RATE_LIMITED, RATE_LIMITED_NO_DELAY):
             self.reply(429, error(429, 2 if chat_id == RATE_LIMITED else None))
+            return
+        if chat_id == RECOVERY_PROBE and quotas.hold_first_recovery_probe():
+            print("TelegramRecoveryProbeStarted", flush=True)
+            time.sleep(8)
+            self.close_connection = True
             return
 
         status, body = quotas.accept(chat_id, paid)

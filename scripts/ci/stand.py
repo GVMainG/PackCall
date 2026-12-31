@@ -242,7 +242,7 @@ def main():
         compose("exec", "-T", "packcall.test-email-operator", "python", "-c", probe, timeout=10)
         report["checks"]["operator_egress_denied"] = "passed"
 
-        contact = http(api + "contacts", {"channels": [{"channel": "telegram", "address": "900005"}]})
+        contact = http(api + "contacts", {"channels": [{"channel": "telegram", "address": "900006"}]})
         campaign = http(api + "campaigns", {
             "name": "CI recovery", "messageText": "Synthetic recovery", "selection": "contactIds",
             "contactIds": [contact["id"]], "channels": ["telegram"],
@@ -250,13 +250,16 @@ def main():
         })
         cid = str(UUID(campaign["id"]))
         http(api + f"campaigns/{cid}/start", {})
+        wait_for(lambda: "TelegramRecoveryProbeStarted" in compose(
+            "logs", "--no-color", "packcall.test-telegram"
+        ), "Telegram emulator received the first recovery request")
         worker = wait_for(lambda: sql(
-            f"SELECT worker_id FROM deliveries WHERE campaign_id = '{cid}' AND delivery_status = 1;"
-        ), "Worker captured a delivery")
+            f"SELECT worker_id FROM deliveries WHERE campaign_id = '{cid}' AND delivery_status = 1 AND attempt_count = 1;"
+        ), "Worker owns the started attempt")
         compose("kill", "-s", "SIGKILL", "packcall.worker")
         compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "packcall.worker")
         wait_for(lambda: http(api + f"campaigns/{cid}")["campaign"]["status"] == "Completed",
-                 "Worker recovered the campaign", timeout=45)
+                 "Worker recovered the campaign", timeout=75)
         terminal = sql(
             f"SELECT j.worker_id FROM delivery_status_journal j JOIN deliveries d ON d.id = j.delivery_id "
             f"WHERE d.campaign_id = '{cid}' AND j.new_status = 2;"

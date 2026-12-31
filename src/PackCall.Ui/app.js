@@ -67,7 +67,7 @@
         dialog: { title: '', lines: [], confirmLabel: '', danger: false, busy: false, action: null },
         campaigns: emptyList(),
         card: { data: null, loading: false, loaded: false, error: null, notFound: false },
-        retry: { open: false, failed: true, unknown: false, operators: {}, busy: false },
+        retry: { open: false, failed: true, unknown: false, operators: {}, busy: false, telegramBudgetStars: '' },
         contacts: Object.assign(emptyList(), { search: '', channel: '' }),
         channels: { list: [], loading: false, loaded: false, error: null },
         operatorCatalog: { list: [], loading: false, loaded: false, error: null },
@@ -177,7 +177,7 @@
           case 'campaigns': this.loadCampaigns(); break;
           case 'campaign':
             this.card.data = null; this.card.loaded = false; this.card.error = null; this.card.notFound = false;
-            this.retry = { open: false, failed: true, unknown: false, operators: {}, busy: false };
+            this.retry = { open: false, failed: true, unknown: false, operators: {}, busy: false, telegramBudgetStars: '' };
             if (this.draft.conflictId !== route.id) this.draft.conflictText = null;
             this.loadCard(route.id);
             break;
@@ -293,12 +293,22 @@
         this.operatorCatalog.loading = false;
         // При ошибке прежний список сохраняется: каталог не подменяется пустым (M5).
         if (r.ok && Array.isArray(r.data)) {
-          this.operatorCatalog.list = r.data.map(p => ({ channel: String(p.channel), name: String(p.name) }));
+          this.operatorCatalog.list = r.data.map(p => ({ channel: String(p.channel), name: String(p.name), broadcast: p.broadcast }));
           this.operatorCatalog.loaded = true;
         } else this.operatorCatalog.error = Api.readErrorText(r);
       },
       operatorOptions(key) {
         return this.operatorCatalog.list.filter(p => p.channel === key).map(p => p.name);
+      },
+      operatorLabel(channel, name) {
+        const broadcast = this.operatorCatalog.list.find(p => p.channel === channel && p.name === name)?.broadcast;
+        if (!broadcast) return name;
+        const mode = broadcast.mode === 'paid' ? 'платный' : 'бесплатный';
+        return name + ' · ' + mode + ' · до ' + broadcast.messagesPerSecond + ' сообщ./с';
+      },
+      telegramPaid(name) {
+        return this.operatorCatalog.list.some(p => p.channel === 'telegram'
+          && (!name || p.name === name) && p.broadcast?.mode === 'paid');
       },
       resetContactForm() {
         this.contactForm = {
@@ -447,6 +457,7 @@
         this.draft = {
           ready: false, loading: false, error: null, notFound: false, busy: false,
           name: '', messageText: '', original: null, isRetry: false, channels: [], operators: {}, operatorsOpen: false,
+          telegramBudgetStars: '',
           selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
         };
         this.picker = Object.assign(emptyList(), { pageSize: this.picker.pageSize, search: '', channel: '' });
@@ -524,6 +535,9 @@
           .filter(key => String(this.draft.operators[key] || '').trim())
           .map(key => ({ channel: key, name: String(this.draft.operators[key]).trim() }));
         if (operators.length > 0) body.operators = operators;
+        if (this.draft.channels.includes('telegram') && this.telegramPaid(this.draft.operators.telegram)) {
+          body.telegramBudgetStars = Number(this.draft.telegramBudgetStars);
+        }
         return this.writeDraft('POST', '/api/campaigns', body);
       },
       async writeDraft(method, path, body) {
@@ -665,7 +679,11 @@
         const operators = Object.entries(state.operators)
           .filter(([, name]) => name).map(([channel, name]) => ({ channel, name }));
         state.busy = true;
-        const result = await Api.post('/api/campaigns/' + id + '/retry', { categories, operators });
+        const body = { categories, operators };
+        if (this.formation.channels.includes('telegram') && this.telegramPaid(state.operators.telegram)) {
+          body.telegramBudgetStars = Number(state.telegramBudgetStars);
+        }
+        const result = await Api.post('/api/campaigns/' + id + '/retry', body);
         state.busy = false;
         if (this.route.id !== id || this.route.view !== 'campaign') return;
         if (result.ok) {
@@ -784,6 +802,10 @@
                   <div><dt>Каналы</dt><dd>{{ formation.channels.length ? formation.channels.join(', ') : 'Нет данных' }}</dd></div>
                   <div><dt>Создано отправок</dt><dd>{{ formation.createdDeliveryCount }}</dd></div>
                   <div><dt>Пропущено пар</dt><dd>{{ formation.skippedDeliveryCount === null ? 'Ещё неизвестно' : formation.skippedDeliveryCount }}</dd></div>
+                  <div v-if="card.data.campaign.telegramBudgetStars > 0">
+                    <dt>Резерв / бюджет Telegram</dt>
+                    <dd>{{ card.data.campaign.telegramReservedStars }} / {{ card.data.campaign.telegramBudgetStars }} Stars</dd>
+                  </div>
                 </dl>
               </section>
             </div>
@@ -837,8 +859,12 @@
                   <label :for="'retry-operator-' + key">Оператор · {{ channelLabel(key) }}</label>
                   <select :id="'retry-operator-' + key" v-model="retry.operators[key]">
                     <option value="">Сохранить маршрут</option>
-                    <option v-for="name in operatorOptions(key)" :key="name" :value="name">{{ name }}</option>
+                    <option v-for="name in operatorOptions(key)" :key="name" :value="name">{{ operatorLabel(key, name) }}</option>
                   </select>
+                </template>
+                <template v-if="formation.channels.includes('telegram') && telegramPaid(retry.operators.telegram)">
+                  <label for="retry-telegram-stars">Бюджет Telegram, Stars</label>
+                  <input id="retry-telegram-stars" type="number" step="0.1" min="0" v-model="retry.telegramBudgetStars">
                 </template>
                 <button type="submit" id="create-retry" :disabled="retry.busy || (!retry.failed && !retry.unknown)">Создать черновик</button>
               </form>
@@ -1007,10 +1033,15 @@
                   <label :for="'operator-' + key">Оператор · {{ channelLabel(key) }}</label>
                   <select :id="'operator-' + key" v-model="draft.operators[key]">
                     <option value="">Авто</option>
-                    <option v-for="name in operatorOptions(key)" :key="name" :value="name">{{ name }}</option>
+                    <option v-for="name in operatorOptions(key)" :key="name" :value="name">{{ operatorLabel(key, name) }}</option>
                   </select>
                 </template>
               </details>
+              <template v-if="draft.channels.includes('telegram') && telegramPaid(draft.operators.telegram)">
+                <label for="telegram-stars">Бюджет Telegram, Stars</label>
+                <input id="telegram-stars" type="number" step="0.1" min="0" v-model="draft.telegramBudgetStars">
+                <p v-if="draftFieldError('telegramBudgetStars')" class="field-error" role="alert">{{ draftFieldError('telegramBudgetStars') }}</p>
+              </template>
               <h2>Контакты</h2>
               <div class="picks">
                 <label class="pick"><input type="radio" name="selection" id="selection-manual" value="manual" v-model="draft.selection"> Выбрать вручную</label>

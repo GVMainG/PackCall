@@ -74,7 +74,8 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             ),
             notices AS (
                 SELECT activity.channel, activity.operator, CASE
-                    WHEN quota_wait OR (ready_at IS NOT NULL AND quota.next_request_at > statement_timestamp()) THEN 'Quota'
+                    WHEN quota_wait OR (ready_at IS NOT NULL AND
+                        greatest(quota.next_request_at, quota.circuit_open_until, quota.probe_expires_at) > statement_timestamp()) THEN 'Quota'
                     WHEN ready_at IS NOT NULL AND
                         greatest(ready_at, progressed_at, {campaign.UpdatedAt}) <= statement_timestamp() - interval '5 minutes'
                     THEN 'Idle'
@@ -167,7 +168,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
     }
 
     public async Task<Campaign> CreateRetryAsync(Guid parentId, IReadOnlyList<DeliveryStatus> statuses,
-        IReadOnlyDictionary<string, string> operators, CancellationToken ct)
+        IReadOnlyDictionary<string, string> operators, CancellationToken ct, decimal telegramBudgetStars = 0)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -187,7 +188,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             ORDER BY root.id FOR NO KEY UPDATE
             """, ct);
 
-        var retry = Campaign.CreateRetry(parent);
+        var retry = Campaign.CreateRetry(parent, telegramBudgetStars);
         db.Campaigns.Add(retry);
         await db.SaveChangesAsync(ct);
         var channels = operators.Keys.ToArray();

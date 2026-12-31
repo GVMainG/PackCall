@@ -117,7 +117,7 @@ public sealed class CatalogOnlyApiPostgresTests : PostgresTestBase
             new("email", "CatalogOnlyProbe", true),
             new("email", "EmailMockAgnostic", true),
             new("email", "EmailMockAgnosticHttp", true),
-            new("telegram", "telegram-bot", true, true)
+            new("telegram", "telegram-bot", true, true) { Broadcast = new("free", 30) }
         ];
         Assert.Equal(expectedRoutes, routes);
         Assert.Equal(new[]

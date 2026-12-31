@@ -16,6 +16,9 @@ x-packcall-prod-environment: &prod-environment
   # и TELEGRAM_BOT_TOKEN только у Worker; пустые секреты останавливают Worker до захвата (валидация приложения).
   Operators__telegram__telegram-bot__Enabled: ${TELEGRAM_ENABLED:-false}
   TELEGRAM_TEST_CHAT_ID: ${TELEGRAM_TEST_CHAT_ID:-}
+  TELEGRAM_BROADCAST_MODE: ${TELEGRAM_BROADCAST_MODE:-free}
+  TELEGRAM_MESSAGES_PER_SECOND: ${TELEGRAM_MESSAGES_PER_SECOND:-}
+  TELEGRAM_CIRCUIT_INTERVALS_SECONDS: ${TELEGRAM_CIRCUIT_INTERVALS_SECONDS:-}
 
 services:
   packcall.api:

@@ -31,6 +31,7 @@ public sealed class DeliveryWorker : BackgroundService
     private readonly CancellationTokenSource _drainCts = new();
     private readonly CancellationTokenSource _callsCts = new();
     private readonly List<Task> _loops = [];
+    private LanePlan? _lanePlan;
 
     public DeliveryWorker(
         IServiceScopeFactory scopeFactory,
@@ -64,11 +65,10 @@ public sealed class DeliveryWorker : BackgroundService
             _workerId, _options.Parallelism, _options.BatchSize);
 
         // Восстановление идёт отдельно, чтобы возврат просроченных доставок не ждал конца отправки пакета.
-        // Готовые группы фиксируются один раз на запуск: каталог, фактическая готовность пар и признак изоляции маршрута.
-        var lanes = BuildLaneGroups();
-        var processing = lanes.Select((groups, lane) => RunLoopAsync(lane, stoppingToken, groups));
+        GetLaneGroups();
+        var processing = Enumerable.Range(0, _options.Parallelism).Select(lane => RunLoopAsync(lane, stoppingToken));
         _loops.AddRange(processing
-            .Append(RunLoopAsync(processingLane: null, stoppingToken, []))
+            .Append(RunLoopAsync(processingLane: null, stoppingToken))
             .Append(RunProbeAsync(stoppingToken)));
         await Task.WhenAll(_loops);
     }
@@ -117,7 +117,26 @@ public sealed class DeliveryWorker : BackgroundService
     }
 
     /// <summary>Строит группы маршрутов по циклам обработки с учётом готовности и изоляции пар.</summary>
-    private IReadOnlyList<IReadOnlySet<OperatorKey>?>[] BuildLaneGroups()
+    private sealed record LanePlan(IReadOnlySet<OperatorKey> Ready, IReadOnlyList<IReadOnlySet<OperatorKey>?>[] Groups);
+
+    private IReadOnlyList<IReadOnlySet<OperatorKey>?>[] GetLaneGroups()
+    {
+        var current = Volatile.Read(ref _lanePlan);
+        if (current is not null && (_catalog is null || _catalog.Routes.All(route =>
+            !route.Enabled || (_operators?.IsReady(new(route.Channel, route.Name)) == true) ==
+            current.Ready.Contains(new(route.Channel, route.Name)))))
+            return current.Groups;
+
+        var ready = _catalog?.Routes.Where(route => route.Enabled)
+            .Select(route => new OperatorKey(route.Channel, route.Name))
+            .Where(key => _operators?.IsReady(key) == true).ToFrozenSet()
+            ?? Array.Empty<OperatorKey>().ToFrozenSet();
+        var plan = new LanePlan(ready, BuildLaneGroups(ready));
+        Volatile.Write(ref _lanePlan, plan);
+        return plan.Groups;
+    }
+
+    private IReadOnlyList<IReadOnlySet<OperatorKey>?>[] BuildLaneGroups(IReadOnlySet<OperatorKey> ready)
     {
         var parallelism = _options.Parallelism;
         // Без каталога и доступности сохраняется legacy-режим: null означает все включённые пары.
@@ -131,14 +150,14 @@ public sealed class DeliveryWorker : BackgroundService
                 .Select(_ => (IReadOnlyList<IReadOnlySet<OperatorKey>?>)[null]).ToArray();
         }
 
-        var ready = _catalog.Routes.Where(route => route.Enabled)
+        var enabled = _catalog.Routes.Where(route => route.Enabled)
             .Select(route => (Key: new OperatorKey(route.Channel, route.Name), route.RequiresIsolation))
-            .Where(route => _operators?.IsReady(route.Key) == true)
+            .Where(route => ready.Contains(route.Key))
             .GroupBy(route => route.Key)
             .Select(group => (group.Key, RequiresIsolation: group.Any(route => route.RequiresIsolation)))
             .ToArray();
-        var shared = ready.Where(route => !route.RequiresIsolation).Select(route => route.Key).ToFrozenSet();
-        var isolated = ready.Where(route => route.RequiresIsolation).Select(route => route.Key)
+        var shared = enabled.Where(route => !route.RequiresIsolation).Select(route => route.Key).ToFrozenSet();
+        var isolated = enabled.Where(route => route.RequiresIsolation).Select(route => route.Key)
             .OrderBy(key => key.Channel, StringComparer.Ordinal)
             .ThenBy(key => key.Name, StringComparer.Ordinal).ToArray();
         var empty = Array.Empty<OperatorKey>().ToFrozenSet();
@@ -182,8 +201,7 @@ public sealed class DeliveryWorker : BackgroundService
     private static IReadOnlySet<OperatorKey> Singleton(OperatorKey key) => new HashSet<OperatorKey> { key };
 
     /// <summary>Выполняет цикл обработки группы маршрутов или цикл восстановления просроченных закреплений.</summary>
-    private async Task RunLoopAsync(int? processingLane, CancellationToken ct,
-        IReadOnlyList<IReadOnlySet<OperatorKey>?> groups)
+    private async Task RunLoopAsync(int? processingLane, CancellationToken ct)
     {
         if (processingLane is null)
         {
@@ -242,6 +260,8 @@ public sealed class DeliveryWorker : BackgroundService
                         continue;
                     }
                     var capturedAny = false;
+                var groups = GetLaneGroups()[laneNumber];
+                cursor %= groups.Count;
                 for (var visited = 0; visited < groups.Count; visited++)
                 {
                     var allowed = groups[cursor];

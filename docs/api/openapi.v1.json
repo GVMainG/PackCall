@@ -1912,6 +1912,22 @@
               "string"
             ],
             "format": "uuid"
+          },
+          "telegramBudgetStars": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "telegramReservedStars": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
           }
         }
       },
@@ -2111,6 +2127,14 @@
             "items": {
               "$ref": "#/components/schemas/CampaignOperatorRequest"
             }
+          },
+          "telegramBudgetStars": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
           }
         }
       },
@@ -2138,6 +2162,14 @@
             "items": {
               "$ref": "#/components/schemas/CampaignOperatorRequest"
             }
+          },
+          "telegramBudgetStars": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
           }
         }
       },
@@ -2473,6 +2505,26 @@
           }
         }
       },
+      "OperatorBroadcastSettings": {
+        "required": [
+          "mode",
+          "messagesPerSecond"
+        ],
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "messagesPerSecond": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
       "OperatorResponse": {
         "required": [
           "channel",
@@ -2485,6 +2537,16 @@
           },
           "name": {
             "type": "string"
+          },
+          "broadcast": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OperatorBroadcastSettings"
+              }
+            ]
           }
         }
       },

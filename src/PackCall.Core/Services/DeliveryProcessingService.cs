@@ -194,6 +194,21 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
 
             if (result.RetryAfter is { } retryAfter)
             {
+                if (result.ReleaseCapture)
+                {
+                    var rescheduled = await _deliveryRepository.RescheduleCapturedAsync(
+                        delivery.Id, workerId, leaseExpiry, retryAfter, attemptNo > 0, persistCt);
+                    outcome = rescheduled is null ? Outcome.StaleResult : Outcome.Deferred;
+                    if (rescheduled is not null)
+                    {
+                        await AppendMeasuredAsync(new StatusChangeEntry(delivery.CampaignId, delivery.Id, previousStatus,
+                            DeliveryStatus.Waiting, workerId, rescheduled.UpdatedAt, "TelegramDeferred",
+                            rescheduled.TransitionCount, AttemptOrNull(attemptNo)), persistCt, Purpose.Recovery);
+                        if (delivery.RootDeliveryId is { } rescheduledRoot)
+                            await CancelSupersededRetriesAsync(rescheduledRoot, persistCt);
+                    }
+                    return;
+                }
                 // Провайдер уже ответил. Сохраняем срок повтора даже при штатной остановке воркера.
                 var deferred = workerId is not null && lockExpiresAt is { } expiresAt
                     && await _deliveryRepository.DeferCapturedAsync(delivery.Id, workerId, expiresAt, retryAfter, persistDeadline.Token);

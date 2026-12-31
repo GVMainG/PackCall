@@ -22,6 +22,9 @@ x-packcall-test-environment: &test-environment
   # Telegram fake: Enabled — true; адрес эмулятора фиксирован, реальный Bot API и токен в test запрещены.
   Operators__telegram__telegram-bot__Enabled: "true"
   TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
+  TELEGRAM_BROADCAST_MODE: ${TELEGRAM_MOCK_PROFILE:-free}
+  TELEGRAM_MESSAGES_PER_SECOND: ${TELEGRAM_MESSAGES_PER_SECOND:-}
+  TELEGRAM_CIRCUIT_INTERVALS_SECONDS: ${TELEGRAM_CIRCUIT_INTERVALS_SECONDS:-}
 
 services:
   packcall.api:
@@ -56,7 +59,7 @@ services:
       packcall.test-email-operator:
         condition: service_healthy
       packcall.test-telegram:
-        condition: service_healthy
+        condition: service_started
     restart: unless-stopped
     stop_grace_period: 40s
 
@@ -105,7 +108,7 @@ services:
     stop_grace_period: 40s
 
   packcall.test-telegram:
-    # Эмулятор Telegram Bot API: только /botpackcall-fake/sendMessage и /healthz, без внешнего маршрута.
+    # Эмулятор Telegram Bot API в закрытой сети.
     image: python:3.12.10-slim
     command: ["python", "-B", "/tests/Emulators/Telegram/emulator.py"]
     environment:

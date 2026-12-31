@@ -9,6 +9,8 @@ public sealed record SendConfirmation(long ChatId, long MessageId);
 public sealed record SendResult(bool IsSuccess, string? Error = null)
 {
     public TimeSpan? RetryAfter { get; private init; }
+    public bool ReleaseCapture { get; private init; }
+    public bool MissingRetryAfter { get; private init; }
 
     /// <summary>Данные прямого подтверждения оператора, если канал их возвращает.</summary>
     public SendConfirmation? Confirmation { get; private init; }
@@ -28,4 +30,7 @@ public sealed record SendResult(bool IsSuccess, string? Error = null)
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(retryAfter, TimeSpan.Zero);
         return new(false) { RetryAfter = retryAfter };
     }
+
+    public static SendResult Reschedule(TimeSpan retryAfter, bool missingRetryAfter = false) =>
+        RateLimited(retryAfter) with { ReleaseCapture = true, MissingRetryAfter = missingRetryAfter };
 }

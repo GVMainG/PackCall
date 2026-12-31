@@ -27,10 +27,11 @@ public interface ICampaignService
     /// <exception cref="CampaignIdempotencyConflictException">Ключ уже использован с другим запросом.</exception>
     Task<Campaign> CreateCampaignAsync(string name, string messageText,
         IReadOnlyList<Guid>? contactIds, IReadOnlyList<string?> channels, CancellationToken ct,
-        IReadOnlyList<(string Channel, string Name)>? operators = null, string? idempotencyKey = null);
+        IReadOnlyList<(string Channel, string Name)>? operators = null, string? idempotencyKey = null,
+        decimal telegramBudgetStars = 0);
 
     Task<Campaign> CreateRetryAsync(Guid parentId, IReadOnlyList<DeliveryStatus> statuses,
-        IReadOnlyList<(string Channel, string Name)> operators, CancellationToken ct);
+        IReadOnlyList<(string Channel, string Name)> operators, CancellationToken ct, decimal telegramBudgetStars = 0);
 
     /// <summary>Изменяет название и сообщение черновика и возвращает сохранённую кампанию.</summary>
     /// <exception cref="KeyNotFoundException">Кампания не найдена.</exception>

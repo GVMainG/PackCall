@@ -39,6 +39,8 @@ public sealed record CreateCampaignRequest : IValidatableObject
     /// </summary>
     public CampaignOperatorRequest[]? Operators { get; init; }
 
+    public decimal TelegramBudgetStars { get; init; }
+
     /// <summary>
     /// Проверяет согласованность режима выборки, каналов и явного выбора операторов, возвращая ошибки валидации.
     /// </summary>
@@ -53,6 +55,10 @@ public sealed record CreateCampaignRequest : IValidatableObject
         var names = ChannelRegistry.Names;
         if (Channels.Any(channel => channel is null || !names.Contains(channel, StringComparer.Ordinal)))
             yield return new($"Допустимые каналы: {FormatNames(names)}.", [nameof(Channels)]);
+        if (!Campaign.IsValidTelegramBudget(TelegramBudgetStars) ||
+            TelegramBudgetStars > 0 && !Channels.Contains(ContactChannel.Telegram, StringComparer.Ordinal))
+            yield return new("Для Telegram укажите неотрицательный бюджет Stars с точностью до 0,1.",
+                [nameof(TelegramBudgetStars)]);
         if (Operators is null)
             yield break;
 
@@ -102,7 +108,10 @@ public sealed record UpdateCampaignRequest
     public string? MessageText { get; init; }
 }
 
-public sealed record CreateCampaignRetryRequest(DeliveryStatus[]? Categories, CampaignOperatorRequest[]? Operators);
+public sealed record CreateCampaignRetryRequest(DeliveryStatus[]? Categories, CampaignOperatorRequest[]? Operators)
+{
+    public decimal TelegramBudgetStars { get; init; }
+}
 
 /// <summary>Кампания.</summary>
 public sealed record CampaignResponse(
@@ -116,7 +125,11 @@ public sealed record CampaignResponse(
     DateTimeOffset? CompletedAt,
     DateTimeOffset? ExpiresAt = null,
     Guid? ParentCampaignId = null,
-    Guid? RootCampaignId = null);
+    Guid? RootCampaignId = null)
+{
+    public decimal TelegramBudgetStars { get; init; }
+    public decimal TelegramReservedStars { get; init; }
+}
 
 /// <summary>Количество доставок кампании по статусам.</summary>
 public sealed record DeliveryStatisticsResponse(

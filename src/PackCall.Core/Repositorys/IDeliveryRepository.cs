@@ -58,6 +58,9 @@ namespace PackCall.Core.Repositorys
         Task<bool> DeferCapturedAsync(
             Guid deliveryId, string workerId, DateTime lockExpiresAt, TimeSpan retryAfter, CancellationToken ct);
 
+        Task<Delivery?> RescheduleCapturedAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt,
+            TimeSpan retryAfter, bool attempted, CancellationToken ct);
+
         /// <summary>
         /// Сохраняет конечный результат только для исходного, ещё действующего закрепления.
         /// Возвращает false при отклонении; ошибки хранения и отмена распространяются вызывающему коду.

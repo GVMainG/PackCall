@@ -22,7 +22,10 @@ internal sealed class OperatorCatalog : IOperatorCatalog
         Routes = routes
             .GroupBy(route => (route.Channel, route.Name))
             .Select(group => new OperatorRoute(group.Key.Channel, group.Key.Name, group.Any(route => route.Enabled),
-                group.Any(route => route.RequiresIsolation)))
+                group.Any(route => route.RequiresIsolation))
+            {
+                Broadcast = group.Select(route => route.Broadcast).FirstOrDefault(settings => settings is not null)
+            })
             .OrderBy(route => route.Channel, StringComparer.Ordinal)
             .ThenBy(route => route.Name, StringComparer.Ordinal)
             .ToArray();
@@ -55,10 +58,10 @@ public static class OperatorCatalogExtensions
     /// зарегистрировавший его модуль.
     /// </remarks>
     public static IServiceCollection AddOperatorRoute(this IServiceCollection services, OperatorKey key, bool enabled,
-        bool legacyChannelKey = false, bool requiresIsolation = false)
+        bool legacyChannelKey = false, bool requiresIsolation = false, OperatorBroadcastSettings? broadcast = null)
     {
         services.TryAddSingleton<IOperatorCatalog, OperatorCatalog>();
-        services.AddSingleton(new OperatorRoute(key.Channel, key.Name, enabled, requiresIsolation));
+        services.AddSingleton(new OperatorRoute(key.Channel, key.Name, enabled, requiresIsolation) { Broadcast = broadcast });
         if (legacyChannelKey)
             services.AddLegacyChannelOwner(key);
         return services;

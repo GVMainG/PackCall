@@ -61,13 +61,15 @@ public sealed class OperatorsApiPostgresTests : PostgresTestBase
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
         var pairs = await response.Content.ReadFromJsonAsync<JsonElement[]>();
         Assert.NotNull(pairs);
-        // Wire-формат: ровно channel/name в camelCase; выключенная пара EmailMockAgnostic не предлагается.
-        Assert.All(pairs, pair => Assert.Equal(2, pair.EnumerateObject().Count()));
         (string Channel, string Name)[] actual =
         [
             .. pairs.Select(pair => (pair.GetProperty("channel").GetString()!, pair.GetProperty("name").GetString()!))
         ];
         Assert.Equal([("email", "EmailMockAgnosticHttp"), ("telegram", "telegram-bot")], actual);
+        Assert.Equal(2, pairs[0].EnumerateObject().Count());
+        var broadcast = pairs[1].GetProperty("broadcast");
+        Assert.Equal("free", broadcast.GetProperty("mode").GetString());
+        Assert.Equal(30, broadcast.GetProperty("messagesPerSecond").GetInt32());
         var routes = app.Services.GetRequiredService<IOperatorCatalog>().Routes;
         Assert.Equal(routes.Where(route => route.Enabled).Select(route => (route.Channel, route.Name)), actual);
         Assert.Contains(routes, route => route is { Channel: "email", Name: "EmailMockAgnostic", Enabled: false });

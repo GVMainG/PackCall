@@ -591,7 +591,7 @@ public sealed class OperatorSettingsIsolationTests
         await using (var api = apiServices.BuildServiceProvider())
         {
             Assert.Equal(new[] { TelegramKey }, api.GetRequiredService<ConfiguredOperators>().Keys);
-            Assert.Equal(new[] { new OperatorRoute("telegram", "telegram-bot", true, true) },
+            Assert.Equal(new[] { new OperatorRoute("telegram", "telegram-bot", true, true) { Broadcast = new("free", 30) } },
                 api.GetRequiredService<IOperatorCatalog>().Routes);
             Assert.Empty(api.GetServices<IMessageSender>());
             Assert.Null(api.GetKeyedService<IMessageSender>(TelegramKey));
