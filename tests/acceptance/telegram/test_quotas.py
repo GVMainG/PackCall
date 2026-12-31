@@ -43,6 +43,11 @@ class TelegramQuotaTests(unittest.TestCase):
         self.now = 1
         self.assertEqual(self.send(100, paid=True), (200, None))
 
+    def test_exactly_one_request_takes_the_recovery_probe(self):
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            held = list(workers.map(lambda _: self.quotas.hold_first_recovery_probe(), range(2)))
+        self.assertCountEqual(held, [True, False])
+
     def test_group_has_a_rolling_minute_limit(self):
         for self.now in range(20):
             self.assertEqual(self.send(-101, paid=True), (200, None))
