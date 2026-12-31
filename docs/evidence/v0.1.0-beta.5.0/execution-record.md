@@ -33,7 +33,7 @@
 
 ## Репетиция восстановления c693d4f
 
-Полный `python scripts/ci/checks.py` из чистой копии завершился успешно. Прошли 1 030 тестов .NET и 231 проверка Python. Собраны четыре образа с меткой SHA. Локальный отчёт находится в `artifacts/ci/issue-138-c693d4f/`.
+Полный `python scripts/ci/checks.py all --output artifacts/ci/issue-138-c693d4f-rerun5` из чистой копии завершился успешно. Прошли 1 030 тестов .NET и 231 проверка Python без пропусков. Собраны четыре образа с меткой SHA. Локальный отчёт находится в `artifacts/ci/issue-138-c693d4f-rerun5/`.
 Приёмка панели на том же SHA прошла все 34 сценария. Отчёт находится в `tests/acceptance/ui/run-20261231-195137/results.json` копии кандидата.
 
 Локальный Compose использовал образы приложения `cd3eaab` и обновлённый эмулятор `c693d4f`. Для адреса `900006` эмулятор подтвердил начало первого вызова. SQL показал открытую попытку с номером 1. После команды `docker compose kill -s SIGKILL packcall.worker` новый Worker завершил кампанию за 45,6 секунды. В журнале зафиксировано одно терминальное событие от нового Worker.
@@ -49,3 +49,10 @@
 - Digest комплекта `sha256:046b06d0be95d3d73971d504d9e277f97f5495b201d0bc645f70b8ea8fe008d8`. [Артефакт кандидата](https://github.com/GVMainG/PackCall/actions/runs/52999365694/artifacts/18344173017)
 - Локальный ZIP `packcall-v0.1.0-beta.5.0.zip` подготовлен командой `python scripts/ci/release.py prepare --commit <SHA кандидата> --tag v0.1.0-beta.5.0 --bundle <артефакт кандидата> --output <каталог выпуска>`. SHA-256 `b9fcf9b27d93a52a8c5f8742bb4d8cddb9ab4f48477f6c286e5253d04d0287c9` совпал с `SHA256SUMS`.
 - На выделенной ВМ прошли установка, смешанная кампания и изоляция исходящей сети. Старый сценарий восстановления остановился на ожидании закрепления. Compose-проект удалён. ВМ вернулась к `packcall-clean` и остановлена. [Отчёт стенда](https://github.com/GVMainG/PackCall/actions/runs/52999365694/attempts/3)
+
+## GitHub и комплект c693d4f
+
+- [Прогон GitHub Actions на test](https://github.com/GVMainG/PackCall/actions/runs/53020129977) завершился успешно. Проверки исходников, публикация комплекта и сверка digest прошли.
+- Изолированный Runner `packcall-isolated-vm105-b5t` подтвердил миграцию и панель, смешанную кампанию `Sent / Sent`, запрет внешнего маршрута и восстановление Worker. Очистка Compose-проекта прошла. Регистрация Runner удалена, ВМ 105 остановлена и возвращена к `packcall-clean`.
+- Digest комплекта: `sha256:1708456477ca229e3d1dc9429505ae9ae95bc2848ad9d39fa19b2143f7019f64`. Отчёт стенда и манифест сохранены в `artifacts/ci/issue-138-c693d4f-test/`.
+- Предварительный допуск `python scripts/ci/release.py promote --commit c693d4f0b355c21a7ed4038cf3259b11ad6ef024 --local-report artifacts/ci/issue-138-c693d4f-rerun5/report.json` подтвердил fast-forward в `master`.
