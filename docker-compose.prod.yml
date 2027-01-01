@@ -47,6 +47,12 @@ services:
       <<: *prod-environment
       # Токен бота получает только Worker; Api токен не читает и getMe не вызывает (ADR 0009).
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_SMTP_HOST: ${TELEGRAM_SMTP_HOST:-}
+      TELEGRAM_SMTP_PORT: ${TELEGRAM_SMTP_PORT:-25}
+      TELEGRAM_SMTP_USE_SSL: ${TELEGRAM_SMTP_USE_SSL:-false}
+      TELEGRAM_SMTP_USERNAME: ${TELEGRAM_SMTP_USERNAME:-}
+      TELEGRAM_SMTP_PASSWORD: ${TELEGRAM_SMTP_PASSWORD:-}
+      TELEGRAM_SMTP_FROM: ${TELEGRAM_SMTP_FROM:-}
     depends_on:
       packcall.migrator:
         condition: service_completed_successfully

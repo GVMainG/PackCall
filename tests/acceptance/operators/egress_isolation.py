@@ -28,6 +28,7 @@ env['PACKCALL_API_PORT'] = '0'
 env['PACKCALL_UI_PORT'] = '0'
 SYNTHETIC_TOKEN = '123:synthetic-egress'
 SYNTHETIC_TEST_TOKEN = '124:synthetic-test-live-egress'
+SYNTHETIC_SMTP_PASSWORD = 'synthetic-smtp-password'
 LOCAL = 'Operators__email__EmailMockAgnostic__'
 HTTP = 'Operators__email__EmailMockAgnosticHttp__'
 TELEGRAM = 'Operators__telegram__telegram-bot__'
@@ -40,8 +41,8 @@ def cmd(args, run_env=None, check=True, timeout=180):
     except sp.TimeoutExpired as e:
         with (RUN/'commands.jsonl').open('a', encoding='utf-8') as f: f.write(json.dumps({'args': args, 'timeout': timeout, 'stdout': str(e.stdout), 'stderr': str(e.stderr)})+'\n')
         raise
-    safe_stdout = r.stdout.replace(SYNTHETIC_TOKEN,'<redacted>').replace(SYNTHETIC_TEST_TOKEN,'<redacted>')
-    safe_stderr = r.stderr.replace(SYNTHETIC_TOKEN,'<redacted>').replace(SYNTHETIC_TEST_TOKEN,'<redacted>')
+    safe_stdout = r.stdout.replace(SYNTHETIC_TOKEN,'<redacted>').replace(SYNTHETIC_TEST_TOKEN,'<redacted>').replace(SYNTHETIC_SMTP_PASSWORD,'<redacted>')
+    safe_stderr = r.stderr.replace(SYNTHETIC_TOKEN,'<redacted>').replace(SYNTHETIC_TEST_TOKEN,'<redacted>').replace(SYNTHETIC_SMTP_PASSWORD,'<redacted>')
     with (RUN/'commands.jsonl').open('a', encoding='utf-8') as f: f.write(json.dumps({'args': args, 'exit': r.returncode, 'stdout': safe_stdout, 'stderr': safe_stderr})+'\n')
     if check and r.returncode: raise RuntimeError(str(args)+': '+r.stderr[-1000:]+r.stdout[-1000:])
     return r
@@ -110,7 +111,9 @@ try:
         assert 'TELEGRAM_BOT_TOKEN' not in values and values['TELEGRAM_API_BASE_URL'] == 'http://packcall.test-telegram:8000'
     live_compose = ['docker','compose',*ENVFILE,'-p',project+'-live','-f','docker-compose.test.yml',
                     '-f','docker-compose.test-live.yml']
-    live_env = dict(env, TELEGRAM_TEST_BOT_TOKEN=SYNTHETIC_TEST_TOKEN)
+    live_env = dict(env, TELEGRAM_TEST_BOT_TOKEN=SYNTHETIC_TEST_TOKEN,
+                    TELEGRAM_SMTP_HOST='smtp.example.test', TELEGRAM_SMTP_FROM='registration@example.test',
+                    TELEGRAM_SMTP_PASSWORD=SYNTHETIC_SMTP_PASSWORD)
     live_config = json.loads(cmd(live_compose+['config','--format','json'], run_env=live_env).stdout)
     for host in ['packcall.api','packcall.worker']:
         values = live_config['services'][host]['environment']
@@ -119,6 +122,9 @@ try:
     assert live_config['services']['packcall.worker']['environment']['TELEGRAM_TEST_BOT_TOKEN'] == SYNTHETIC_TEST_TOKEN
     assert 'TELEGRAM_TEST_BOT_TOKEN' not in live_config['services']['packcall.api']['environment']
     assert 'TELEGRAM_TEST_BOT_TOKEN' not in live_config['services']['packcall.migrator']['environment']
+    assert live_config['services']['packcall.worker']['environment']['TELEGRAM_SMTP_PASSWORD'] == SYNTHETIC_SMTP_PASSWORD
+    for host in ['packcall.api','packcall.migrator']:
+        assert not any(key.startswith('TELEGRAM_SMTP_') for key in live_config['services'][host]['environment'])
     assert set(live_config['services']['packcall.worker']['networks']) == {'default','edge'}
     assert live_config['networks']['default']['internal'] is True
     results['REQ11-merged-config'] = 'passed'

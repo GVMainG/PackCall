@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PackCall.Core.Entities;
+using PackCall.Core.Subscriptions;
 using PackCall.Infrastructure.Journaling;
 
 namespace PackCall.Infrastructure
@@ -14,6 +15,8 @@ namespace PackCall.Infrastructure
         public DbSet<Campaign> Campaigns { get; set; } = null!;
         public DbSet<Contact> Contacts { get; set; } = null!;
         public DbSet<ContactChannel> ContactChannels => Set<ContactChannel>();
+        public DbSet<TelegramRegistrationSession> TelegramRegistrationSessions => Set<TelegramRegistrationSession>();
+        public DbSet<TelegramBotUpdateOffset> TelegramBotUpdateOffsets => Set<TelegramBotUpdateOffset>();
         public DbSet<CampaignContact> CampaignContacts => Set<CampaignContact>();
         public DbSet<CampaignChannel> CampaignChannels => Set<CampaignChannel>();
         public DbSet<Delivery> Deliveries { get; set; } = null!;
@@ -65,6 +68,34 @@ namespace PackCall.Infrastructure
                 entity.IndexerProperty<bool>("pending");
                 entity.IndexerProperty<DateTime>("updated_at").HasColumnType("timestamp with time zone");
                 entity.HasKey("id");
+            });
+
+            modelBuilder.Entity<TelegramRegistrationSession>(entity =>
+            {
+                entity.ToTable("telegram_registration_sessions");
+                entity.HasKey(e => new { e.BotId, e.ChatId }).HasName("pk_telegram_registration_sessions");
+                entity.Property(e => e.Id).HasColumnName("id").ValueGeneratedNever();
+                entity.Property(e => e.BotId).HasColumnName("bot_id").ValueGeneratedNever();
+                entity.Property(e => e.ChatId).HasColumnName("chat_id").ValueGeneratedNever();
+                entity.Property(e => e.Email).HasColumnName("email").HasMaxLength(255);
+                entity.Property(e => e.CodeSalt).HasColumnName("code_salt");
+                entity.Property(e => e.CodeExpiresAt).HasColumnName("code_expires_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.CodeAttempts).HasColumnName("code_attempts").HasDefaultValue(0);
+                entity.Property(e => e.CodeSentAt).HasColumnName("code_sent_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.ContactId).HasColumnName("contact_id");
+                entity.Property(e => e.ConfirmedAt).HasColumnName("confirmed_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone");
+                entity.HasIndex(e => e.ContactId).HasDatabaseName("ix_telegram_registration_sessions_contact");
+            });
+
+            modelBuilder.Entity<TelegramBotUpdateOffset>(entity =>
+            {
+                entity.ToTable("telegram_bot_update_offsets");
+                entity.HasKey(e => e.BotId).HasName("pk_telegram_bot_update_offsets");
+                entity.Property(e => e.BotId).HasColumnName("bot_id").ValueGeneratedNever();
+                entity.Property(e => e.LastUpdateId).HasColumnName("last_update_id");
+                entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone");
             });
 
             // Сопоставление кампании с таблицей

@@ -103,6 +103,9 @@ class PreflightTestMatrix(unittest.TestCase):
         for host in ('packcall.api', 'packcall.worker'):
             services[host]['environment'][TELEGRAM_LIVE + 'Enabled'] = 'true'
         services['packcall.worker']['environment']['TELEGRAM_TEST_BOT_TOKEN'] = '123:test-marker'
+        services['packcall.worker']['environment']['TELEGRAM_SMTP_HOST'] = 'smtp.example.test'
+        services['packcall.worker']['environment']['TELEGRAM_SMTP_FROM'] = 'registration@example.test'
+        services['packcall.worker']['environment']['TELEGRAM_SMTP_PASSWORD'] = 'synthetic-password'
         services['packcall.worker']['networks']['edge'] = None
         validate(services, networks)
         self.assertEqual('true', services['packcall.api']['environment'][TELEGRAM + 'Enabled'])
@@ -112,6 +115,8 @@ class PreflightTestMatrix(unittest.TestCase):
         for host, key, value in (
                 ('packcall.api', 'TELEGRAM_TEST_BOT_TOKEN', '123:marker'),
                 ('packcall.migrator', 'TELEGRAM_TEST_BOT_TOKEN', '123:marker'),
+                ('packcall.api', 'TELEGRAM_SMTP_PASSWORD', 'synthetic-password'),
+                ('packcall.migrator', 'TELEGRAM_SMTP_HOST', 'smtp.example.test'),
                 ('packcall.worker', 'TELEGRAM_TEST_BOT_TOKEN', ''),
                 ('packcall.api', TELEGRAM_LIVE + 'Enabled', 'false')):
             candidate = copy.deepcopy(services)
@@ -355,6 +360,7 @@ class ComposeProjectFiles(unittest.TestCase):
             self.assertNotIn('TEST_SENDER_MODE', entries, name)
             self.assertNotIn('TELEGRAM_BOT_TOKEN', entries, name)
             self.assertNotIn('TELEGRAM_TEST_BOT_TOKEN', entries, name)
+            self.assertNotIn('TELEGRAM_SMTP_PASSWORD', entries, name)
             self.assertNotIn('TELEGRAM_TEST_CHAT_ID', entries, name)
             self.assertNotIn('TELEGRAM_SEND_MODE', entries, name)
             self.assertNotIn('PACKCALL_ENVIRONMENT', entries, name)
@@ -363,7 +369,9 @@ class ComposeProjectFiles(unittest.TestCase):
         active = [line for line in template.splitlines() if line and not line.startswith('#')]
         self.assertEqual([], active)
         for key in ('DOCKER_REGISTRY', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD',
-                    'TELEGRAM_ENABLED', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_TEST_BOT_TOKEN'):
+                    'TELEGRAM_ENABLED', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_TEST_BOT_TOKEN',
+                    'TELEGRAM_SMTP_HOST', 'TELEGRAM_SMTP_PORT', 'TELEGRAM_SMTP_USE_SSL',
+                    'TELEGRAM_SMTP_USERNAME', 'TELEGRAM_SMTP_PASSWORD', 'TELEGRAM_SMTP_FROM'):
             self.assertIn('#' + key + '=', template)
         acceptance = (ROOT / 'tests/acceptance/operators/acceptance.env').read_text(encoding='utf-8')
         acceptance_entries = [line for line in acceptance.splitlines() if line and not line.startswith('#')]

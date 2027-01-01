@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
@@ -6,6 +7,7 @@ using PackCall.Core.Journaling;
 using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
+using PackCall.Core.Subscriptions;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Infrastructure.Journaling;
 using PackCall.Infrastructure.Repositories;
@@ -25,6 +27,15 @@ namespace PackCall.Infrastructure
             services.AddDbContextFactory<AppDbContext>(options => options.UseNpgsql(connectionString,
                 postgres => postgres.CommandTimeout(30)));
             services.TryAddSingleton<ISendQuotaStore, PostgresSendQuotaStore>();
+            return services;
+        }
+
+        /// <summary>Регистрирует хранилище и служебное SMTP-письмо для подтверждения Telegram.</summary>
+        public static IServiceCollection AddTelegramRegistration(this IServiceCollection services, IConfiguration configuration)
+        {
+            services.TryAddScoped<ITelegramRegistrationRepository, TelegramRegistrationRepository>();
+            services.TryAddSingleton<ITelegramRegistrationEmailSender>(_ => new SmtpRegistrationEmailSender(configuration));
+            services.TryAddScoped<TelegramRegistrationService>();
             return services;
         }
 

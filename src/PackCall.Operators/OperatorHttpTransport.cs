@@ -7,7 +7,7 @@ namespace PackCall.Operators;
 /// </summary>
 internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool useProxy = true) : IDisposable
 {
-    private const int MaximumResponseBytes = 4096;
+    private const int DefaultMaximumResponseBytes = 4096;
 
     // Не передаём URL или тело запроса диагностике HttpClientFactory и не распространяем трассировку.
     private readonly HttpMessageInvoker _client = new(new SocketsHttpHandler
@@ -43,15 +43,16 @@ internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool
         catch (IOException) { throw new TestOperatorTransportException(); }
     }
 
-    /// <summary>Читает JSON ответа с лимитом 4096 байт; переполнение даёт TestOperatorProtocolException.</summary>
+    /// <summary>Читает JSON ответа с заданным лимитом; переполнение даёт TestOperatorProtocolException.</summary>
     public static async Task<JsonDocument> ReadJsonAsync(HttpContent content, CancellationToken ct,
-        JsonDocumentOptions options = default)
+        JsonDocumentOptions options = default, int maximumResponseBytes = DefaultMaximumResponseBytes)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumResponseBytes);
         var stream = await content.ReadAsStreamAsync(ct);
-        // Читаем дополнительный байт, чтобы отличить ровно 4096 байт от переполнения.
-        var bytes = new byte[MaximumResponseBytes + 1];
+        // Читаем дополнительный байт, чтобы отличить точный лимит от переполнения.
+        var bytes = new byte[maximumResponseBytes + 1];
         var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken: ct);
-        if (count > MaximumResponseBytes) throw new TestOperatorProtocolException();
+        if (count > maximumResponseBytes) throw new TestOperatorProtocolException();
         return JsonDocument.Parse(bytes.AsMemory(0, count), options);
     }
 

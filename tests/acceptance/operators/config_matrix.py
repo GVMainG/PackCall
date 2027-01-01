@@ -14,7 +14,7 @@ LOCAL = 'Operators__email__EmailMockAgnostic__'
 HTTP = 'Operators__email__EmailMockAgnosticHttp__'
 TELEGRAM = 'Operators__telegram__telegram-bot__'
 TELEGRAM_LIVE = 'Operators__telegram__telegram-bot-live__'
-SYNTHETIC_VALUES = ['123:synthetic-matrix', '124:synthetic-test-live']
+SYNTHETIC_VALUES = ['123:synthetic-matrix', '124:synthetic-test-live', 'synthetic-smtp-password']
 records = []
 
 
@@ -156,7 +156,9 @@ assert not full_services['packcall.ui'].get('environment'), 'панель не �
 assert preflight(TEST, dict(test_env, TEST_SENDER_MODE='unused')).returncode == 0
 
 # Реальный Test включается только явным override: fake остаётся, live получает отдельный токен и edge.
-live_env = clean_env(TELEGRAM_TEST_BOT_TOKEN='124:synthetic-test-live')
+live_env = clean_env(TELEGRAM_TEST_BOT_TOKEN='124:synthetic-test-live',
+                   TELEGRAM_SMTP_HOST='smtp.example.test', TELEGRAM_SMTP_FROM='registration@example.test',
+                   TELEGRAM_SMTP_PASSWORD='synthetic-smtp-password')
 live = resolved(TEST_LIVE, live_env, 'packcall-b11-config-test-live')
 live_services = live['services']
 for host in ('packcall.api', 'packcall.worker'):
@@ -166,6 +168,11 @@ for host in ('packcall.api', 'packcall.worker'):
 assert live_services['packcall.worker']['environment']['TELEGRAM_TEST_BOT_TOKEN'] == '124:synthetic-test-live'
 assert 'TELEGRAM_TEST_BOT_TOKEN' not in live_services['packcall.api']['environment']
 assert 'TELEGRAM_TEST_BOT_TOKEN' not in live_services['packcall.migrator']['environment']
+assert live_services['packcall.worker']['environment']['TELEGRAM_SMTP_HOST'] == 'smtp.example.test'
+assert live_services['packcall.worker']['environment']['TELEGRAM_SMTP_FROM'] == 'registration@example.test'
+assert live_services['packcall.worker']['environment']['TELEGRAM_SMTP_PASSWORD'] == 'synthetic-smtp-password'
+for host in ('packcall.api', 'packcall.migrator'):
+    assert not any(key.startswith('TELEGRAM_SMTP_') for key in live_services[host]['environment'])
 assert set((live_services['packcall.worker'].get('networks') or {}).keys()) == {'default', 'edge'}
 assert set((live_services['packcall.api'].get('networks') or {}).keys()) == {'default', 'edge'}
 for service in ('packcall.migrator', 'packcall.db', 'packcall.test-email-operator', 'packcall.test-telegram'):
@@ -282,7 +289,9 @@ assert loopback_ports(prod_services['packcall.ui'], 80)[0]['published'] == '8081
 assert preflight(PROD, prod_env).returncode == 0
 
 # Включённый live Telegram через env-переключатель: prod-токен только Worker, чаты не ограничены.
-enabled_env = dict(prod_env, TELEGRAM_ENABLED='true', TELEGRAM_BOT_TOKEN='123:synthetic-matrix')
+enabled_env = dict(prod_env, TELEGRAM_ENABLED='true', TELEGRAM_BOT_TOKEN='123:synthetic-matrix',
+                   TELEGRAM_SMTP_HOST='smtp.example.test', TELEGRAM_SMTP_FROM='registration@example.test',
+                   TELEGRAM_SMTP_PASSWORD='synthetic-smtp-password')
 enabled = resolved(PROD, enabled_env, 'packcall-b11-config-prod-enabled')
 enabled_services = enabled['services']
 for host in ('packcall.api', 'packcall.worker'):
@@ -295,6 +304,9 @@ assert 'TELEGRAM_BOT_TOKEN' not in enabled_services['packcall.api']['environment
 assert 'TELEGRAM_BOT_TOKEN' not in enabled_services['packcall.migrator']['environment']
 assert 'TELEGRAM_TEST_CHAT_ID' not in enabled_services['packcall.migrator']['environment']
 assert 'TELEGRAM_TEST_BOT_TOKEN' not in enabled_services['packcall.migrator']['environment']
+assert enabled_services['packcall.worker']['environment']['TELEGRAM_SMTP_PASSWORD'] == 'synthetic-smtp-password'
+for host in ('packcall.api', 'packcall.migrator'):
+    assert not any(key.startswith('TELEGRAM_SMTP_') for key in enabled_services[host]['environment'])
 assert not any(key.startswith('Operators__email__') for host in enabled_services.values()
                for key in (host.get('environment') or {}))
 assert 'packcall.test-email-operator' not in enabled_services and 'packcall.test-telegram' not in enabled_services

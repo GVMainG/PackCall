@@ -5,6 +5,7 @@ using PackCall.Core.Entities;
 using PackCall.Core.Exceptions;
 using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
+using PackCall.Core.Subscriptions;
 
 namespace PackCall.Operators.Telegram.TelegramBot;
 
@@ -87,6 +88,9 @@ public class TelegramBotModule : IOperatorModule
             services.AddLegacyChannelOwner(Key);
             return Task.CompletedTask;
         }
+        services.AddKeyedSingleton<ITelegramRegistrationTransport>(Key, (_, _) => new TelegramRegistrationTransport());
+        services.AddKeyedSingleton<ITelegramSubscriberRoute>(Key, (provider, key) =>
+            provider.GetRequiredKeyedService<TelegramWorkerInitializer>(key));
         if (!_liveTest)
         {
             services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram,
@@ -131,12 +135,13 @@ public sealed class TelegramLiveBotModule : TelegramBotModule
 /// </summary>
 internal sealed class TelegramWorkerInitializer(TelegramOperatorSettings settings, IConfiguration configuration,
     Func<Uri, CancellationToken, Task<long>> getMe, ISendQuotaStore? store, OperatorKey key)
-    : IBackgroundWorkerOperatorInitializer, IOperatorReadiness
+    : IBackgroundWorkerOperatorInitializer, IOperatorReadiness, ITelegramSubscriberRoute
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private PreparedRoute? _prepared;
 
     public TelegramOperatorSettings Settings { get; } = settings;
+    public OperatorKey Key => key;
     public (Uri Endpoint, long BotId)? Prepared => Volatile.Read(ref _prepared) is { } route
         ? (route.Endpoint, route.BotId)
         : null;

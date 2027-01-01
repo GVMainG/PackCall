@@ -97,6 +97,8 @@ def _validate_common(services):
         for key in values:
             if key == 'TELEGRAM_SEND_MODE':
                 raise ValueError('TELEGRAM_SEND_MODE: removed switch must not be passed to hosts')
+            if host != WORKER and key.startswith('TELEGRAM_SMTP_'):
+                raise ValueError(f'{key}: SMTP settings must reach only packcall.worker')
             if key.startswith('TEST_'):
                 raise ValueError(f'{key}: legacy test settings must not be passed to hosts')
             if any(key.startswith(prefix) for prefix in LEGACY_OPERATOR_PREFIXES):
