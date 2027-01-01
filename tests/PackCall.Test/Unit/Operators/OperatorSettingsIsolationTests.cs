@@ -578,7 +578,6 @@ public sealed class OperatorSettingsIsolationTests
     {
         var configuration = Config(
             ("Operators:telegram:telegram-bot:Enabled", "true"),
-            ("TELEGRAM_TEST_CHAT_ID", "12345"),
             ("TELEGRAM_BOT_TOKEN", "123:token-marker"));
         var apiGetMeCalls = 0;
         var apiModule = new TelegramBotModule((_, _) =>

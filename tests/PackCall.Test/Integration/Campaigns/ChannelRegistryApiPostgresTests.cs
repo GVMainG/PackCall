@@ -39,6 +39,11 @@ public sealed class ChannelRegistryApiPostgresTests : PostgresTestBase
             .GetProperty("components").GetProperty("schemas").GetProperty("CampaignOperatorRequest")
             .GetProperty("properties").GetProperty("channel").GetProperty("enum");
         Assert.Equal(ChannelRegistry.Names, operatorEnum.EnumerateArray().Select(value => value.GetString()!).ToArray());
+        var contactParameters = document.RootElement.GetProperty("paths").GetProperty("/api/contacts")
+            .GetProperty("get").GetProperty("parameters").EnumerateArray()
+            .Select(parameter => parameter.GetProperty("name").GetString()).ToArray();
+        Assert.Contains("subscribed", contactParameters);
+        Assert.Contains("botId", contactParameters);
 
         using var createdContact = await client.PostAsJsonAsync("/api/contacts", new
         {

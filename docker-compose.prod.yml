@@ -12,10 +12,9 @@ x-packcall-prod-environment: &prod-environment
   # Строка подключения; POSTGRES_DB/USER — по умолчанию packcall, POSTGRES_PASSWORD обязателен.
   ConnectionStrings__Postgres: &prod-connection-string Host=packcall.db;Port=5432;Database=${POSTGRES_DB:-packcall};Username=${POSTGRES_USER:-packcall};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
   # Live Telegram: TELEGRAM_ENABLED — true/false (по умолчанию false, модуль выключен и реквизиты не нужны).
-  # При включении обязательны числовой TELEGRAM_TEST_CHAT_ID (ID разрешённого чата) у Api/Worker
-  # и TELEGRAM_BOT_TOKEN только у Worker; пустые секреты останавливают Worker до захвата (валидация приложения).
+  # При включении обязателен TELEGRAM_BOT_TOKEN только у Worker; чаты не ограничены одним значением.
+  # Пустой токен останавливает Worker до захвата (валидация приложения).
   Operators__telegram__telegram-bot__Enabled: ${TELEGRAM_ENABLED:-false}
-  TELEGRAM_TEST_CHAT_ID: ${TELEGRAM_TEST_CHAT_ID:-}
   TELEGRAM_BROADCAST_MODE: ${TELEGRAM_BROADCAST_MODE:-free}
   TELEGRAM_MESSAGES_PER_SECOND: ${TELEGRAM_MESSAGES_PER_SECOND:-}
   TELEGRAM_CIRCUIT_INTERVALS_SECONDS: ${TELEGRAM_CIRCUIT_INTERVALS_SECONDS:-}
@@ -48,6 +47,12 @@ services:
       <<: *prod-environment
       # Токен бота получает только Worker; Api токен не читает и getMe не вызывает (ADR 0009).
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_SMTP_HOST: ${TELEGRAM_SMTP_HOST:-}
+      TELEGRAM_SMTP_PORT: ${TELEGRAM_SMTP_PORT:-25}
+      TELEGRAM_SMTP_USE_SSL: ${TELEGRAM_SMTP_USE_SSL:-false}
+      TELEGRAM_SMTP_USERNAME: ${TELEGRAM_SMTP_USERNAME:-}
+      TELEGRAM_SMTP_PASSWORD: ${TELEGRAM_SMTP_PASSWORD:-}
+      TELEGRAM_SMTP_FROM: ${TELEGRAM_SMTP_FROM:-}
     depends_on:
       packcall.migrator:
         condition: service_completed_successfully

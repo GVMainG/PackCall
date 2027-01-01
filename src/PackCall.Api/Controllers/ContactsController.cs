@@ -57,12 +57,16 @@ public sealed class ContactsController(IContactRepository contacts, ContactImpor
         [FromQuery, Range(1, 100)] int pageSize = 20,
         [FromQuery] string? channel = null,
         [FromQuery, MaxLength(255)] string? search = null,
+        [FromQuery] bool? subscribed = null,
+        [FromQuery, Range(1, long.MaxValue)] long? botId = null,
         CancellationToken ct = default)
     {
         if (channel is not null && !ChannelRegistry.Names.Contains(channel, StringComparer.Ordinal))
             throw new ArgumentException($"Неизвестный канал: '{channel}'.", nameof(channel));
+        if (botId is not null && subscribed is null)
+            throw new ArgumentException("Параметр botId требует параметр subscribed.", nameof(botId));
         var term = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
-        var page = await contacts.GetContactsAsync(pageNumber, pageSize, ct, channel, term);
+        var page = await contacts.GetContactsAsync(pageNumber, pageSize, ct, channel, term, subscribed, botId);
         return Ok(page.ToResponse(pageNumber, pageSize, contact => contact.ToContactResponse()));
     }
 

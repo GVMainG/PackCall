@@ -15,6 +15,7 @@ TELEGRAM_EMULATOR = 'packcall.test-telegram'
 EMAIL_LOCAL = 'Operators__email__EmailMockAgnostic__'
 EMAIL_HTTP = 'Operators__email__EmailMockAgnosticHttp__'
 TELEGRAM = 'Operators__telegram__telegram-bot__'
+TELEGRAM_LIVE = 'Operators__telegram__telegram-bot-live__'
 LEGACY_OPERATOR_PREFIXES = (
     'Operators__EmailMockAgnostic__',
     'Operators__EmailMockAgnosticHttp__',
@@ -96,11 +97,13 @@ def _validate_common(services):
         for key in values:
             if key == 'TELEGRAM_SEND_MODE':
                 raise ValueError('TELEGRAM_SEND_MODE: removed switch must not be passed to hosts')
+            if host != WORKER and key.startswith('TELEGRAM_SMTP_'):
+                raise ValueError(f'{key}: SMTP settings must reach only packcall.worker')
             if key.startswith('TEST_'):
                 raise ValueError(f'{key}: legacy test settings must not be passed to hosts')
             if any(key.startswith(prefix) for prefix in LEGACY_OPERATOR_PREFIXES):
                 raise ValueError(f'{key}: legacy operator settings must not be passed to hosts')
-            if key.startswith('Operators__') and not key.startswith((EMAIL_LOCAL, EMAIL_HTTP, TELEGRAM)):
+            if key.startswith('Operators__') and not key.startswith((EMAIL_LOCAL, EMAIL_HTTP, TELEGRAM, TELEGRAM_LIVE)):
                 raise ValueError(f'{key}: unknown operator configuration path')
     environments = [str(_environment(services, host).get('PACKCALL_ENVIRONMENT', '')).strip().lower()
                     for host in HOSTS]
@@ -135,8 +138,10 @@ def validate_prod(services, networks=None):
             raise ValueError('Email operator settings are forbidden in prod')
         if host != WORKER and 'TELEGRAM_BOT_TOKEN' in values:
             raise ValueError('TELEGRAM_BOT_TOKEN must reach only packcall.worker')
-        if host == MIGRATOR and 'TELEGRAM_TEST_CHAT_ID' in values:
-            raise ValueError('TELEGRAM_TEST_CHAT_ID must reach only Api and Worker')
+        if 'TELEGRAM_TEST_BOT_TOKEN' in values:
+            raise ValueError('TELEGRAM_TEST_BOT_TOKEN is forbidden in prod')
+        if 'TELEGRAM_TEST_CHAT_ID' in values:
+            raise ValueError('TELEGRAM_TEST_CHAT_ID: single-chat restriction is removed')
         base_url = values.get('TELEGRAM_API_BASE_URL')
         if base_url is not None and base_url.strip():
             if base_url.strip().rstrip('/').lower() != 'https://api.telegram.org':
@@ -156,15 +161,6 @@ def validate_prod(services, networks=None):
         raise ValueError('Telegram operator settings must agree between Api and Worker')
     enabled = telegram[API].get('Enabled', False)
     if enabled:
-        # Включённый live Telegram требует корректный chat ID у обоих хостов и токен у Worker;
-        # выключенный допускает пустые секреты (валидация при включении — на стороне приложения).
-        for host in (API, WORKER):
-            chat = _environment(services, host).get('TELEGRAM_TEST_CHAT_ID')
-            if not re.fullmatch(r'-?[1-9][0-9]*', str(chat or '').strip()):
-                raise ValueError('TELEGRAM_TEST_CHAT_ID: invalid configuration')
-        chats = {_environment(services, host).get('TELEGRAM_TEST_CHAT_ID', '').strip() for host in (API, WORKER)}
-        if len(chats) != 1:
-            raise ValueError('TELEGRAM_TEST_CHAT_ID must agree between Api and Worker')
         if not _environment(services, WORKER).get('TELEGRAM_BOT_TOKEN', '').strip():
             raise ValueError('TELEGRAM_BOT_TOKEN: missing worker configuration')
     _validate_loopback_port(services, API, 8080)
@@ -194,6 +190,7 @@ def validate_test(services, networks=None):
         local = _operator_settings(values, EMAIL_LOCAL, host)
         http = _operator_settings(values, EMAIL_HTTP, host)
         telegram = _operator_settings(values, TELEGRAM, host)
+        live = _operator_settings(values, TELEGRAM_LIVE, host)
         if local.get('Enabled') is not True:
             raise ValueError('Operators:email:EmailMockAgnostic:Enabled must be true for both hosts in test')
         if 'SimulateErrors' not in local:
@@ -209,7 +206,9 @@ def validate_test(services, networks=None):
         _url(EMAIL_HTTP + 'Url', http['Url'])
         if telegram.get('Enabled') is not True:
             raise ValueError('Operators:telegram:telegram-bot:Enabled must be true for both hosts in test')
-        settings[host] = {'local': local, 'http': http, 'telegram': telegram}
+        if 'Enabled' not in live:
+            raise ValueError('Operators:telegram:telegram-bot-live:Enabled: missing configuration')
+        settings[host] = {'local': local, 'http': http, 'telegram': telegram, 'live': live}
         base_url = values.get('TELEGRAM_API_BASE_URL')
         if base_url is None or not base_url.strip():
             raise ValueError('TELEGRAM_API_BASE_URL: missing configuration')
@@ -219,6 +218,7 @@ def validate_test(services, networks=None):
         telegram_urls.append((host, parsed, base_url.strip()))
     if settings[API] != settings[WORKER]:
         raise ValueError('Host configuration must agree, including operator settings')
+    live_enabled = settings[API]['live']['Enabled']
     if len({url for _, _, url in telegram_urls}) != 1:
         raise ValueError('TELEGRAM_API_BASE_URL must agree between Api and Worker')
     for host in HOSTS:
@@ -227,6 +227,8 @@ def validate_test(services, networks=None):
             raise ValueError('TELEGRAM_BOT_TOKEN is forbidden in test')
         if 'TELEGRAM_TEST_CHAT_ID' in values:
             raise ValueError('TELEGRAM_TEST_CHAT_ID is forbidden in test')
+        if 'TELEGRAM_TEST_BOT_TOKEN' in values and (host != WORKER or not live_enabled):
+            raise ValueError('TELEGRAM_TEST_BOT_TOKEN must reach only Worker with live Test explicitly enabled')
         if host == MIGRATOR:
             for key in values:
                 if key == 'TELEGRAM_API_BASE_URL' or key.startswith('Operators__'):
@@ -236,6 +238,8 @@ def validate_test(services, networks=None):
     http = settings[API]['http']
     if local.get('SimulateErrors') != http.get('SimulateErrors'):
         raise ValueError('Email operators must share SimulateErrors')
+    if live_enabled and not _environment(services, WORKER).get('TELEGRAM_TEST_BOT_TOKEN', '').strip():
+        raise ValueError('TELEGRAM_TEST_BOT_TOKEN: missing worker configuration')
     for host, parsed, _ in telegram_urls:
         if (parsed.hostname or '').rstrip('.').lower() != TELEGRAM_EMULATOR or parsed.port != 8000:
             raise ValueError('TELEGRAM_API_BASE_URL must target the test Telegram emulator')
@@ -251,6 +255,9 @@ def validate_test(services, networks=None):
         elif name == UI:
             if attached != {'edge'}:
                 raise ValueError('packcall.ui must be attached to the edge network only')
+        elif name == WORKER and live_enabled:
+            if attached != {'default', 'edge'}:
+                raise ValueError('live Test Worker must be attached to default and edge')
         elif attached != {'default'}:
             raise ValueError(f'{name}: only the internal default network is allowed')
     if networks is not None:

@@ -140,7 +140,7 @@ public sealed class DeliveryRepository(
 
     /// <inheritdoc/>
     public async Task<int?> RegisterAttemptAsync(
-        Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct)
+        Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct, long? subscriptionBotId = null)
     {
         var inProgress = (int)DeliveryStatus.InProgress;
         var campaignInProgress = (int)CampaignStatus.InProgress;
@@ -170,6 +170,15 @@ public sealed class DeliveryRepository(
                     WHERE delivery.id = {{deliveryId}} AND delivery.delivery_status = {{inProgress}}
                       AND delivery.worker_id = {{workerId}} AND delivery.lock_expires_at = {{lockExpiresAt}}
                       AND root.accepted_by_delivery_id IS NULL
+                      AND ({{subscriptionBotId}}::bigint IS NULL OR EXISTS (
+                          SELECT 1 FROM telegram_registration_sessions AS subscription
+                          JOIN contact_channels AS address ON address.contact_id = delivery.contact_id
+                            AND address.channel = 'telegram' AND address.address = delivery.address_snapshot
+                          WHERE subscription.contact_id = delivery.contact_id
+                            AND subscription.bot_id = {{subscriptionBotId}}::bigint
+                            AND subscription.chat_id::text = delivery.address_snapshot
+                            AND subscription.confirmed_at IS NOT NULL
+                            AND subscription.unsubscribed_at IS NULL))
                     FOR UPDATE OF delivery
                 ),
                 decision AS MATERIALIZED (

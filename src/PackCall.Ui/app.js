@@ -68,7 +68,7 @@
         campaigns: emptyList(),
         card: { data: null, loading: false, loaded: false, error: null, notFound: false },
         retry: { open: false, failed: true, unknown: false, operators: {}, busy: false, telegramBudgetStars: '' },
-        contacts: Object.assign(emptyList(), { search: '', channel: '' }),
+        contacts: Object.assign(emptyList(), { search: '', channel: '', subscription: '' }),
         channels: { list: [], loading: false, loaded: false, error: null },
         operatorCatalog: { list: [], loading: false, loaded: false, error: null },
         contactForm: {
@@ -84,7 +84,7 @@
           name: '', messageText: '', original: null, isRetry: false, channels: [], operators: {}, operatorsOpen: false,
           selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
         },
-        picker: Object.assign(emptyList(), { search: '', channel: '' }),
+        picker: Object.assign(emptyList(), { search: '', channel: '', subscription: '' }),
         seq: { campaigns: 0, card: 0, contacts: 0, contact: 0, channels: 0, operators: 0, picker: 0, draft: 0 }
       };
     },
@@ -260,6 +260,7 @@
         let query = '';
         if (state.search.trim()) query += '&search=' + encodeURIComponent(state.search.trim());
         if (state.channel) query += '&channel=' + encodeURIComponent(state.channel);
+        if (state.subscription) query += '&subscribed=' + encodeURIComponent(state.subscription);
         return query;
       },
       async loadContacts() {
@@ -460,7 +461,7 @@
           telegramBudgetStars: '',
           selection: 'manual', picked: {}, errors: {}, generalError: null, conflictText: null, conflictId: null
         };
-        this.picker = Object.assign(emptyList(), { pageSize: this.picker.pageSize, search: '', channel: '' });
+        this.picker = Object.assign(emptyList(), { pageSize: this.picker.pageSize, search: '', channel: '', subscription: '' });
       },
       async loadPicker() {
         const seq = ++this.seq.picker;
@@ -899,9 +900,16 @@
                 <option v-for="key in channels.list" :key="key" :value="key">{{ channelLabel(key) }}</option>
               </select>
             </label>
+            <label>Подписка
+              <select id="contacts-subscription" v-model="contacts.subscription" @change="searchContacts">
+                <option value="">Все состояния</option>
+                <option value="true">Активна</option>
+                <option value="false">Нет активной</option>
+              </select>
+            </label>
           </div>
           <template v-if="contacts.loaded">
-            <p v-if="contacts.items.length === 0 && !contacts.error">{{ contacts.search.trim() || contacts.channel ? 'Ничего не найдено. Измените запрос.' : 'Контактов пока нет.' }}</p>
+            <p v-if="contacts.items.length === 0 && !contacts.error">{{ contacts.search.trim() || contacts.channel || contacts.subscription ? 'Ничего не найдено. Измените запрос.' : 'Контактов пока нет.' }}</p>
             <ul v-else class="rows" id="contacts-list">
               <li v-for="c in contacts.items" :key="c.id">
                 <a class="row-link" :href="'#/contacts/' + c.id">
@@ -1061,9 +1069,16 @@
                       <option v-for="key in channels.list" :key="key" :value="key">{{ channelLabel(key) }}</option>
                     </select>
                   </label>
+                  <label>Подписка
+                    <select id="picker-subscription" v-model="picker.subscription" @change="searchPicker">
+                      <option value="">Все состояния</option>
+                      <option value="true">Активна</option>
+                      <option value="false">Нет активной</option>
+                    </select>
+                  </label>
                 </div>
                 <p v-if="picker.loading && !picker.loaded" role="status">Загрузка…</p>
-                <p v-if="picker.loaded && picker.totalCount === 0 && !picker.error && (picker.search.trim() || picker.channel)">Ничего не найдено. Измените запрос.</p>
+                <p v-if="picker.loaded && picker.totalCount === 0 && !picker.error && (picker.search.trim() || picker.channel || picker.subscription)">Ничего не найдено. Измените запрос.</p>
                 <p v-else-if="picker.loaded && picker.totalCount === 0 && !picker.error">Контактов пока нет. Добавьте их в разделе <a href="#/contacts">Контакты</a>.</p>
                 <div v-if="picker.error" class="error-block" role="alert">
                   <p>{{ picker.error }}</p>

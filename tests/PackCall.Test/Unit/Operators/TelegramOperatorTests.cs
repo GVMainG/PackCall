@@ -17,7 +17,7 @@ namespace PackCall.Core.Test;
 public class TelegramOperatorTests
 {
     internal static TelegramOperatorSettings Parse(string environment, string? url = null, string? token = null,
-        string? chatId = null)
+        string? chatId = null, bool liveTest = false)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string, string?>
@@ -27,7 +27,73 @@ public class TelegramOperatorTests
                 ["TELEGRAM_BOT_TOKEN"] = token,
                 ["TELEGRAM_TEST_CHAT_ID"] = chatId
             }).Build();
-        return TelegramOperatorSettings.Parse(configuration, PackCallConfiguration.ParseEnvironment(configuration));
+        return TelegramOperatorSettings.Parse(configuration, PackCallConfiguration.ParseEnvironment(configuration), liveTest);
+    }
+
+    [Fact]
+    public void LiveTestPublishesFakeAndRealRoutes()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["PACKCALL_ENVIRONMENT"] = "test",
+            ["TELEGRAM_API_BASE_URL"] = "http://packcall.test-telegram:8000",
+            ["Operators:telegram:telegram-bot:Enabled"] = "true",
+            ["Operators:telegram:telegram-bot-live:Enabled"] = "true"
+        }).Build();
+        var services = new ServiceCollection().AddOperatorCatalog(configuration, PackCallEnvironment.Test,
+            [new TelegramBotModule(), new TelegramLiveBotModule()]);
+        using var provider = services.BuildServiceProvider();
+
+        Assert.Equal([TelegramBotModule.RouteKey, TelegramLiveBotModule.LiveRouteKey],
+            provider.GetRequiredService<ConfiguredOperators>().Keys);
+    }
+
+    [Fact]
+    public void LiveTestRequiresOwnWorkerToken()
+    {
+        var forbidden = Assert.Throws<PackCallConfigurationException>(() =>
+            Parse("test", token: "123:prod-marker", liveTest: true));
+        Assert.Equal("TelegramFakeTokenForbidden", forbidden.Message);
+
+        var wrongConfiguration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["TELEGRAM_BOT_TOKEN"] = "123:prod-marker"
+        }).Build();
+        var error = Assert.Throws<PackCallConfigurationException>(() =>
+            TelegramOperatorSettings.GetLiveEndpoint(wrongConfiguration, "TELEGRAM_TEST_BOT_TOKEN"));
+        Assert.Equal("TelegramInvalidBotToken", error.Message);
+        Assert.DoesNotContain("prod-marker", error.Message);
+
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["TELEGRAM_TEST_BOT_TOKEN"] = "123:test-marker"
+        }).Build();
+        var endpoint = TelegramOperatorSettings.GetLiveEndpoint(configuration, "TELEGRAM_TEST_BOT_TOKEN");
+        Assert.Equal("https://api.telegram.org/bot123:test-marker/sendMessage", endpoint.AbsoluteUri);
+    }
+
+    [Fact]
+    public void ProdRejectsTestToken()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["TELEGRAM_TEST_BOT_TOKEN"] = "123:test-marker"
+        }).Build();
+        var error = Assert.Throws<PackCallConfigurationException>(() =>
+            TelegramOperatorSettings.Parse(configuration, PackCallEnvironment.Prod));
+        Assert.Equal("TelegramTestTokenForbidden", error.Message);
+        Assert.DoesNotContain("test-marker", error.Message);
+    }
+
+    [Theory]
+    [InlineData("test")]
+    [InlineData("prod")]
+    public void RemovedChatRestrictionStopsStartupWithSafeCode(string environment)
+    {
+        var error = Assert.Throws<PackCallConfigurationException>(() =>
+            Parse(environment, chatId: "12345", liveTest: environment == "test"));
+        Assert.Equal("TelegramTestChatIdRemoved", error.Message);
+        Assert.Null(error.InnerException);
     }
 
     [Fact]
@@ -53,13 +119,12 @@ public class TelegramOperatorTests
     [InlineData("https://api.telegram.org/")]
     public void LiveApiAdvertisesTelegramWithoutCredentials(string? baseUrl)
     {
-        var settings = Parse("prod", baseUrl, chatId: "12345");
+        var settings = Parse("prod", baseUrl);
         using var provider = new ServiceCollection()
             .AddChannelOperators(new(TestSenderMode.Inprocess, false))
             .AddTelegramOperator(settings)
             .BuildServiceProvider();
 
-        Assert.Equal(12345L, settings.LiveChatId);
         var route = Assert.Single(provider.GetRequiredService<IOperatorCatalog>().Routes,
             route => route.Channel == ContactChannel.Telegram);
         Assert.True(route.Enabled);
@@ -79,7 +144,7 @@ public class TelegramOperatorTests
     [InlineData("123:token-marker/unsafe-path")]
     public async Task LiveWorkerRejectsMissingOrUnsafeTokenBeforeHttp(string? token)
     {
-        var settings = Parse("prod", chatId: "12345");
+        var settings = Parse("prod");
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string, string?> { ["TELEGRAM_BOT_TOKEN"] = token }).Build();
 
@@ -110,7 +175,6 @@ public class TelegramOperatorTests
     }
 
     [Theory]
-    [InlineData("prod", null, "token-marker", "TelegramInvalidTestChatId")]
     [InlineData("prod", "http://api.telegram.org", "token-marker", "TelegramInvalidBaseUrl")]
     [InlineData("prod", "https://api.telegram.org/other", "token-marker", "TelegramInvalidBaseUrl")]
     [InlineData("prod", "https://localhost", "token-marker", "TelegramInvalidBaseUrl")]

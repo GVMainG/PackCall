@@ -52,6 +52,13 @@
    страж `PACKCALL_ENVIRONMENT`, запрет `TELEGRAM_SEND_MODE` и legacy `TEST_*`
    в environment хостов, healthy-зависимости Worker от эмуляторов не меняются.
 
+> Актуализация 2027-01-01 (#160): базовый `docker-compose.test.yml` по-прежнему автономен.
+> Реальный Test-бот включается только дополнительным `docker-compose.test-live.yml`.
+> Отдельный маршрут `telegram/telegram-bot-live` работает рядом с fake на одной БД.
+> `TELEGRAM_TEST_BOT_TOKEN` получает только Worker, который в этом профиле подключается к edge.
+> В prod используется отдельный `TELEGRAM_BOT_TOKEN`; `TELEGRAM_TEST_CHAT_ID` удалён,
+> поскольку живой маршрут принимает разные chat ID из сохранённых доставок.
+
 ## Следствия и ограничения
 
 - Тестовый файл — всегда полный стенд; утверждения приёмки об отсутствии эмуляторов

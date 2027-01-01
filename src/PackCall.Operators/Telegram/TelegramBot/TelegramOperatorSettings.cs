@@ -5,23 +5,23 @@ using PackCall.Core.Hosting;
 
 namespace PackCall.Operators.Telegram.TelegramBot;
 
-/// <summary>Хранит настройки оператора Telegram: фиктивный эндпоинт для test или идентификатор живого чата для prod.</summary>
+/// <summary>Хранит настройки фиктивного или живого маршрута Telegram.</summary>
 public sealed class TelegramOperatorSettings
 {
     private const string OfficialBaseUrl = "https://api.telegram.org";
 
     private TelegramOperatorSettings(bool paid, int messagesPerSecond, TimeSpan[] circuitIntervals,
-        Uri? endpoint = null, long? liveChatId = null)
+        Uri? endpoint = null, string tokenSetting = "TELEGRAM_BOT_TOKEN")
     {
         Paid = paid;
         MessagesPerSecond = messagesPerSecond;
         CircuitIntervals = circuitIntervals;
         Endpoint = endpoint;
-        LiveChatId = liveChatId;
+        TokenSetting = tokenSetting;
     }
 
     public Uri? Endpoint { get; }
-    public long? LiveChatId { get; }
+    internal string TokenSetting { get; }
     public bool Paid { get; }
     public int MessagesPerSecond { get; }
     internal TimeSpan[] CircuitIntervals { get; }
@@ -29,7 +29,8 @@ public sealed class TelegramOperatorSettings
     /// <summary>
     /// Разбирает настройки Telegram для окружения; недопустимые значения дают PackCallConfigurationException.
     /// </summary>
-    public static TelegramOperatorSettings Parse(IConfiguration configuration, PackCallEnvironment environment)
+    public static TelegramOperatorSettings Parse(IConfiguration configuration, PackCallEnvironment environment,
+        bool liveTest = false)
     {
         var paid = configuration["TELEGRAM_BROADCAST_MODE"]?.Trim() switch
         {
@@ -47,18 +48,23 @@ public sealed class TelegramOperatorSettings
         var circuitIntervals = ParseCircuitIntervals(configuration["TELEGRAM_CIRCUIT_INTERVALS_SECONDS"]);
 
         var rawUrl = configuration["TELEGRAM_API_BASE_URL"]?.Trim();
-        if (environment == PackCallEnvironment.Prod)
+        if (environment == PackCallEnvironment.Prod || liveTest)
         {
-            if (!string.IsNullOrEmpty(rawUrl)
+            if (liveTest && !string.IsNullOrEmpty(configuration["TELEGRAM_BOT_TOKEN"]))
+                throw new PackCallConfigurationException("TelegramFakeTokenForbidden");
+            if (environment == PackCallEnvironment.Prod
+                && !string.IsNullOrEmpty(configuration["TELEGRAM_TEST_BOT_TOKEN"]))
+                throw new PackCallConfigurationException("TelegramTestTokenForbidden");
+            if (!liveTest && !string.IsNullOrEmpty(rawUrl)
                 && !rawUrl.Equals(OfficialBaseUrl, StringComparison.OrdinalIgnoreCase)
                 && !rawUrl.Equals(OfficialBaseUrl + "/", StringComparison.OrdinalIgnoreCase))
                 throw new PackCallConfigurationException("TelegramInvalidBaseUrl");
 
-            if (!long.TryParse(configuration["TELEGRAM_TEST_CHAT_ID"], NumberStyles.Integer,
-                    CultureInfo.InvariantCulture, out var chatId) || chatId == 0)
-                throw new PackCallConfigurationException("TelegramInvalidTestChatId");
+            if (configuration["TELEGRAM_TEST_CHAT_ID"] is not null)
+                throw new PackCallConfigurationException("TelegramTestChatIdRemoved");
 
-            return new(paid, messagesPerSecond, circuitIntervals, liveChatId: chatId);
+            return new(paid, messagesPerSecond, circuitIntervals,
+                tokenSetting: liveTest ? "TELEGRAM_TEST_BOT_TOKEN" : "TELEGRAM_BOT_TOKEN");
         }
 
         // test: только поддельный Bot API; реальный токен и внешний адрес запрещены.
@@ -92,7 +98,7 @@ public sealed class TelegramOperatorSettings
         return intervals;
     }
 
-    /// <summary>Проверяет живой эндпоинт Telegram вызовом getMe; без живого чата возвращает null.</summary>
+    /// <summary>Проверяет живой эндпоинт Telegram вызовом getMe; для фиктивного маршрута возвращает null.</summary>
     public Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration, CancellationToken ct = default) =>
         ValidateLiveEndpointAsync(configuration, TelegramSender.VerifyBotAsync, ct);
 
@@ -100,15 +106,15 @@ public sealed class TelegramOperatorSettings
     internal async Task<(Uri Endpoint, long BotId)?> ValidateLiveEndpointAsync(IConfiguration configuration,
         Func<Uri, CancellationToken, Task<long>> getMe, CancellationToken ct = default)
     {
-        if (LiveChatId is null) return null;
-        var endpoint = GetLiveEndpoint(configuration);
+        if (Endpoint is not null) return null;
+        var endpoint = GetLiveEndpoint(configuration, TokenSetting);
         var botId = await getMe(new Uri(endpoint, "getMe"), ct);
         return (endpoint, botId);
     }
 
-    internal static Uri GetLiveEndpoint(IConfiguration configuration)
+    internal static Uri GetLiveEndpoint(IConfiguration configuration, string tokenSetting = "TELEGRAM_BOT_TOKEN")
     {
-        var token = configuration["TELEGRAM_BOT_TOKEN"]?.Trim();
+        var token = configuration[tokenSetting]?.Trim();
         if (token is null || !Regex.IsMatch(token, @"\A[0-9]+:[a-zA-Z0-9_-]+\z"))
             throw new PackCallConfigurationException("TelegramInvalidBotToken");
 

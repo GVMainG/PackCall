@@ -1144,6 +1144,27 @@
               "maxLength": 255,
               "type": "string"
             }
+          },
+          {
+            "name": "subscribed",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "botId",
+            "in": "query",
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ],
+              "format": "int64"
+            }
           }
         ],
         "responses": {

@@ -31,7 +31,8 @@ namespace PackCall.Core.Repositorys
         /// Подтверждение регистрации служит границей права на вызов оператора.
         /// </summary>
         /// <returns>Номер зарегистрированной попытки или null, если право не подтверждено.</returns>
-        Task<int?> RegisterAttemptAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct);
+        Task<int?> RegisterAttemptAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct,
+            long? subscriptionBotId = null);
 
         /// <summary>
         /// Атомарно возвращает доставки со статусом "Отправляется" и истёкшим сроком закрепления

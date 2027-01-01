@@ -402,7 +402,7 @@ public sealed class OperatorCatalogRoleTests
     public async Task ProdApiTelegramRouteDoesNotRequireOrReadToken(string? token)
     {
         var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
-            ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"),
+            ("Operators:telegram-bot:Enabled", "true"),
             ("TELEGRAM_BOT_TOKEN", token));
         var apiServices = new ServiceCollection();
         apiServices.AddOperatorCatalog(configuration, PackCallEnvironment.Prod, BuiltInModules());
@@ -494,7 +494,7 @@ public sealed class OperatorCatalogRoleTests
     public async Task WorkerLiveTelegramDefersGetMeToPreparationAfterRegistrationAndPublication()
     {
         var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
-            ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"),
+            ("Operators:telegram-bot:Enabled", "true"),
             ("TELEGRAM_BOT_TOKEN", "123:token-marker"));
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=telegram_role_test").AddLogging();
         var getMeCalls = 0;
@@ -537,7 +537,7 @@ public sealed class OperatorCatalogRoleTests
     public async Task WorkerLiveTelegramGetMeFailurePropagatesFromPreparationAndKeepsUnpreparedFactoryBlocked()
     {
         var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
-            ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"),
+            ("Operators:telegram-bot:Enabled", "true"),
             ("TELEGRAM_BOT_TOKEN", "123:token-marker"));
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=telegram_role_test").AddLogging();
         var module = new TelegramBotModule((_, _) =>

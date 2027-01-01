@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using PackCall.Core.Hosting;
+using PackCall.Core.Subscriptions;
 using PackCall.Infrastructure;
 using PackCall.Infrastructure.Hosting;
 using PackCall.Operators;
@@ -18,8 +20,12 @@ try
     builder.Services.AddPackCallLogging(builder.Configuration, "PackCall.Worker", workerId);
     builder.Services.AddSingleton(new WorkerIdentity(workerId));
     builder.Services.AddStorage(PackCallHosting.ConnectionString(builder.Configuration));
+    builder.Services.AddTelegramRegistration(builder.Configuration);
     builder.Services.AddDeliveryProcessing();
     await builder.Services.AddWorkerOperatorsAsync(builder.Configuration, environment);
+    builder.Services.AddSingleton<IHostedService>(provider => new TelegramSubscriberWorker(provider,
+        provider.GetServices<ITelegramSubscriberRoute>(), provider.GetService<ILogger<TelegramSubscriberWorker>>(),
+        provider.GetService<TimeProvider>()));
     var workerOptions = new DeliveryWorkerOptions();
     builder.Configuration.GetSection(DeliveryWorkerOptions.SectionName).Bind(workerOptions);
     builder.Services.AddSchemaGate(environment, workerOptions.DbWaitTimeout);

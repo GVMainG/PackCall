@@ -1,7 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using PackCall.Api.Models;
+using PackCall.Core.Entities;
+using PackCall.Core.Subscriptions;
+using PackCall.Infrastructure;
 
 namespace PackCall.Core.Test;
 
@@ -73,6 +78,59 @@ public sealed class ContactsSearchApiPostgresTests : PostgresTestBase
         await AssertProblemAsync(wrongCase, HttpStatusCode.BadRequest);
         using var oversized = await client.GetAsync("/api/contacts?search=" + new string('a', 256));
         await AssertProblemAsync(oversized, HttpStatusCode.BadRequest);
+        using var missingFilter = await client.GetAsync("/api/contacts?botId=777");
+        await AssertProblemAsync(missingFilter, HttpStatusCode.BadRequest);
+        using var wrongBot = await client.GetAsync("/api/contacts?subscribed=true&botId=0");
+        await AssertProblemAsync(wrongBot, HttpStatusCode.BadRequest);
+    }
+
+    [PostgresFact]
+    public async Task SubscriptionFilterTracksBotAddressAndConfirmation()
+    {
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        var anna = await CreateAsync(client, "Анна", ("email", "anna@example.com"), ("telegram", "42"));
+        var viktor = await CreateAsync(client, "Виктор", ("telegram", "43"));
+        await CreateAsync(client, "Только Email", ("email", "email-only@example.com"));
+
+        Assert.Equal(0, (await PageAsync(client, "subscribed=true")).TotalCount);
+        Assert.Equal(new[] { anna, viktor }.Order(),
+            (await PageAsync(client, "subscribed=false")).Items.Select(contact => contact.Id).Order());
+
+        await using (var scope = _provider!.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var session = TelegramRegistrationSession.Create(777, 42);
+            session.Confirm(anna, DateTime.UtcNow);
+            db.TelegramRegistrationSessions.Add(session);
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(anna, Assert.Single((await PageAsync(client, "subscribed=true")).Items).Id);
+        Assert.Equal(viktor, Assert.Single((await PageAsync(client, "subscribed=false")).Items).Id);
+        Assert.Equal(anna, Assert.Single((await PageAsync(client, "subscribed=true&botId=777")).Items).Id);
+        Assert.Equal(0, (await PageAsync(client, "subscribed=true&botId=778")).TotalCount);
+        Assert.Equal(new[] { anna, viktor }.Order(),
+            (await PageAsync(client, "subscribed=false&botId=778")).Items.Select(contact => contact.Id).Order());
+
+        using (var changed = await client.PatchAsJsonAsync($"/api/contacts/{anna}", new
+        {
+            channels = new[]
+            {
+                new { channel = "email", address = "anna@example.com" },
+                new { channel = "telegram", address = "44" }
+            }
+        }))
+            Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        Assert.Equal(0, (await PageAsync(client, "subscribed=true")).TotalCount);
+
+        await using (var scope = _provider!.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlAsync($"UPDATE telegram_registration_sessions SET unsubscribed_at = clock_timestamp()");
+        }
+        Assert.Equal(0, (await PageAsync(client, "subscribed=true")).TotalCount);
+        Assert.Equal(new[] { anna, viktor }.Order(),
+            (await PageAsync(client, "subscribed=false")).Items.Select(contact => contact.Id).Order());
     }
 
     [PostgresFact]

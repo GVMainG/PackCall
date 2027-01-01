@@ -1,0 +1,18 @@
+# Явное подключение реального Test-бота к автономному стенду; использовать после docker-compose.test.yml.
+# Worker получает внешнюю сеть только в этом профиле; токен Test-бота не передаётся Api и Migrator.
+services:
+  packcall.api:
+    environment:
+      Operators__telegram__telegram-bot-live__Enabled: "true"
+
+  packcall.worker:
+    environment:
+      Operators__telegram__telegram-bot-live__Enabled: "true"
+      TELEGRAM_TEST_BOT_TOKEN: ${TELEGRAM_TEST_BOT_TOKEN:?TELEGRAM_TEST_BOT_TOKEN must be set}
+      TELEGRAM_SMTP_HOST: ${TELEGRAM_SMTP_HOST:-}
+      TELEGRAM_SMTP_PORT: ${TELEGRAM_SMTP_PORT:-25}
+      TELEGRAM_SMTP_USE_SSL: ${TELEGRAM_SMTP_USE_SSL:-false}
+      TELEGRAM_SMTP_USERNAME: ${TELEGRAM_SMTP_USERNAME:-}
+      TELEGRAM_SMTP_PASSWORD: ${TELEGRAM_SMTP_PASSWORD:-}
+      TELEGRAM_SMTP_FROM: ${TELEGRAM_SMTP_FROM:-}
+    networks: [default, edge]

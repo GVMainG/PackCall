@@ -14,6 +14,7 @@
       <DependentUpon>docker-compose.test.yml</DependentUpon>
     </None>
     <None Include="docker-compose.test.yml" />
+    <None Include="docker-compose.test-live.yml" />
     <None Include="docker-compose.prod.yml" />
     <None Include="docker-compose.env" />
     <None Include=".dockerignore" />

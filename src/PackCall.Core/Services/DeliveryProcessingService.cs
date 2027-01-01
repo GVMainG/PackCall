@@ -159,7 +159,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
             {
                 token.ThrowIfCancellationRequested();
                 if (canStart?.Invoke() == false ||
-                    await _deliveryRepository.RegisterAttemptAsync(delivery.Id, workerId, leaseExpiry, token) is not { } number)
+                    await _deliveryRepository.RegisterAttemptAsync(delivery.Id, workerId, leaseExpiry, token,
+                        (sender as ISubscriptionAwareSender)?.SubscriptionBotId) is not { } number)
                     return false;
 
                 attemptNo = number;
