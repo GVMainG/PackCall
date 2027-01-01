@@ -173,6 +173,7 @@ public class TelegramQuotaTests
         Assert.Equal(TelegramLiveBotModule.LiveRouteKey, store.BoundKey);
         Assert.Equal(777L, store.BoundBotId);
         var sender = provider.GetRequiredKeyedService<IMessageSender>(TelegramLiveBotModule.LiveRouteKey);
+        Assert.Equal(777L, ((ISubscriptionAwareSender)sender).SubscriptionBotId);
         await Assert.ThrowsAsync<StopAfterQuotaWait>(() => sender.SendAsync(Request with { Address = "99999" }, default));
         AssertWait(store, 777);
     }

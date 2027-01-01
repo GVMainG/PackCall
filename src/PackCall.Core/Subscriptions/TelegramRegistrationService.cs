@@ -17,10 +17,27 @@ public sealed class TelegramRegistrationService(ITelegramRegistrationRepository 
         if (!update.IsPrivate || update.ChatId == 0) return null;
         var now = await repository.GetUtcNowAsync(ct);
         var session = await repository.GetOrCreateSessionAsync(botId, update.ChatId, ct);
-        if (session.ConfirmedAt is not null)
-            return new TelegramRegistrationReply(update.ChatId, "Подписка уже подтверждена.");
-
         var text = update.Text?.Trim();
+        if (text?.Equals("/stop", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            if (session.ConfirmedAt is null)
+                return new TelegramRegistrationReply(update.ChatId, "Подписка не активна.");
+            var wasActive = session.UnsubscribedAt is null;
+            await repository.SetSubscriptionAsync(botId, update.ChatId, false, now, ct);
+            return new TelegramRegistrationReply(update.ChatId,
+                wasActive ? "Подписка отменена." : "Подписка уже отменена.");
+        }
+        if (session.ConfirmedAt is not null)
+        {
+            if (text?.Equals("/start", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var resuming = session.UnsubscribedAt is not null;
+                await repository.SetSubscriptionAsync(botId, update.ChatId, true, now, ct);
+                if (resuming) return new TelegramRegistrationReply(update.ChatId, "Подписка возобновлена.");
+            }
+            return new TelegramRegistrationReply(update.ChatId, "Подписка уже подтверждена.");
+        }
+
         if (IsSixDigits(text))
             return await ConfirmAsync(session, text!, now, ct);
         if (!string.IsNullOrWhiteSpace(text) && !text.Equals("/start", StringComparison.OrdinalIgnoreCase))

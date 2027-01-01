@@ -12,13 +12,16 @@ namespace PackCall.Operators.Telegram.TelegramBot;
 
 /// <summary>Отправляет сообщения через Telegram Bot API с соблюдением квоты и обработкой ограничений частоты.</summary>
 public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? allowedChatId = null,
-    ILogger<TelegramSender>? logger = null, bool paid = false, TimeProvider? timeProvider = null)
-    : IQuotaControlledSender, IDisposable
+    ILogger<TelegramSender>? logger = null, bool paid = false, TimeProvider? timeProvider = null,
+    long? subscriptionBotId = null)
+    : IQuotaControlledSender, ISubscriptionAwareSender, IDisposable
 {
     internal const string TokenRejected = "TelegramBotTokenRejected";
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonDocumentOptions ResponseOptions = new() { AllowDuplicateProperties = false };
     private readonly OperatorHttpTransport _transport = new(endpoint, RequestTimeout, useProxy: false);
+
+    public long? SubscriptionBotId => subscriptionBotId;
 
     /// <inheritdoc/>
     public async Task<SendResult> SendAsync(SendRequest request, CancellationToken ct) =>

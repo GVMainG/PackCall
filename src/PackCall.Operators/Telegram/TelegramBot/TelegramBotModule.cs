@@ -111,7 +111,8 @@ public class TelegramBotModule : IOperatorModule
         var quotaPolicy = QuotaPolicy(settings, live);
         return new TelegramSender(live.Endpoint, new TelegramQuota(provider.GetRequiredService<ISendQuotaStore>(),
             quotaPolicy.QuotaId, quotaPolicy.Interval, settings.CircuitIntervals),
-            logger: provider.GetRequiredService<ILogger<TelegramSender>>(), paid: settings.Paid);
+            logger: provider.GetRequiredService<ILogger<TelegramSender>>(), paid: settings.Paid,
+            subscriptionBotId: live.BotId);
     }
 }
 
@@ -220,7 +221,8 @@ internal static class TelegramOperatorRegistrationExtensions
             services.AddKeyedSingleton<IMessageSender>(key, (provider, _) =>
                 new TelegramSender(bot.Endpoint, new TelegramQuota(provider.GetRequiredService<ISendQuotaStore>(),
                     quotaPolicy.QuotaId, quotaPolicy.Interval, settings.CircuitIntervals),
-                    logger: provider.GetRequiredService<ILogger<TelegramSender>>(), paid: settings.Paid));
+                    logger: provider.GetRequiredService<ILogger<TelegramSender>>(), paid: settings.Paid,
+                    subscriptionBotId: bot.BotId));
         else if (settings.Endpoint is { } endpoint)
             services.AddKeyedSingleton<IMessageSender>(key, (provider, _) =>
                 new TelegramSender(endpoint, new TelegramQuota(provider.GetRequiredService<ISendQuotaStore>(),

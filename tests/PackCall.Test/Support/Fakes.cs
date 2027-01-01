@@ -259,7 +259,8 @@ internal sealed class FakeContactRepository : IContactRepository
         Task.FromResult(ReadContacts(channel).SingleOrDefault(contact => contact.Id == id));
 
     public Task<PageResult<Contact>> GetContactsAsync(
-        int pageNumber, int pageSize, CancellationToken ct, string? channel = null, string? search = null)
+        int pageNumber, int pageSize, CancellationToken ct, string? channel = null, string? search = null,
+        bool? subscribed = null, long? botId = null)
     {
         var contacts = ReadContacts(channel)
             .Where(contact => search is null
@@ -425,7 +426,8 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
         return Task.FromResult<IReadOnlyList<Delivery>>(captured);
     }
 
-    public Task<int?> RegisterAttemptAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct)
+    public Task<int?> RegisterAttemptAsync(Guid deliveryId, string workerId, DateTime lockExpiresAt, CancellationToken ct,
+        long? subscriptionBotId = null)
     {
         var delivery = _store.SingleOrDefault(row => row.Id == deliveryId &&
             row.DeliveryStatus == DeliveryStatus.InProgress && row.WorkerId == workerId &&

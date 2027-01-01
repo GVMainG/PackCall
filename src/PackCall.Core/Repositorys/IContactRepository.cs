@@ -12,7 +12,7 @@ public interface IContactRepository
     /// <summary>Возвращает страницу контактов в порядке Id; канал ограничивает выборку контактами с этим каналом,
     /// поиск — регистронезависимое вхождение в имя или любой адрес.</summary>
     Task<PageResult<Contact>> GetContactsAsync(int pageNumber, int pageSize, CancellationToken ct,
-        string? channel = null, string? search = null);
+        string? channel = null, string? search = null, bool? subscribed = null, long? botId = null);
     /// <summary>Сохраняет контакт. Адрес, занятый в том же канале, отклоняется.</summary>
     Task<Contact> CreateAsync(Contact contact, CancellationToken ct);
     /// <summary>Сохраняет пакет контактов; возвращает признак сохранения для каждого контакта.

@@ -172,6 +172,46 @@ public sealed class TelegramRegistrationServiceTests : PostgresTestBase
     }
 
     [PostgresFact]
+    public async Task StopAndStartChangeSubscriptionWithoutNewContactOrEmail()
+    {
+        var (service, email, _) = CreateService();
+        await service.HandleAsync(BotId, new TelegramUpdate(1, ChatId, "user@example.test", true), default);
+        await service.HandleAsync(BotId, new TelegramUpdate(2, ChatId, email.Sent[0].Code, true), default);
+
+        Assert.Equal("Подписка отменена.", (await service.HandleAsync(BotId,
+            new TelegramUpdate(3, ChatId, "/stop", true), default))?.Text);
+        Assert.NotNull((await SessionAsync()).UnsubscribedAt);
+        Assert.Equal("Подписка уже отменена.", (await service.HandleAsync(BotId,
+            new TelegramUpdate(3, ChatId, "/stop", true), default))?.Text);
+        Assert.Equal("Подписка возобновлена.", (await service.HandleAsync(BotId,
+            new TelegramUpdate(4, ChatId, "/start", true), default))?.Text);
+        Assert.Null((await SessionAsync()).UnsubscribedAt);
+        Assert.Equal("Подписка уже подтверждена.", (await service.HandleAsync(BotId,
+            new TelegramUpdate(4, ChatId, "/start", true), default))?.Text);
+        Assert.Single(await ContactsAsync());
+        Assert.Single(email.Sent);
+    }
+
+    [PostgresFact]
+    public async Task StopAffectsOnlySelectedBot()
+    {
+        var (service, email, _) = CreateService();
+        await service.HandleAsync(BotId, new TelegramUpdate(1, ChatId, "user@example.test", true), default);
+        await service.HandleAsync(BotId, new TelegramUpdate(2, ChatId, email.Sent[0].Code, true), default);
+        await service.HandleAsync(BotId + 1, new TelegramUpdate(3, ChatId, "user@example.test", true), default);
+        await service.HandleAsync(BotId + 1, new TelegramUpdate(4, ChatId, email.Sent[1].Code, true), default);
+
+        await service.HandleAsync(BotId, new TelegramUpdate(5, ChatId, "/stop", true), default);
+
+        await using var db = await CreateDbAsync();
+        var sessions = await db.TelegramRegistrationSessions.OrderBy(row => row.BotId).ToListAsync();
+        Assert.NotNull(sessions[0].UnsubscribedAt);
+        Assert.Null(sessions[1].UnsubscribedAt);
+        Assert.Equal(sessions[0].ContactId, sessions[1].ContactId);
+        Assert.Single(await ContactsAsync());
+    }
+
+    [PostgresFact]
     public async Task CodeFromAnotherChatIsRejected()
     {
         var (service, email, _) = CreateService();

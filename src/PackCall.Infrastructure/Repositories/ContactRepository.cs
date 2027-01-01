@@ -151,14 +151,15 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
 
     /// <inheritdoc/>
     public Task<Contact?> GetContactAsync(Guid id, CancellationToken ct, string? channel = null) =>
-        ReadContacts(channel, null).Include(contact => contact.Channels)
+        ReadContacts(channel, null, null, null).Include(contact => contact.Channels)
             .SingleOrDefaultAsync(contact => contact.Id == id, ct);
 
     /// <inheritdoc/>
     public async Task<PageResult<Contact>> GetContactsAsync(
-        int pageNumber, int pageSize, CancellationToken ct, string? channel = null, string? search = null)
+        int pageNumber, int pageSize, CancellationToken ct, string? channel = null, string? search = null,
+        bool? subscribed = null, long? botId = null)
     {
-        var query = ReadContacts(channel, search);
+        var query = ReadContacts(channel, search, subscribed, botId);
         var totalCount = await query.CountAsync(ct);
         var offset = (pageNumber - 1L) * pageSize;
         if (offset >= totalCount)
@@ -170,7 +171,7 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
     }
 
     /// <summary>Строит запрос контактов без отслеживания: канал ограничивает наличием канала, поиск — вхождением в имя или адрес.</summary>
-    private IQueryable<Contact> ReadContacts(string? channel, string? search)
+    private IQueryable<Contact> ReadContacts(string? channel, string? search, bool? subscribed, long? botId)
     {
         var contacts = dbContext.Contacts.AsNoTracking();
         if (channel is not null)
@@ -182,6 +183,19 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
             contacts = contacts.Where(contact =>
                 (contact.DisplayName != null && EF.Functions.ILike(contact.DisplayName, pattern, "\\")) ||
                 contact.Channels.Any(address => EF.Functions.ILike(address.Address, pattern, "\\")));
+        }
+        if (subscribed is not null)
+        {
+            contacts = contacts.Where(contact => contact.Channels.Any(address => address.Channel == ContactChannel.Telegram));
+            contacts = subscribed.Value
+                ? contacts.Where(contact => contact.Channels.Any(address => address.Channel == ContactChannel.Telegram
+                    && dbContext.TelegramRegistrationSessions.Any(session => session.ContactId == contact.Id
+                        && session.ChatId.ToString() == address.Address && session.ConfirmedAt != null
+                        && session.UnsubscribedAt == null && (botId == null || session.BotId == botId))))
+                : contacts.Where(contact => contact.Channels.Any(address => address.Channel == ContactChannel.Telegram
+                    && !dbContext.TelegramRegistrationSessions.Any(session => session.ContactId == contact.Id
+                        && session.ChatId.ToString() == address.Address && session.ConfirmedAt != null
+                        && session.UnsubscribedAt == null && (botId == null || session.BotId == botId))));
         }
         return contacts;
     }

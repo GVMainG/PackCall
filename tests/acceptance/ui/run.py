@@ -1248,9 +1248,28 @@ async def main():
                              {"channel": "telegram", "address": "777001"}]})
             assert status == 201
             cid = contact["id"]
+            async def select_subscription(selector, value):
+                async with page.expect_response(lambda response: "/api/contacts?" in response.url
+                        and "subscribed=" + value in response.url):
+                    await page.select_option(selector, value)
+
             # Справочник: поиск по каждому адресу возвращает один и тот же контакт.
             await goto("#/contacts")
             await wait_selector("#contacts-search")
+            await page.fill("#contacts-search", "777001")
+            await page.locator("#contacts-search").press("Enter")
+            await select_subscription("#contacts-subscription", "false")
+            await wait_text("#contacts-list", "Поиск Два")
+            await select_subscription("#contacts-subscription", "true")
+            await wait_text("#app", "Ничего не найдено")
+            dc("exec", "-T", "packcall.db", "psql", "-U", "packcall", "-d", "packcall",
+                "-v", "ON_ERROR_STOP=1", "-c",
+                "INSERT INTO telegram_registration_sessions "
+                "(id,bot_id,chat_id,code_attempts,contact_id,confirmed_at,created_at,updated_at) "
+                "VALUES (gen_random_uuid(),777,777001,0,'" + cid + "',clock_timestamp(),clock_timestamp(),clock_timestamp())")
+            await select_subscription("#contacts-subscription", "true")
+            await wait_text("#contacts-list", "Поиск Два")
+            await page.select_option("#contacts-subscription", "")
             await page.fill("#contacts-search", "search-two@example.test")
             await page.locator("#contacts-search").press("Enter")
             await wait_text("#contacts-list", "Поиск Два")
@@ -1283,6 +1302,15 @@ async def main():
             await page.locator("#picker-search").press("Enter")
             await wait_text("#contact-picker", "Поиск Два")
             assert await page.locator("#contact-picker .pick input").first.is_checked()
+            await select_subscription("#picker-subscription", "true")
+            await wait_text("#contact-picker", "Поиск Два")
+            dc("exec", "-T", "packcall.db", "psql", "-U", "packcall", "-d", "packcall",
+                "-v", "ON_ERROR_STOP=1", "-c",
+                "UPDATE telegram_registration_sessions SET unsubscribed_at=clock_timestamp() WHERE chat_id=777001")
+            await select_subscription("#picker-subscription", "false")
+            await wait_text("#contact-picker", "Поиск Два")
+            assert await page.locator("#contact-picker .pick input").first.is_checked()
+            await page.select_option("#picker-subscription", "")
             await page.select_option("#picker-channel", "telegram")
             await wait_text("#contact-picker", "Поиск Два")
             await page.select_option("#picker-channel", "")

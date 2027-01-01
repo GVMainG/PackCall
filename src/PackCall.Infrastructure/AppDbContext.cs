@@ -84,6 +84,7 @@ namespace PackCall.Infrastructure
                 entity.Property(e => e.CodeSentAt).HasColumnName("code_sent_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.ContactId).HasColumnName("contact_id");
                 entity.Property(e => e.ConfirmedAt).HasColumnName("confirmed_at").HasColumnType("timestamp with time zone");
+                entity.Property(e => e.UnsubscribedAt).HasColumnName("unsubscribed_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone");
                 entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone");
                 entity.HasIndex(e => e.ContactId).HasDatabaseName("ix_telegram_registration_sessions_contact");

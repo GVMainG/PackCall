@@ -96,6 +96,16 @@ public sealed class TelegramRegistrationRepository(IDbContextFactory<AppDbContex
         return offset?.LastUpdateId;
     }
 
+    public async Task SetSubscriptionAsync(long botId, long chatId, bool subscribed, DateTime now, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await db.Database.ExecuteSqlAsync($"""
+            UPDATE telegram_registration_sessions
+            SET unsubscribed_at = CASE WHEN {subscribed} THEN NULL ELSE {now} END, updated_at = {now}
+            WHERE bot_id = {botId} AND chat_id = {chatId} AND confirmed_at IS NOT NULL
+            """, ct);
+    }
+
     public async Task SaveLastUpdateIdAsync(long botId, long updateId, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
