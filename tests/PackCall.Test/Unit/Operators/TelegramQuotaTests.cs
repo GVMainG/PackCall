@@ -96,8 +96,7 @@ public class TelegramQuotaTests
         {
             ["PACKCALL_ENVIRONMENT"] = "prod",
             ["Operators:telegram-bot:Enabled"] = "true",
-            ["TELEGRAM_BOT_TOKEN"] = "123:token-marker",
-            ["TELEGRAM_TEST_CHAT_ID"] = "12345"
+            ["TELEGRAM_BOT_TOKEN"] = "123:token-marker"
         }).Build();
         var services = new ServiceCollection().AddLogging();
         services.AddSingleton<ISendQuotaStore>(store);
@@ -136,6 +135,49 @@ public class TelegramQuotaTests
     }
 
     [Fact]
+    public async Task LiveTestAndFakeUseSeparatePairsAndLegacyChannelStaysWithFake()
+    {
+        var store = new RecordingQuotaStore();
+        Uri? getMeEndpoint = null;
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["PACKCALL_ENVIRONMENT"] = "test",
+            ["Operators:telegram:telegram-bot:Enabled"] = "true",
+            ["Operators:telegram:telegram-bot-live:Enabled"] = "true",
+            ["TELEGRAM_API_BASE_URL"] = "http://127.0.0.1:8081",
+            ["TELEGRAM_TEST_BOT_TOKEN"] = "123:test-marker"
+        }).Build();
+        var services = new ServiceCollection().AddLogging();
+        services.AddSingleton<ISendQuotaStore>(store);
+        IOperatorModule[] modules =
+        [
+            new TelegramBotModule(),
+            new TelegramLiveBotModule((endpoint, _) =>
+            {
+                getMeEndpoint = endpoint;
+                return Task.FromResult(777L);
+            })
+        ];
+        await services.AddWorkerOperatorsAsync(configuration, PackCallEnvironment.Test, modules);
+        await using var provider = services.BuildServiceProvider();
+
+        Assert.Equal([TelegramKey, TelegramLiveBotModule.LiveRouteKey],
+            provider.GetRequiredService<ConfiguredOperators>().Keys);
+        Assert.Equal(TelegramKey, provider.GetRequiredService<IOperatorCatalog>().LegacyOwner(ContactChannel.Telegram));
+        Assert.Single(provider.GetKeyedServices<IMessageSender>(ContactChannel.Telegram));
+        var initializer = provider.GetRequiredKeyedService<TelegramWorkerInitializer>(
+            TelegramLiveBotModule.LiveRouteKey);
+        Assert.Equal(OperatorPreparationStatus.Ready, await initializer.TryPrepareAsync(default));
+
+        Assert.Equal(new Uri("https://api.telegram.org/bot123:test-marker/getMe"), getMeEndpoint);
+        Assert.Equal(TelegramLiveBotModule.LiveRouteKey, store.BoundKey);
+        Assert.Equal(777L, store.BoundBotId);
+        var sender = provider.GetRequiredKeyedService<IMessageSender>(TelegramLiveBotModule.LiveRouteKey);
+        await Assert.ThrowsAsync<StopAfterQuotaWait>(() => sender.SendAsync(Request with { Address = "99999" }, default));
+        AssertWait(store, 777);
+    }
+
+    [Fact]
     public async Task ProdWorkerPreparationPropagatesCancellationToGetMe()
     {
         var store = new RecordingQuotaStore();
@@ -146,8 +188,7 @@ public class TelegramQuotaTests
         {
             ["PACKCALL_ENVIRONMENT"] = "prod",
             ["Operators:telegram-bot:Enabled"] = "true",
-            ["TELEGRAM_BOT_TOKEN"] = "123:token-marker",
-            ["TELEGRAM_TEST_CHAT_ID"] = "12345"
+            ["TELEGRAM_BOT_TOKEN"] = "123:token-marker"
         }).Build();
         var services = new ServiceCollection().AddLogging();
         services.AddSingleton<ISendQuotaStore>(store);
@@ -194,8 +235,7 @@ public class TelegramQuotaTests
         {
             ["PACKCALL_ENVIRONMENT"] = "prod",
             ["Operators:telegram-bot:Enabled"] = "true",
-            ["TELEGRAM_BOT_TOKEN"] = "123:token-marker",
-            ["TELEGRAM_TEST_CHAT_ID"] = "12345"
+            ["TELEGRAM_BOT_TOKEN"] = "123:token-marker"
         }).Build();
         var services = new ServiceCollection().AddLogging();
         services.AddSingleton<ISendQuotaStore>(store);
@@ -240,8 +280,7 @@ public class TelegramQuotaTests
         {
             ["PACKCALL_ENVIRONMENT"] = "prod",
             ["Operators:telegram-bot:Enabled"] = "true",
-            ["TELEGRAM_BOT_TOKEN"] = "123:token-marker",
-            ["TELEGRAM_TEST_CHAT_ID"] = "12345"
+            ["TELEGRAM_BOT_TOKEN"] = "123:token-marker"
         }).Build();
         var services = new ServiceCollection().AddLogging();
         services.AddSingleton<ISendQuotaStore>(store);
@@ -271,8 +310,7 @@ public class TelegramQuotaTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["PACKCALL_ENVIRONMENT"] = "prod",
-            ["Operators:telegram-bot:Enabled"] = "true",
-            ["TELEGRAM_TEST_CHAT_ID"] = "12345"
+            ["Operators:telegram-bot:Enabled"] = "true"
         }).Build();
         var services = new ServiceCollection();
         services.AddSingleton<ISendQuotaStore>(store);
@@ -296,7 +334,7 @@ public class TelegramQuotaTests
     public async Task WrapperWithVerifiedBotIdUsesThatIdAndTelegramIntervalForBothKeys()
     {
         var store = new RecordingQuotaStore();
-        var settings = TelegramOperatorTests.Parse("prod", chatId: "12345");
+        var settings = TelegramOperatorTests.Parse("prod");
         var liveBot = (Endpoint: new Uri("http://127.0.0.1:8081/bot123:token-marker/sendMessage"), BotId: 777L);
         var services = new ServiceCollection().AddLogging();
         services.AddSingleton<ISendQuotaStore>(store);
@@ -385,6 +423,15 @@ public class TelegramQuotaTests
     private sealed class RecordingQuotaStore : ISendQuotaStore
     {
         public (long QuotaId, TimeSpan Interval)? Wait { get; private set; }
+        public OperatorKey? BoundKey { get; private set; }
+        public long? BoundBotId { get; private set; }
+
+        public Task BindRouteAsync(OperatorKey key, long botId, CancellationToken ct)
+        {
+            BoundKey = key;
+            BoundBotId = botId;
+            return Task.CompletedTask;
+        }
 
         public Task WaitForPermitAsync(long quotaId, TimeSpan interval, CancellationToken ct)
         {

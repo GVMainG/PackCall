@@ -7,7 +7,7 @@ RUN=OUT/('run-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
 RUN.mkdir(parents=True)
 ENV=dict(os.environ)
 for key in ['PACKCALL_ENVIRONMENT','TEST_SENDER_MODE','TEST_SIMULATE_ERRORS','TEST_OPERATOR_URL','TEST_OPERATOR_TIMEOUT_SECONDS',
-            'TELEGRAM_SEND_MODE','TELEGRAM_ENABLED','TELEGRAM_BOT_TOKEN','TELEGRAM_TEST_CHAT_ID','TELEGRAM_API_BASE_URL',
+            'TELEGRAM_SEND_MODE','TELEGRAM_ENABLED','TELEGRAM_BOT_TOKEN','TELEGRAM_TEST_BOT_TOKEN','TELEGRAM_TEST_CHAT_ID','TELEGRAM_API_BASE_URL',
             'TELEGRAM_MOCK_PROFILE','DOCKER_REGISTRY','POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD',
             'PACKCALL_API_PORT','PACKCALL_UI_PORT']:
     ENV.pop(key,None)
@@ -121,7 +121,8 @@ try:
             assert actual[TELEGRAM+'Enabled']=='true'
             assert actual['TELEGRAM_API_BASE_URL']=='http://packcall.test-telegram:8000'
             assert 'TEST_SENDER_MODE' not in actual and not any(key.startswith('TEST_') for key in actual)
-            assert 'TELEGRAM_BOT_TOKEN' not in actual and 'TELEGRAM_TEST_CHAT_ID' not in actual
+            assert 'TELEGRAM_BOT_TOKEN' not in actual and 'TELEGRAM_TEST_BOT_TOKEN' not in actual
+            assert 'TELEGRAM_TEST_CHAT_ID' not in actual
         migrator_env=config['services']['packcall.migrator']['environment']
         assert migrator_env['PACKCALL_ENVIRONMENT']=='test'
         assert not any(key.startswith(('Operators__','TEST_','TELEGRAM_')) for key in migrator_env)

@@ -19,7 +19,7 @@ compose = ['docker','compose',*ENVFILE,'-p',project,'-f','docker-compose.test.ym
            '-f','tests/acceptance/operators/compose.acceptance.yml']
 env = dict(os.environ)
 for key in ['PACKCALL_ENVIRONMENT','TEST_SENDER_MODE','TEST_SIMULATE_ERRORS','TEST_OPERATOR_URL','TEST_OPERATOR_TIMEOUT_SECONDS',
-            'TELEGRAM_SEND_MODE','TELEGRAM_ENABLED','TELEGRAM_BOT_TOKEN','TELEGRAM_TEST_CHAT_ID','TELEGRAM_API_BASE_URL',
+            'TELEGRAM_SEND_MODE','TELEGRAM_ENABLED','TELEGRAM_BOT_TOKEN','TELEGRAM_TEST_BOT_TOKEN','TELEGRAM_TEST_CHAT_ID','TELEGRAM_API_BASE_URL',
             'TELEGRAM_MOCK_PROFILE','DOCKER_REGISTRY','POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD',
             'PACKCALL_API_PORT','PACKCALL_UI_PORT']:
     env.pop(key, None)
@@ -27,9 +27,11 @@ for key in ['PACKCALL_ENVIRONMENT','TEST_SENDER_MODE','TEST_SIMULATE_ERRORS','TE
 env['PACKCALL_API_PORT'] = '0'
 env['PACKCALL_UI_PORT'] = '0'
 SYNTHETIC_TOKEN = '123:synthetic-egress'
+SYNTHETIC_TEST_TOKEN = '124:synthetic-test-live-egress'
 LOCAL = 'Operators__email__EmailMockAgnostic__'
 HTTP = 'Operators__email__EmailMockAgnosticHttp__'
 TELEGRAM = 'Operators__telegram__telegram-bot__'
+TELEGRAM_LIVE = 'Operators__telegram__telegram-bot-live__'
 results = {'project': project, 'status': 'running'}
 (RUN/'results.json').write_text(json.dumps(results))
 
@@ -38,7 +40,9 @@ def cmd(args, run_env=None, check=True, timeout=180):
     except sp.TimeoutExpired as e:
         with (RUN/'commands.jsonl').open('a', encoding='utf-8') as f: f.write(json.dumps({'args': args, 'timeout': timeout, 'stdout': str(e.stdout), 'stderr': str(e.stderr)})+'\n')
         raise
-    with (RUN/'commands.jsonl').open('a', encoding='utf-8') as f: f.write(json.dumps({'args': args, 'exit': r.returncode, 'stdout': r.stdout.replace(SYNTHETIC_TOKEN,'<redacted>'), 'stderr': r.stderr.replace(SYNTHETIC_TOKEN,'<redacted>')})+'\n')
+    safe_stdout = r.stdout.replace(SYNTHETIC_TOKEN,'<redacted>').replace(SYNTHETIC_TEST_TOKEN,'<redacted>')
+    safe_stderr = r.stderr.replace(SYNTHETIC_TOKEN,'<redacted>').replace(SYNTHETIC_TEST_TOKEN,'<redacted>')
+    with (RUN/'commands.jsonl').open('a', encoding='utf-8') as f: f.write(json.dumps({'args': args, 'exit': r.returncode, 'stdout': safe_stdout, 'stderr': safe_stderr})+'\n')
     if check and r.returncode: raise RuntimeError(str(args)+': '+r.stderr[-1000:]+r.stdout[-1000:])
     return r
 
@@ -80,10 +84,11 @@ try:
         assert values[HTTP+'Url'] == 'http://packcall.test-email-operator:8000'
         assert not any(key.startswith('TEST_') or key == 'TELEGRAM_SEND_MODE' for key in values)
         assert 'TELEGRAM_BOT_TOKEN' not in values
+        assert values[TELEGRAM_LIVE+'Enabled'] == 'false' and 'TELEGRAM_TEST_BOT_TOKEN' not in values
     assert not any(key.startswith(('Operators__','TEST_','TELEGRAM_')) for key in config['services']['packcall.migrator']['environment'])
     prod_project = project+'-prod'
     prod_compose = ['docker','compose',*ENVFILE,'-p',prod_project,'-f','docker-compose.prod.yml']
-    prod_env = dict(env, TELEGRAM_ENABLED='true', TELEGRAM_TEST_CHAT_ID='12345', TELEGRAM_BOT_TOKEN=SYNTHETIC_TOKEN)
+    prod_env = dict(env, TELEGRAM_ENABLED='true', TELEGRAM_BOT_TOKEN=SYNTHETIC_TOKEN)
     prod_config = json.loads(cmd(prod_compose+['config','--format','json'], run_env=prod_env).stdout)
     assert prod_config['networks']['default'].get('internal', False) is False
     assert set(prod_config['networks']) == {'default'}
@@ -98,10 +103,24 @@ try:
     assert 'TELEGRAM_BOT_TOKEN' not in prod_config['services']['packcall.migrator']['environment']
     for host in ['packcall.api','packcall.worker']:
         assert prod_config['services'][host]['environment'][TELEGRAM+'Enabled'] == 'true'
-        assert prod_config['services'][host]['environment']['TELEGRAM_TEST_CHAT_ID'] == '12345'
+        assert 'TELEGRAM_TEST_CHAT_ID' not in prod_config['services'][host]['environment']
+        assert 'TELEGRAM_TEST_BOT_TOKEN' not in prod_config['services'][host]['environment']
     for service in ['packcall.api','packcall.worker']:
         values = config['services'][service]['environment']
         assert 'TELEGRAM_BOT_TOKEN' not in values and values['TELEGRAM_API_BASE_URL'] == 'http://packcall.test-telegram:8000'
+    live_compose = ['docker','compose',*ENVFILE,'-p',project+'-live','-f','docker-compose.test.yml',
+                    '-f','docker-compose.test-live.yml']
+    live_env = dict(env, TELEGRAM_TEST_BOT_TOKEN=SYNTHETIC_TEST_TOKEN)
+    live_config = json.loads(cmd(live_compose+['config','--format','json'], run_env=live_env).stdout)
+    for host in ['packcall.api','packcall.worker']:
+        values = live_config['services'][host]['environment']
+        assert values[TELEGRAM+'Enabled'] == values[TELEGRAM_LIVE+'Enabled'] == 'true'
+        assert 'TELEGRAM_BOT_TOKEN' not in values
+    assert live_config['services']['packcall.worker']['environment']['TELEGRAM_TEST_BOT_TOKEN'] == SYNTHETIC_TEST_TOKEN
+    assert 'TELEGRAM_TEST_BOT_TOKEN' not in live_config['services']['packcall.api']['environment']
+    assert 'TELEGRAM_TEST_BOT_TOKEN' not in live_config['services']['packcall.migrator']['environment']
+    assert set(live_config['services']['packcall.worker']['networks']) == {'default','edge'}
+    assert live_config['networks']['default']['internal'] is True
     results['REQ11-merged-config'] = 'passed'
 
     # Контрольный приёмник на отдельной не-internal сети; положительный контроль доказывает достижимость снаружи.

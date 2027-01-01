@@ -201,8 +201,9 @@ HTTP API (прокси `/api/*`). Команды остановки/повтор
 и заполните нужные переменные. Git и сборка Docker исключают `.env`. Compose
 читает его по умолчанию и передаёт сервисам переменные, перечисленные в их
 конфигурации. При запуске через `dotnet` переменные задаются в окружении процесса.
-Для одной живой тестовой отправки через Telegram настройте
-[`TELEGRAM_BOT_TOKEN` и `TELEGRAM_TEST_CHAT_ID`](tests/acceptance/telegram/README.md#живая-проверка).
+Для явного реального Test-бота настройте `TELEGRAM_TEST_BOT_TOKEN` и подключите
+`docker-compose.test-live.yml`. Для prod используется отдельный `TELEGRAM_BOT_TOKEN`.
+[Настройка и проверка Telegram](tests/acceptance/telegram/README.md).
 Рабочий профиль `docker-compose.prod.yml` по умолчанию запускается с выключенным Telegram
 и не требует его реквизитов (обязателен только `POSTGRES_PASSWORD`); живая отправка
 включается переключателем `TELEGRAM_ENABLED=true` в `.env` изолированного prod-проекта.
@@ -215,16 +216,20 @@ HTTP API (прокси `/api/*`). Команды остановки/повтор
 `PACKCALL_ENVIRONMENT` обязателен и принимает только `test` или `prod`; пустое или неизвестное
 значение запрещает запуск. Старый переключатель `TELEGRAM_SEND_MODE` упразднён: его присутствие
 останавливает запуск с подсказкой перехода на `PACKCALL_ENVIRONMENT` и
-`Operators:telegram-bot:Enabled`. Тестовые Email-модули в prod запрещены; токен Telegram и
-внешний адрес Bot API запрещены в test включённым Telegram-модулем.
+`Operators:telegram-bot:Enabled`. Тестовые Email-модули в prod запрещены. Fake Telegram
+запрещает реальный токен и внешний Bot API; реальный Test использует отдельный маршрут и override.
 
-Два изолированных самодостаточных Compose-файла ([ADR 0010](docs/adr/0010-two-compose-files.md))
+Два изолированных базовых Compose-файла ([ADR 0010](docs/adr/0010-two-compose-files.md))
 используют отдельные имена проектов и тома:
 
 - тестовый: `-f docker-compose.test.yml` — полный стенд из 7 сервисов (db, migrator, api,
   worker, оба эмулятора, панель). Файл задаёт `PACKCALL_ENVIRONMENT=test`, canonical-настройки
   обоих Email `Operators:email:EmailMockAgnostic`/`EmailMockAgnosticHttp` и Telegram
   `Operators:telegram:telegram-bot` обоим хостам. Worker проверяет Telegram в фоне после запуска.
+  Реальный Test-бот включается только вторым файлом `-f docker-compose.test-live.yml`.
+  Его маршрут `telegram/telegram-bot-live` соседствует с fake на той же БД.
+  `TELEGRAM_TEST_BOT_TOKEN` получает только Worker, который дополнительно подключается к edge.
+  Без этого override Worker остаётся только во internal default и не получает реальных секретов.
   Worker и эмуляторы подключены только к internal default, Api и
   панель дополнительно к edge и публикуются на стабильных loopback-портах
   `127.0.0.1:8080` (API) и `127.0.0.1:8081` (панель); `PACKCALL_API_PORT`/`PACKCALL_UI_PORT`
@@ -237,10 +242,10 @@ HTTP API (прокси `/api/*`). Команды остановки/повтор
   подмешивается) — 5 сервисов (db, migrator, api, worker, панель). Проект `packcall-prod`
   использует `PACKCALL_ENVIRONMENT=prod`, обычную (не internal) сеть default, те же
   стабильные loopback-порты и отдельный том; `POSTGRES_PASSWORD` обязателен. Telegram
-  по умолчанию выключен (`TELEGRAM_ENABLED=false`), токен и chat ID не требуются.
+  по умолчанию выключен (`TELEGRAM_ENABLED=false`), токен не требуется.
   Переключатель `TELEGRAM_ENABLED=true` включает live Telegram: canonical `Enabled=true` и
-  `TELEGRAM_TEST_CHAT_ID` получают Api/Worker, `TELEGRAM_BOT_TOKEN` — только Worker.
-  Без токена или chat ID включённый Worker завершается до захвата (валидация приложения);
+  `TELEGRAM_BOT_TOKEN` получает только Worker. Чаты не ограничиваются одним значением.
+  Без токена включённый Worker завершается до захвата (валидация приложения);
   Worker проверяет токен в фоне через `getMe` после проверки схемы и маркера БД.
   Успешная проверка открывает захват Telegram.
 

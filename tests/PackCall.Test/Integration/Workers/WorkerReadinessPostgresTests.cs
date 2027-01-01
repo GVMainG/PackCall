@@ -205,20 +205,18 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
         Assert.Equal(0, probe.Count("capture"));
 
         probe.CaptureGate!.TrySetResult();
-        await WaitUntilAsync(async () => await DeliveryStatusAsync(deliveryId) == DeliveryStatus.Failed, Timeout);
+        await WaitUntilAsync(() => Task.FromResult(quota.Waits.Count == 3), Timeout);
 
         Assert.Equal(1, probe.Count("capture"));
         Assert.True(probe.IndexOf("capture") > probe.IndexOf("pair-ready"));
         var stored = await ReadDelivery(deliveryId);
-        Assert.Equal(DeliveryStatus.Failed, stored.DeliveryStatus);
-        Assert.Null(stored.WorkerId);
-        Assert.NotNull(stored.CompletedAt);
+        Assert.Equal(DeliveryStatus.InProgress, stored.DeliveryStatus);
+        Assert.NotNull(stored.WorkerId);
+        Assert.Null(stored.CompletedAt);
         using var journal = JsonDocument.Parse(await Journal(deliveryId));
-        Assert.Contains(journal.RootElement.EnumerateArray(), entry =>
-            entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Failed
-            && entry.GetProperty("operator_result").GetString() == "TelegramChatNotAllowed");
-        // Запрещённый чат не дошёл до квоты и HTTP: реальной отправки не было.
-        Assert.Equal(2, quota.Waits.Count);
+        Assert.DoesNotContain(journal.RootElement.EnumerateArray(), entry =>
+            entry.GetProperty("new_status").GetInt32() == (int)DeliveryStatus.Failed);
+        Assert.Equal(3, quota.Waits.Count);
         await host.StopAsync().WaitAsync(Timeout);
     }
 
@@ -561,7 +559,6 @@ public sealed class WorkerReadinessPostgresTests : PostgresTestBase
 
     private static IConfiguration ProdTelegramConfig() => Config(PackCallEnvironment.Prod,
         ("Operators:telegram-bot:Enabled", "true"),
-        ("TELEGRAM_TEST_CHAT_ID", "12345"),
         ("TELEGRAM_BOT_TOKEN", "123:token-marker"));
 
     private static IConfiguration TestEmailConfig() => Config(PackCallEnvironment.Test,

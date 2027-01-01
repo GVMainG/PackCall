@@ -287,7 +287,7 @@ public class OperatorModuleTests
     public async Task ApiCatalogListsConfiguredPairsWithoutTelegramSenderOrAvailability()
     {
         var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
-            ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"));
+            ("Operators:telegram-bot:Enabled", "true"));
         var services = new ServiceCollection();
         services.AddOperatorCatalog(configuration, PackCallEnvironment.Prod, BuiltInModules());
         await using var provider = services.BuildServiceProvider();
@@ -439,10 +439,10 @@ public class OperatorModuleTests
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test");
         await AddWorker(services, BothEmailsAndFakeTelegram());
         Assert.Single(services, descriptor => descriptor.ServiceType == typeof(OperatorRoute)
-            && descriptor.ImplementationInstance is OperatorRoute { Channel: ContactChannel.Telegram });
+            && descriptor.ImplementationInstance is OperatorRoute { Channel: ContactChannel.Telegram, Enabled: true });
         await using var provider = services.BuildServiceProvider();
         var route = Assert.Single(provider.GetRequiredService<IOperatorCatalog>().Routes,
-            r => r.Channel == ContactChannel.Telegram);
+            r => r.Channel == ContactChannel.Telegram && r.Enabled);
         Assert.Equal("telegram-bot", route.Name);
         Assert.True(route.Enabled);
         Assert.True(route.RequiresIsolation);
@@ -530,7 +530,7 @@ public class OperatorModuleTests
     public async Task ProdWorkerRejectsMissingTokenDuringPreparationBeforeHttp()
     {
         var configuration = Config(("PACKCALL_ENVIRONMENT", "prod"), ("TEST_SENDER_MODE", null),
-            ("Operators:telegram-bot:Enabled", "true"), ("TELEGRAM_TEST_CHAT_ID", "12345"));
+            ("Operators:telegram-bot:Enabled", "true"));
         var services = new ServiceCollection().AddStorage("Host=localhost;Database=operator_module_test").AddLogging();
         await AddWorker(services, configuration);
         await using var provider = services.BuildServiceProvider();

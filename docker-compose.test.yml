@@ -2,7 +2,7 @@ name: packcall-test
 
 # Полный тестовый стенд PackCall: БД, миграции, API, Worker, оба эмулятора и веб-панель.
 # Самодостаточный файл: docker compose -f docker-compose.test.yml up -d --build (env-файл не нужен).
-# Окружение зашито (PACKCALL_ENVIRONMENT=test); реальный токен и внешний Bot API в test запрещены кодом.
+# Окружение зашито (PACKCALL_ENVIRONMENT=test); реальный Test-бот включается только отдельным override.
 # Сетевая изоляция ADR 0009: default internal, edge только у Api и Ui; отправочные сервисы без внешнего маршрута.
 
 # Общие настройки Api и Worker: окружение, строка подключения и canonical-секции операторов.
@@ -21,6 +21,7 @@ x-packcall-test-environment: &test-environment
   Operators__email__EmailMockAgnosticHttp__TimeoutSeconds: ${TEST_OPERATOR_TIMEOUT_SECONDS:-5}
   # Telegram fake: Enabled — true; адрес эмулятора фиксирован, реальный Bot API и токен в test запрещены.
   Operators__telegram__telegram-bot__Enabled: "true"
+  Operators__telegram__telegram-bot-live__Enabled: "false"
   TELEGRAM_API_BASE_URL: http://packcall.test-telegram:8000
   TELEGRAM_BROADCAST_MODE: ${TELEGRAM_MOCK_PROFILE:-free}
   TELEGRAM_MESSAGES_PER_SECOND: ${TELEGRAM_MESSAGES_PER_SECOND:-}
@@ -59,7 +60,7 @@ services:
       packcall.test-email-operator:
         condition: service_healthy
       packcall.test-telegram:
-        condition: service_started
+        condition: service_healthy
     restart: unless-stopped
     stop_grace_period: 40s
 

@@ -17,7 +17,7 @@ base = ['docker', 'compose', *ENVFILE, '-p', project, *BASE_FILES]
 TELEGRAM = 'Operators__telegram__telegram-bot__'
 SYNTHETIC_TOKEN = '123:synthetic-acceptance'
 env = dict(os.environ)
-for key in ['PACKCALL_ENVIRONMENT', 'TELEGRAM_ENABLED', 'TELEGRAM_TEST_CHAT_ID', 'TELEGRAM_BOT_TOKEN',
+for key in ['PACKCALL_ENVIRONMENT', 'TELEGRAM_ENABLED', 'TELEGRAM_TEST_CHAT_ID', 'TELEGRAM_TEST_BOT_TOKEN', 'TELEGRAM_BOT_TOKEN',
             'TELEGRAM_SEND_MODE', 'TELEGRAM_API_BASE_URL',
             'TEST_SENDER_MODE', 'TEST_SIMULATE_ERRORS', 'TEST_OPERATOR_URL', 'TEST_OPERATOR_TIMEOUT_SECONDS',
             'DOCKER_REGISTRY', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD',
@@ -94,7 +94,7 @@ try:
         values = config[host]['environment']
         assert values['PACKCALL_ENVIRONMENT'] == 'prod'
         assert values[TELEGRAM + 'Enabled'] == 'false'
-        assert values['TELEGRAM_TEST_CHAT_ID'] == ''
+        assert 'TELEGRAM_TEST_CHAT_ID' not in values and 'TELEGRAM_TEST_BOT_TOKEN' not in values
         assert not any(key.startswith('TEST_') for key in values), (host, sorted(values))
         assert 'TELEGRAM_SEND_MODE' not in values
         assert not any(key.startswith('Operators__email__') for key in values)
@@ -120,13 +120,13 @@ try:
     records[-1]['exit'] = r.returncode
 
     # Включённый live Telegram через env-переключатель: config only, синтетические реквизиты. Never start this profile.
-    fake_env = dict(env, TELEGRAM_ENABLED='true', TELEGRAM_TEST_CHAT_ID='12345', TELEGRAM_BOT_TOKEN=SYNTHETIC_TOKEN)
+    fake_env = dict(env, TELEGRAM_ENABLED='true', TELEGRAM_BOT_TOKEN=SYNTHETIC_TOKEN)
     enabled = json.loads(cmd(base + ['config', '--format', 'json'], run_env=fake_env).stdout)['services']
     for host in ['packcall.api', 'packcall.worker']:
         values = enabled[host]['environment']
         assert values['PACKCALL_ENVIRONMENT'] == 'prod'
         assert values[TELEGRAM + 'Enabled'] == 'true'
-        assert values['TELEGRAM_TEST_CHAT_ID'] == '12345'
+        assert 'TELEGRAM_TEST_CHAT_ID' not in values and 'TELEGRAM_TEST_BOT_TOKEN' not in values
     assert enabled['packcall.worker']['environment']['TELEGRAM_BOT_TOKEN'] == SYNTHETIC_TOKEN
     assert 'TELEGRAM_BOT_TOKEN' not in enabled['packcall.api']['environment']
     assert 'TELEGRAM_BOT_TOKEN' not in enabled['packcall.migrator']['environment']
@@ -157,8 +157,8 @@ try:
     assert sql('select count(*) from deliveries') == '0'
 
     # Enabled Worker without a required Telegram credential terminates before capture; never both credentials.
-    worker_rejected_before_capture('missing-token-worker', {'TELEGRAM_TEST_CHAT_ID': '12345'})
-    worker_rejected_before_capture('missing-chat-worker', {'TELEGRAM_BOT_TOKEN': SYNTHETIC_TOKEN})
+    worker_rejected_before_capture('missing-token-worker', {})
+    worker_rejected_before_capture('test-token-worker', {'TELEGRAM_TEST_BOT_TOKEN': SYNTHETIC_TOKEN})
 
     # A test database in the same instance: bind it via a fresh test Migrator, then refuse prod hosts.
     sql('CREATE DATABASE testdb83')

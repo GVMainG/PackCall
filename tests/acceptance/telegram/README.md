@@ -60,14 +60,37 @@ dotnet test tests/PackCall.Test --filter 'FullyQualifiedName~TelegramOperator'
 
 ## Живая проверка
 
+### Явный реальный Test
+
+Автономный `docker-compose.test.yml` оставляет Worker только во internal default и не принимает
+реальные секреты. Для реального Test-бота добавьте `docker-compose.test-live.yml`.
+Он включает отдельный маршрут `telegram/telegram-bot-live`, сохраняет fake `telegram/telegram-bot`
+на той же БД и подключает Worker к default и edge. `TELEGRAM_TEST_BOT_TOKEN` получает только Worker.
+Api и Migrator токен не получают.
+
+```powershell
+$env:TELEGRAM_TEST_BOT_TOKEN = 'токен отдельного Test-бота'
+$testLiveCompose = @('compose', '-p', 'packcall-telegram-test-live',
+    '-f', 'docker-compose.test.yml', '-f', 'docker-compose.test-live.yml')
+docker @testLiveCompose config --quiet
+python tests/acceptance/operators/preflight.py -p packcall-telegram-test-live `
+    -f docker-compose.test.yml -f docker-compose.test-live.yml
+docker @testLiveCompose up --build -d --wait
+```
+
+Не добавляйте override к автономным, нагрузочным и демонстрационным проверкам.
+Для остановки используйте `docker @testLiveCompose stop` с сохранением тома.
+
+### Проверка в Prod
+
 Откройте личный чат своего бота и нажмите `/start`. В игнорируемом Git файле
 `.env` задайте `POSTGRES_PASSWORD`, `TELEGRAM_ENABLED=true`, `TELEGRAM_BOT_TOKEN`
-и числовой `TELEGRAM_TEST_CHAT_ID` этого чата (шаблон — `docker-compose.env`).
+(шаблон — `docker-compose.env`).
 Живая проверка выполняется в окружении `prod`: отдельное имя Compose-проекта
 и отдельный том для пустой БД, явные `-f` (dev-only `docker-compose.override.yml`
 не подмешивается). Prod-файл по умолчанию выключает Telegram и не требует реквизитов;
 live-модуль включает env-переключатель `TELEGRAM_ENABLED=true`. Compose-профили
-не используют `TEST_*`. Настройки chat ID получают Api и Worker, токен — только Worker.
+не используют `TEST_*`. Токен получает только Worker, чаты не ограничены одним значением.
 Migrator свежей
 БД автоматически закрепляет маркер `prod`; существующая БД без маркера требует
 `--confirm-environment=prod`, несовпадение маркера всегда останавливает запуск.
@@ -95,7 +118,7 @@ Api токен не получает и `getMe` не вызывает. HTTP-тр
 сетевого стека и полный вывод `docker compose config` могут включать токен,
 поэтому для приёмки достаточно журналов сервисов. [Telegram Bot API](https://core.telegram.org/bots/api#getme).
 
-В PowerShell укажите тот же chat ID, что в `.env`, и создайте кампанию с одним контактом.
+В PowerShell укажите числовой chat ID согласованного чата и создайте кампанию с одним контактом.
 
 ```powershell
 $chatId = 'числовой ID тестового чата'
@@ -116,5 +139,5 @@ docker @liveCompose logs packcall.worker
 
 После обработки проверьте одну доставку `Sent` и запись Worker
 `Telegram accepted delivery … with message ID …` с тем же ID доставки.
-Запись содержит идентификаторы доставки и сообщения. Для адресов вне разрешённого
-чата Worker возвращает `TelegramChatNotAllowed` без вызова Bot API.
+Запись содержит идентификаторы доставки и сообщения. Worker использует адрес из доставки
+и не подставляет единый chat ID из конфигурации.
