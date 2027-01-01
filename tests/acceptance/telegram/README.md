@@ -107,8 +107,8 @@ docker @testLiveCompose up --build -d --wait
 
 ### Проверка в Prod
 
-Откройте личный чат своего бота и нажмите `/start`. В игнорируемом Git файле
-`.env` задайте `POSTGRES_PASSWORD`, `TELEGRAM_ENABLED=true`, `TELEGRAM_BOT_TOKEN`
+Откройте личный чат своего бота. В игнорируемом Git файле
+`.env` задайте `POSTGRES_PASSWORD` и `TELEGRAM_BOT_TOKEN`
 (шаблон — `docker-compose.env`).
 Живая проверка выполняется в окружении `prod`: отдельное имя Compose-проекта
 и отдельный том для пустой БД, явные `-f` (dev-only `docker-compose.override.yml`
@@ -124,12 +124,11 @@ test-БД как prod.
 
 ```powershell
 $liveProject = 'packcall-telegram-live-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+$env:TELEGRAM_ENABLED = 'true'
 $env:PACKCALL_API_PORT = '0'
 $env:PACKCALL_UI_PORT = '0'
 $liveCompose = @('compose', '--env-file', 'docker-compose.env', '--env-file', '.env',
     '-p', $liveProject, '-f', 'docker-compose.prod.yml')
-docker @liveCompose up --build -d --wait
-$api = 'http://' + (docker @liveCompose port packcall.api 8080)
 ```
 
 API доступен на случайном порту loopback-интерфейса (`PACKCALL_API_PORT=0`; без него
@@ -142,26 +141,53 @@ Api токен не получает и `getMe` не вызывает. HTTP-тр
 сетевого стека и полный вывод `docker compose config` могут включать токен,
 поэтому для приёмки достаточно журналов сервисов. [Telegram Bot API](https://core.telegram.org/bots/api#getme).
 
-В PowerShell укажите числовой chat ID согласованного чата и создайте кампанию с одним контактом.
+Отправьте боту новый маркер `packcall-live-<номер>` в личном чате. Не используйте сохранённый
+`TELEGRAM_TEST_CHAT_ID`: чат определяется через `getUpdates`. Следующий код подтверждает обновления,
+чтобы Worker не отправил автоматический ответ на `/start`.
 
 ```powershell
-$chatId = 'числовой ID тестового чата'
+$token = 'токен согласованного бота'
+$updates = Invoke-RestMethod "https://api.telegram.org/bot$token/getUpdates" -Method Post `
+    -ContentType application/json -Body (@{ timeout = 0; allowed_updates = @('Message') } | ConvertTo-Json)
+$match = @($updates.result | Where-Object {
+    $_.Message.chat.type -eq 'private' -and $_.Message.text -match 'packcall-live-' })[-1]
+if (-not $match) { throw 'Новый маркер не найден' }
+$chatId = [string]$match.Message.chat.id
+$me = Invoke-RestMethod "https://api.telegram.org/bot$token/getMe"
+$botId = [string]$me.result.id
+Invoke-RestMethod "https://api.telegram.org/bot$token/getUpdates" -Method Post `
+    -ContentType application/json -Body (@{ offset = ([long]$match.update_id + 1); timeout = 0;
+        allowed_updates = @('Message') } | ConvertTo-Json)
+docker @liveCompose up --build -d --wait packcall.db packcall.migrator packcall.api
+$api = 'http://' + (docker @liveCompose port packcall.api 8080)
 $contactBody = @{ channels = @(@{ channel = 'telegram'; address = $chatId }) } | ConvertTo-Json -Depth 4
 $contact = Invoke-RestMethod "$api/api/contacts" -Method Post -ContentType application/json -Body $contactBody
+$dbUser = 'packcall'
+$dbName = 'packcall'
+$sql = "INSERT INTO telegram_registration_sessions " +
+    "(id,bot_id,chat_id,code_attempts,contact_id,confirmed_at,created_at,updated_at) " +
+    "VALUES (gen_random_uuid(),$botId,$chatId,0,'$($contact.id)',clock_timestamp(),clock_timestamp(),clock_timestamp());"
+docker @liveCompose exec -T packcall.db psql -U $dbUser -d $dbName -v ON_ERROR_STOP=1 -c $sql
 $campaignBody = @{
     name = 'Telegram live smoke'
     messageText = 'PackCall Telegram live smoke'
     selection = 'contactIds'
     contactIds = @($contact.id)
     channels = @('telegram')
+    operators = @(@{ channel = 'telegram'; name = 'telegram-bot' })
 } | ConvertTo-Json -Depth 4
 $campaign = Invoke-RestMethod "$api/api/campaigns" -Method Post -ContentType application/json -Body $campaignBody
+docker @liveCompose up -d --wait packcall.worker
 Invoke-RestMethod "$api/api/campaigns/$($campaign.id)/start" -Method Post
 Invoke-RestMethod "$api/api/campaigns/$($campaign.id)/deliveries"
-docker @liveCompose logs packcall.worker
+docker @liveCompose exec -T packcall.db psql -U $dbUser -d $dbName -c `
+    "SELECT delivery_status,attempt_count,outcome_count FROM deliveries WHERE campaign_id='$($campaign.id)';"
+docker @liveCompose stop packcall.worker
 ```
 
-После обработки проверьте одну доставку `Sent` и запись Worker
-`Telegram accepted delivery … with message ID …` с тем же ID доставки.
-Запись содержит идентификаторы доставки и сообщения. Worker использует адрес из доставки
-и не подставляет единый chat ID из конфигурации.
+Входящее сообщение подтверждает владение чатом только для этой узкой проверки. Поэтому в новой
+тестовой БД создаётся подтверждённая регистрационная запись без SMTP. Это не сценарий регистрации
+пользователя и не массовая отправка. Проверьте одну доставку `Sent`, одну попытку и одну запись
+`AcceptedByProvider` в `delivery_status_journal`. После подтверждения получения владельцем удалите
+только созданный проект и его временный том: `docker @liveCompose down --volumes`.
+Токен, chat ID и личные сообщения не включайте в отчёт.
