@@ -6,7 +6,7 @@ namespace PackCall.Core.Entities;
 /// <summary>Хранит контакт с адресами по каналам и допускает не более одного адреса на канал.</summary>
 public sealed class Contact
 {
-    private readonly List<ContactChannel> _channels = new();
+    private readonly List<ContactChannel> _channels = [];
 
     private Contact() { }
 
@@ -15,7 +15,7 @@ public sealed class Contact
     public DateTime? CreatedAt { get; private set; }
     public DateTime? UpdatedAt { get; private set; }
     public IReadOnlyCollection<ContactChannel> Channels => _channels.AsReadOnly();
-    public ICollection<Delivery> Deliveries { get; set; } = new List<Delivery>();
+    public ICollection<Delivery> Deliveries { get; set; } = [];
 
     // Временное свойство для совместимости. Адрес берётся из канала и отдельно не хранится.
     [NotMapped]

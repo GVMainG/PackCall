@@ -12,30 +12,20 @@ namespace PackCall.Core.Services;
 /// оператору канала, фиксация результата, возврат истёкших закреплений
 /// и завершение кампании.
 /// </summary>
-public sealed class DeliveryProcessingService : IDeliveryProcessingService
+public sealed class DeliveryProcessingService(
+    IDeliveryRepository deliveryRepository,
+    ICampaignRepository campaignRepository,
+    Func<string, string?, IMessageSender?> resolveSender,
+    IDeliveryStatusJournal journal,
+    TimeProvider? timeProvider = null,
+    TimeSpan? persistRetryTimeout = null) : IDeliveryProcessingService
 {
-    private readonly IDeliveryRepository _deliveryRepository;
-    private readonly ICampaignRepository _campaignRepository;
-    private readonly Func<string, string?, IMessageSender?> _resolveSender;
-    private readonly IDeliveryStatusJournal _journal;
-    private readonly TimeProvider _time;
-    private readonly TimeSpan _persistRetryTimeout;
-
-    public DeliveryProcessingService(
-        IDeliveryRepository deliveryRepository,
-        ICampaignRepository campaignRepository,
-        Func<string, string?, IMessageSender?> resolveSender,
-        IDeliveryStatusJournal journal,
-        TimeProvider? timeProvider = null,
-        TimeSpan? persistRetryTimeout = null)
-    {
-        _deliveryRepository = deliveryRepository;
-        _campaignRepository = campaignRepository;
-        _resolveSender = resolveSender;
-        _journal = journal;
-        _time = timeProvider ?? TimeProvider.System;
-        _persistRetryTimeout = persistRetryTimeout ?? TimeSpan.FromSeconds(30);
-    }
+    private readonly IDeliveryRepository _deliveryRepository = deliveryRepository;
+    private readonly ICampaignRepository _campaignRepository = campaignRepository;
+    private readonly Func<string, string?, IMessageSender?> _resolveSender = resolveSender;
+    private readonly IDeliveryStatusJournal _journal = journal;
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+    private readonly TimeSpan _persistRetryTimeout = persistRetryTimeout ?? TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Атомарно захватывает не более <paramref name="batchSize"/> доставок со статусом
@@ -502,32 +492,23 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
     }
 
     /// <summary>Добавляет запись в журнал с замером длительности операции.</summary>
-    private async Task AppendMeasuredAsync(StatusChangeEntry entry, CancellationToken ct, Purpose purpose)
+    private Task AppendMeasuredAsync(StatusChangeEntry entry, CancellationToken ct, Purpose purpose) =>
+        AppendJournalMeasuredAsync(() => _journal.AppendAsync(entry, ct), purpose);
+
+    /// <summary>Дописывает пакет переходов с замером длительности операции.</summary>
+    private Task AppendBatchMeasuredAsync(IReadOnlyList<StatusChangeEntry> entries, CancellationToken ct, Purpose purpose) =>
+        entries.Count == 0 ? Task.CompletedTask
+            : AppendJournalMeasuredAsync(() => _journal.AppendBatchAsync(entries, ct), purpose);
+
+    private async Task AppendJournalMeasuredAsync(Func<Task> append, Purpose purpose)
     {
         try
         {
-            await MeasuredOperation.Run(Operation.JournalAppend, () => _journal.AppendAsync(entry, ct),
-                Event.JournalFinished, purpose, _time);
+            await MeasuredOperation.Run(Operation.JournalAppend, append, Event.JournalFinished, purpose, _time);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // Журнал независим от рассылки: ошибка видна в метриках и не отменяет сохранённый результат.
-        }
-    }
-
-    /// <summary>Дописывает пакет переходов с замером длительности операции.</summary>
-    private async Task AppendBatchMeasuredAsync(IReadOnlyList<StatusChangeEntry> entries, CancellationToken ct, Purpose purpose)
-    {
-        if (entries.Count == 0)
-            return;
-        try
-        {
-            await MeasuredOperation.Run(Operation.JournalAppend, () => _journal.AppendBatchAsync(entries, ct),
-                Event.JournalFinished, purpose, _time);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            // Журнал независим от рассылки: ошибка видна в метриках и не останавливает обработку.
         }
     }
 }

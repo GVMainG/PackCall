@@ -119,14 +119,16 @@ public sealed class CampaignService(
     private static (string Current, string? Legacy) RequestFingerprints(string name, string messageText, Guid[]? contacts,
         List<string> channels, Dictionary<string, string>? operators, decimal telegramBudgetStars)
     {
-        var orderedOperators = (operators ?? []).OrderBy(pair => pair.Key, StringComparer.Ordinal)
+        var orderedContacts = contacts?.Order().ToArray();
+        var orderedChannels = channels.Order(StringComparer.Ordinal).ToArray();
+        string[][] orderedOperators = operators is null ? [] : operators.OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => new[] { pair.Key, pair.Value }).ToArray();
         object?[] fields =
         [
             name,
             messageText,
-            contacts?.Order().ToArray(),
-            channels.Order(StringComparer.Ordinal).ToArray(),
+            orderedContacts,
+            orderedChannels,
             orderedOperators
         ];
         if (telegramBudgetStars > 0)
@@ -135,10 +137,9 @@ public sealed class CampaignService(
         var legacy = string.Join('\n',
             name,
             messageText,
-            contacts is null ? "all" : string.Join(',', contacts.Order()),
-            string.Join(',', channels.Order(StringComparer.Ordinal)),
-            string.Join(',', (operators ?? []).OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .Select(pair => pair.Key + '=' + pair.Value)));
+            orderedContacts is null ? "all" : string.Join(',', orderedContacts),
+            string.Join(',', orderedChannels),
+            string.Join(',', orderedOperators.Select(pair => pair[0] + '=' + pair[1])));
         return (Hash(canonical), Hash(legacy));
 
         static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -468,9 +469,7 @@ public sealed class CampaignService(
     /// <inheritdoc/>
     public Task<PageResult<Contact>> GetRecipientsAsync(int pageNumber, int pageSize, CancellationToken ct)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-        ct.ThrowIfCancellationRequested();
+        ValidatePage(pageNumber, pageSize, ct);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((pageNumber - 1L) * pageSize, int.MaxValue, nameof(pageNumber));
         return recipientRepository.GetContactsAsync(pageNumber, pageSize, ct, ContactChannel.Email);
     }
@@ -478,19 +477,22 @@ public sealed class CampaignService(
     /// <inheritdoc/>
     public Task<PageResult<Campaign>> GetCampaignsAsync(int pageNumber, int pageSize, CancellationToken ct)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-        ct.ThrowIfCancellationRequested();
+        ValidatePage(pageNumber, pageSize, ct);
         return campaignRepository.GetPage(pageNumber, pageSize, ct);
     }
 
     /// <inheritdoc/>
     public Task<PageResult<Delivery>> GetDeliveriesAsync(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct)
     {
+        ValidatePage(pageNumber, pageSize, ct);
+        return deliveryRepository.GetPage(campaignId, pageNumber, pageSize, ct);
+    }
+
+    private static void ValidatePage(int pageNumber, int pageSize, CancellationToken ct)
+    {
         ArgumentOutOfRangeException.ThrowIfLessThan(pageNumber, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
         ct.ThrowIfCancellationRequested();
-        return deliveryRepository.GetPage(campaignId, pageNumber, pageSize, ct);
     }
 
     /// <summary>Возвращает кампанию или бросает KeyNotFoundException, если она не найдена.</summary>

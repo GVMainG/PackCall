@@ -16,6 +16,17 @@ public sealed class MeasurementCollectorTests
     private static readonly SeriesKey Duration = new((int)Operation.OperatorCall, Outcome.Accepted, Purpose.None);
 
     [Fact]
+    public void CounterOverflowDoesNotChangeTheExistingSeries()
+    {
+        using var collector = new MeasurementCollector(Options);
+        collector.Add(Counter, long.MaxValue);
+        collector.Close();
+
+        Assert.Throws<OverflowException>(() => collector.Add(Counter, 1));
+        Assert.Equal(new CounterWindow(0, long.MaxValue), collector.Close()!.Counters[Counter]);
+    }
+
+    [Fact]
     public void EffectiveSettingsSerializationIsAnAllowlist()
     {
         // Unrelated configuration is deliberately not an input to the export DTO.

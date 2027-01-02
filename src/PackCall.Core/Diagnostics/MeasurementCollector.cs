@@ -77,8 +77,7 @@ public sealed class MeasurementCollector : IDisposable
         if (!Enabled || value < 0) return;
         lock (_gate)
         {
-            if (!_counters.ContainsKey(key) && _counters.Count + _histograms.Count >= MaximumSeries) { _dropped++; return; }
-            var previous = _counters.GetValueOrDefault(key);
+            if (!_counters.TryGetValue(key, out var previous) && _counters.Count + _histograms.Count >= MaximumSeries) { _dropped++; return; }
             _counters[key] = (checked(previous.Delta + value), checked(previous.Total + value));
         }
     }

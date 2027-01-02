@@ -25,7 +25,7 @@ public sealed class Campaign
     public decimal TelegramBudgetStars { get; private set; }
     public decimal TelegramReservedStars { get; private set; }
 
-    public ICollection<Delivery> Deliveries { get; private set; } = new List<Delivery>();
+    public ICollection<Delivery> Deliveries { get; private set; } = [];
 
     private Campaign() { }
 

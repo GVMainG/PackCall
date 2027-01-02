@@ -23,3 +23,16 @@
 dotnet run --project src/PackCall.Migrator
 dotnet test tests/PackCall.Test --filter "FullyQualifiedName~DeliveryAttemptRegistrationPostgresTests|FullyQualifiedName~TelegramSubscriptionDeliveryPostgresTests|FullyQualifiedName~CampaignRetryPostgresTests|FullyQualifiedName~CampaignExpiryPostgresTests|FullyQualifiedName~DeliveryRetryPostgresTests|FullyQualifiedName~DeliveryResultLeasePostgresTests|FullyQualifiedName~DbResiliencePostgresTests|FullyQualifiedName~LateSuccessPostgresTests" --logger trx
 ```
+
+## #192 Конструкторы и повторяющиеся проверки
+
+- Тег сравнения `v0.1.0-beta.6.0` (`e05a4719a9a6fdfd4ea349ab6d80377bcacd20c8`). База непосредственно до правки: `51d91d53140d63c0565cda06c8cc55945e71b03a`.
+- `DeliveryProcessingService.cs`: 530 строк в теге, 533 до правки, 514 после. Первичный конструктор сохранил шесть `readonly`-полей, имена параметров, `TimeProvider.System` и 30 секунд по умолчанию. Запись одной строки использует одиночный метод журнала. Пустой пакет пропускается, отмена передаётся вызывающему коду, ошибка журнала после записи результата видна в метриках.
+- Во всех затронутых файлах `src`: 1467 строк в теге, 1470 до правки, 1444 после. Сохранены сообщения исключений и `InnerException`, изменяемые коллекции EF, лимит серий и `checked`. Старый и новый отпечатки используют общий результат сортировки, с прежним порядком полей и отдельным представлением всей аудитории и бюджета.
+- Параметры страницы проверяются до отмены. Отдельная проверка переполнения у списка получателей следует после отмены. Правила смещения у остальных списков определяют их репозитории.
+- До правки прошли 123 теста, после 126, без пропусков. Добавлены проверки старого ключа с переупорядоченным списком и выбранными операторами, приоритета ошибок страницы и сохранения серии после переполнения.
+- Отчёты: `artifacts/ci/beta61-epic179/192-{before,after}/run-1.trx`. Повторить на SDK 10 и PostgreSQL 18.6 после миграций:
+
+```bash
+dotnet test tests/PackCall.Test --filter "FullyQualifiedName~DeliveryProcessing|FullyQualifiedName~DeliveryMeasurementTests|FullyQualifiedName~WorkerMeasurementTests|FullyQualifiedName~MeasurementCollectorTests|FullyQualifiedName~DeliveryJournalPostgresTests|FullyQualifiedName~DbResiliencePostgresTests|FullyQualifiedName~CampaignServiceTests|FullyQualifiedName~CampaignIdempotency|FullyQualifiedName~CampaignAudiencePostgresTests|FullyQualifiedName~PaginationContractPostgresTests|FullyQualifiedName~CampaignEditApiPostgresTests" --logger trx
+```
