@@ -8,8 +8,9 @@ namespace PackCall.Operators.Email.EmailMockAgnosticHttp;
 /// <summary>Отправляет email через HTTP-эндпоинт тестового оператора и классифицирует его JSON-ответ.</summary>
 public sealed class HttpTestEmailSender(TestOperatorSettings settings) : IMessageSender, IDisposable
 {
-    private readonly OperatorHttpTransport _transport = new(new Uri(settings.OperatorUrl!, "v1/email/send"),
-        settings.Timeout ?? TimeSpan.FromSeconds(5));
+    private readonly OperatorHttpTransport _transport = new();
+    private readonly Uri _endpoint = new(settings.OperatorUrl!, "v1/email/send");
+    private readonly TimeSpan _timeout = settings.Timeout ?? TimeSpan.FromSeconds(5);
     private readonly bool _simulateErrors = settings.SimulateErrors;
 
     /// <inheritdoc/>
@@ -17,7 +18,7 @@ public sealed class HttpTestEmailSender(TestOperatorSettings settings) : IMessag
     {
         ct.ThrowIfCancellationRequested();
         EmailRequestValidation.Validate(request);
-        return await _transport.SendAsync(() => JsonContent.Create(new
+        return await _transport.SendAsync(_endpoint, _timeout, () => JsonContent.Create(new
         {
             delivery_id = request.DeliveryId, campaign_id = request.CampaignId,
             recipient_id = request.ContactId, recipient_email = request.Address,

@@ -19,7 +19,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
     internal const string TokenRejected = "TelegramBotTokenRejected";
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonDocumentOptions ResponseOptions = new() { AllowDuplicateProperties = false };
-    private readonly OperatorHttpTransport _transport = new(endpoint, RequestTimeout, useProxy: false);
+    private readonly OperatorHttpTransport _transport = new(useProxy: false);
 
     public long? SubscriptionBotId => subscriptionBotId;
 
@@ -68,7 +68,7 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
         SendResult result;
         try
         {
-            result = await _transport.SendAsync(
+            result = await _transport.SendAsync(endpoint, RequestTimeout,
                 () => new StringContent(paid
                     ? JsonSerializer.Serialize(new { chat_id = chatId, text = request.MessageText, allow_paid_broadcast = true })
                     : JsonSerializer.Serialize(new { chat_id = chatId, text = request.MessageText }), Encoding.UTF8, "application/json"),
@@ -180,8 +180,9 @@ public sealed class TelegramSender(Uri endpoint, ITelegramQuota quota, long? all
 
     private static async Task<long> ReadBotIdentityAsync(Uri endpoint, CancellationToken ct)
     {
-        using var transport = new OperatorHttpTransport(endpoint, RequestTimeout, useProxy: false);
-        return await transport.SendAsync(static () => new StringContent("{}", Encoding.UTF8, "application/json"),
+        using var transport = new OperatorHttpTransport(useProxy: false);
+        return await transport.SendAsync(endpoint, RequestTimeout,
+            static () => new StringContent("{}", Encoding.UTF8, "application/json"),
             ReadBotAsync, ct);
     }
 

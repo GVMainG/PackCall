@@ -6,14 +6,14 @@ using PackCall.Core.Subscriptions;
 namespace PackCall.Operators.Telegram.TelegramBot;
 
 /// <summary>Читает входящие события и отправляет служебные ответы через Bot API.</summary>
-public sealed class TelegramRegistrationTransport : ITelegramRegistrationTransport
+public sealed class TelegramRegistrationTransport : ITelegramRegistrationTransport, IDisposable
 {
     private static readonly JsonDocumentOptions ResponseOptions = new() { AllowDuplicateProperties = false };
+    private readonly OperatorHttpTransport _transport = new(useProxy: false);
 
     public async Task<IReadOnlyList<TelegramUpdate>> GetUpdatesAsync(Uri endpoint, long? offset, CancellationToken ct)
     {
-        using var transport = new OperatorHttpTransport(new Uri(endpoint, "getUpdates"), TimeSpan.FromSeconds(30), useProxy: false);
-        return await transport.SendAsync(
+        return await _transport.SendAsync(new Uri(endpoint, "getUpdates"), TimeSpan.FromSeconds(30),
             () => new StringContent(JsonSerializer.Serialize(new { offset = offset ?? 0, timeout = 20, allowed_updates = new[] { "message" } }),
                 Encoding.UTF8, "application/json"),
             async (response, deadline, cancellationToken) =>
@@ -43,8 +43,7 @@ public sealed class TelegramRegistrationTransport : ITelegramRegistrationTranspo
 
     public async Task SendMessageAsync(Uri endpoint, long chatId, string text, CancellationToken ct)
     {
-        using var transport = new OperatorHttpTransport(endpoint, TimeSpan.FromSeconds(5), useProxy: false);
-        await transport.SendAsync(
+        await _transport.SendAsync(endpoint, TimeSpan.FromSeconds(5),
             () => new StringContent(JsonSerializer.Serialize(new { chat_id = chatId, text }), Encoding.UTF8, "application/json"),
             async (response, deadline, cancellationToken) =>
             {
@@ -68,4 +67,6 @@ public sealed class TelegramRegistrationTransport : ITelegramRegistrationTranspo
             return result;
         throw new TestOperatorProtocolException();
     }
+
+    public void Dispose() => _transport.Dispose();
 }
