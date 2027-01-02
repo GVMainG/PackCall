@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using PackCall.Core.Entities;
 using PackCall.Core.Subscriptions;
@@ -101,14 +102,43 @@ public sealed class TelegramRegistrationRepository(IDbContextFactory<AppDbContex
         return offset?.LastUpdateId;
     }
 
-    public async Task SetSubscriptionAsync(long botId, long chatId, bool subscribed, DateTime now, CancellationToken ct)
+    public async Task<bool> SetSubscriptionAsync(long botId, long chatId, bool subscribed, DateTime now, CancellationToken ct,
+        long? updateId = null)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        await db.Database.ExecuteSqlAsync($"""
+        var updated = await db.Database.ExecuteSqlAsync($"""
             UPDATE telegram_registration_sessions
             SET unsubscribed_at = CASE WHEN {subscribed} THEN NULL ELSE {now} END, updated_at = {now}
             WHERE bot_id = {botId} AND chat_id = {chatId} AND confirmed_at IS NOT NULL
+              AND ({updateId}::bigint IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM telegram_bot_update_offsets
+                  WHERE bot_id = {botId} AND last_update_id >= {updateId}))
             """, ct);
+        return updated == 1;
+    }
+
+    public async Task<IAsyncDisposable?> TryAcquirePollingLockAsync(long botId, CancellationToken ct)
+    {
+        var db = await factory.CreateDbContextAsync(ct);
+        var transaction = await db.Database.BeginTransactionAsync(ct);
+        var lease = new PollingLease(db, transaction);
+        try
+        {
+            var botKey = botId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // Двухчастный ключ отделяет опрос Telegram от других advisory-блокировок базы.
+            var acquired = await db.Database.SqlQuery<bool>($"""
+                SELECT pg_try_advisory_xact_lock(hashtext('packcall_telegram_subscriber'), hashtext({botKey})) AS "Value"
+                """).SingleAsync(ct);
+            if (acquired)
+                return lease;
+        }
+        catch
+        {
+            await lease.DisposeAsync();
+            throw;
+        }
+        await lease.DisposeAsync();
+        return null;
     }
 
     public async Task SaveLastUpdateIdAsync(long botId, long updateId, CancellationToken ct)
@@ -121,5 +151,14 @@ public sealed class TelegramRegistrationRepository(IDbContextFactory<AppDbContex
             SET last_update_id = GREATEST(telegram_bot_update_offsets.last_update_id, EXCLUDED.last_update_id),
                 updated_at = clock_timestamp()
             """, ct);
+    }
+
+    private sealed class PollingLease(AppDbContext db, IDbContextTransaction transaction) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await transaction.DisposeAsync();
+            await db.DisposeAsync();
+        }
     }
 }

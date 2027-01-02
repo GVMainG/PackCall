@@ -59,6 +59,20 @@ public sealed class TelegramSubscriberWorkerTests : PostgresTestBase
         Assert.Equal(42, await new TelegramRegistrationRepository(_provider!.GetRequiredService<IDbContextFactory<AppDbContext>>()).GetLastUpdateIdAsync(BotId, default));
     }
 
+    [PostgresFact]
+    public async Task PollingLockAllowsOneWorkerPerBotAndSeparatesBots()
+    {
+        var factory = _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>();
+        var firstWorker = new TelegramRegistrationRepository(factory);
+        var secondWorker = new TelegramRegistrationRepository(factory);
+        await using var owner = await firstWorker.TryAcquirePollingLockAsync(BotId, default);
+
+        Assert.NotNull(owner);
+        Assert.Null(await secondWorker.TryAcquirePollingLockAsync(BotId, default));
+        await using var otherBot = await secondWorker.TryAcquirePollingLockAsync(BotId + 1, default);
+        Assert.NotNull(otherBot);
+    }
+
     private sealed class FakeTransport : ITelegramRegistrationTransport
     {
         public IReadOnlyList<TelegramUpdate> Updates { get; set; } = [];

@@ -224,6 +224,31 @@ public sealed class TelegramRegistrationServiceTests : PostgresTestBase
     }
 
     [PostgresFact]
+    public async Task DelayedStartCannotUndoLaterStop()
+    {
+        var (service, email, repository) = CreateService();
+        await service.HandleAsync(BotId, new TelegramUpdate(1, ChatId, "user@example.test", true), default);
+        await service.HandleAsync(BotId, new TelegramUpdate(2, ChatId, email.Sent[0].Code, true), default);
+        var otherRepository = new TelegramRegistrationRepository(
+            _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>());
+        var otherWorker = new TelegramRegistrationService(otherRepository, email);
+        var start = new TelegramUpdate(3, ChatId, "/start", true);
+        await service.HandleAsync(BotId, start, default);
+        await repository.SaveLastUpdateIdAsync(BotId, 3, default);
+        await otherWorker.HandleAsync(BotId, new TelegramUpdate(4, ChatId, "/stop", true), default);
+        await otherRepository.SaveLastUpdateIdAsync(BotId, 4, default);
+
+        var delayed = await service.HandleAsync(BotId, start, default);
+
+        Assert.Null(delayed);
+        Assert.NotNull((await SessionAsync()).UnsubscribedAt);
+        Assert.Equal(4, await repository.GetLastUpdateIdAsync(BotId, default));
+        var resumed = await otherWorker.HandleAsync(BotId, new TelegramUpdate(5, ChatId, "/start", true), default);
+        Assert.Equal("Подписка возобновлена.", resumed?.Text);
+        Assert.Null((await SessionAsync()).UnsubscribedAt);
+    }
+
+    [PostgresFact]
     public async Task StopAffectsOnlySelectedBot()
     {
         var (service, email, _) = CreateService();

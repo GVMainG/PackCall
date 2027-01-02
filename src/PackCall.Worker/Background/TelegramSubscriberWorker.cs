@@ -49,12 +49,16 @@ public sealed class TelegramSubscriberWorker : BackgroundService
         var processed = false;
         foreach (var route in _routes.Where(route => route.IsReady))
         {
-            processed = true;
             var prepared = route.Prepared!.Value;
             var transport = _provider.GetRequiredKeyedService<ITelegramRegistrationTransport>(route.Key);
             await using var scope = _provider.CreateAsyncScope();
             var repository = scope.ServiceProvider.GetRequiredService<ITelegramRegistrationRepository>();
             var registration = scope.ServiceProvider.GetRequiredService<TelegramRegistrationService>();
+            // Блокировка удерживается до сохранения курсора, поэтому проходы разных Worker не пересекаются.
+            await using var pollingLease = await repository.TryAcquirePollingLockAsync(prepared.BotId, ct);
+            if (pollingLease is null)
+                continue;
+            processed = true;
             var lastUpdateId = await repository.GetLastUpdateIdAsync(prepared.BotId, ct);
             var offset = lastUpdateId is null or long.MaxValue ? lastUpdateId : lastUpdateId + 1;
             var updates = await transport.GetUpdatesAsync(prepared.Endpoint, offset, ct);

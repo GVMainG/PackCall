@@ -23,7 +23,8 @@ public sealed class TelegramRegistrationService(ITelegramRegistrationRepository 
             if (session.ConfirmedAt is null)
                 return new TelegramRegistrationReply(update.ChatId, "Подписка не активна.");
             var wasActive = session.UnsubscribedAt is null;
-            await repository.SetSubscriptionAsync(botId, update.ChatId, false, now, ct);
+            if (!await repository.SetSubscriptionAsync(botId, update.ChatId, false, now, ct, update.UpdateId))
+                return null;
             return new TelegramRegistrationReply(update.ChatId,
                 wasActive ? "Подписка отменена." : "Подписка уже отменена.");
         }
@@ -32,7 +33,8 @@ public sealed class TelegramRegistrationService(ITelegramRegistrationRepository 
             if (text?.Equals("/start", StringComparison.OrdinalIgnoreCase) == true)
             {
                 var resuming = session.UnsubscribedAt is not null;
-                await repository.SetSubscriptionAsync(botId, update.ChatId, true, now, ct);
+                if (!await repository.SetSubscriptionAsync(botId, update.ChatId, true, now, ct, update.UpdateId))
+                    return null;
                 if (resuming) return new TelegramRegistrationReply(update.ChatId, "Подписка возобновлена.");
             }
             return new TelegramRegistrationReply(update.ChatId, "Подписка уже подтверждена.");
