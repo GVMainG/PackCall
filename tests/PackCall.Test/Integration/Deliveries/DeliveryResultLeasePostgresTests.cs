@@ -47,8 +47,8 @@ public class DeliveryResultLeasePostgresTests : PostgresTestBase
         await using var oldScope = _provider!.CreateAsyncScope();
         var oldRepository = oldScope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
         var oldService = oldScope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
-        var now = DateTime.UtcNow;
-        var old = Assert.Single(await oldRepository.CaptureBatchAsync(1, "worker-A", TimeSpan.FromSeconds(state == "expired" ? 0.05 : 30), CancellationToken.None));
+        var lease = TimeSpan.FromSeconds(state == "expired" ? 3 : 30);
+        var old = Assert.Single(await oldRepository.CaptureBatchAsync(1, "worker-A", lease, CancellationToken.None));
         // Проверяем отслеживаемый снимок и последующий SaveChanges того же контекста.
         old = Assert.IsType<Delivery>(await oldRepository.Get(old.Id, CancellationToken.None));
         var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -89,7 +89,13 @@ public class DeliveryResultLeasePostgresTests : PostgresTestBase
             }
         }
         if (state == "expired")
-            await Task.Delay(100);
+        {
+            // Дождаться истечения именно исходного закрепления после допуска отправителя.
+            var oldExpiry = old.LockExpiresAt!.Value;
+            await nextScope.ServiceProvider.GetRequiredService<AppDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_sleep(greatest(0, extract(epoch FROM ({oldExpiry} - clock_timestamp()))))");
+            Assert.True(await DatabaseNow() >= oldExpiry);
+        }
         var before = Snapshot(await ReadDelivery(old.Id));
         var history = await Journal(old.Id);
         release.SetResult(Result(success));

@@ -1089,10 +1089,15 @@ public class WorkerRoutePostgresTests : PostgresTestBase
         var right = Assert.Single(await processorB.CaptureBatchAsync(1, "worker-B", Lease, default));
         await Task.WhenAll(processorA.ProcessAsync(left, default), processorB.ProcessAsync(right, default)).WaitAsync(Timeout);
 
-        Assert.True(Assert.Single(requests).Paid);
-        var outcomes = new[] { (await ReadDelivery(left.Id)).DeliveryStatus, (await ReadDelivery(right.Id)).DeliveryStatus };
-        Assert.Contains(DeliveryStatus.Sent, outcomes);
-        Assert.Contains(DeliveryStatus.Failed, outcomes);
+        var request = Assert.Single(requests);
+        Assert.True(request.Paid);
+        var outcomes = new[] { await ReadDelivery(left.Id), await ReadDelivery(right.Id) };
+        var sent = Assert.Single(outcomes, outcome => outcome.DeliveryStatus == DeliveryStatus.Sent);
+        var declined = Assert.Single(outcomes, outcome => outcome.DeliveryStatus == DeliveryStatus.Failed);
+        Assert.Equal(long.Parse(sent.AddressSnapshot!, System.Globalization.CultureInfo.InvariantCulture), request.Chat);
+        Assert.DoesNotContain(requests, call =>
+            call.Chat == long.Parse(declined.AddressSnapshot!, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Contains("TelegramBudgetUnavailable", await Journal(declined.Id));
         Assert.Equal(0.1m, (await campaigns.GetCampaignAsync(first.Id, default))!.TelegramReservedStars);
         Assert.Equal(0m, (await campaigns.GetCampaignAsync(other.Id, default))!.TelegramReservedStars);
 
