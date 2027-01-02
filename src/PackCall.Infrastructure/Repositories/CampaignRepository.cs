@@ -435,10 +435,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
     }
 
     /// <inheritdoc/>
-    public async Task DeleteIfFormingAsync(Guid id, CancellationToken ct) =>
-        await dbContext.Campaigns
-            .Where(campaign => campaign.Id == id && campaign.Status == CampaignStatus.Forming)
-            .ExecuteDeleteAsync(ct);
+    public Task DeleteIfFormingAsync(Guid id, CancellationToken ct) => TryCancelFormingAsync(id, ct);
 
     /// <inheritdoc/>
     public async Task<bool> TryCancelFormingAsync(Guid id, CancellationToken ct) =>

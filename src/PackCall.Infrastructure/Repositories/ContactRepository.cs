@@ -186,16 +186,10 @@ public sealed class ContactRepository(AppDbContext dbContext, IDbContextFactory<
         }
         if (subscribed is not null)
         {
-            contacts = contacts.Where(contact => contact.Channels.Any(address => address.Channel == ContactChannel.Telegram));
-            contacts = subscribed.Value
-                ? contacts.Where(contact => contact.Channels.Any(address => address.Channel == ContactChannel.Telegram
-                    && dbContext.TelegramRegistrationSessions.Any(session => session.ContactId == contact.Id
-                        && session.ChatId.ToString() == address.Address && session.ConfirmedAt != null
-                        && session.UnsubscribedAt == null && (botId == null || session.BotId == botId))))
-                : contacts.Where(contact => contact.Channels.Any(address => address.Channel == ContactChannel.Telegram
-                    && !dbContext.TelegramRegistrationSessions.Any(session => session.ContactId == contact.Id
-                        && session.ChatId.ToString() == address.Address && session.ConfirmedAt != null
-                        && session.UnsubscribedAt == null && (botId == null || session.BotId == botId))));
+            contacts = contacts.Where(contact => contact.Channels.Any(address => address.Channel == ContactChannel.Telegram
+                && dbContext.TelegramRegistrationSessions.Any(session => session.ContactId == contact.Id
+                    && session.ChatId.ToString() == address.Address && session.ConfirmedAt != null
+                    && session.UnsubscribedAt == null && (botId == null || session.BotId == botId)) == subscribed.Value));
         }
         return contacts;
     }
