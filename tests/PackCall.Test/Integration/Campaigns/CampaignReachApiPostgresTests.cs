@@ -5,6 +5,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using PackCall.Api.Models;
 using PackCall.Core.Entities;
+using PackCall.Core.Repositorys;
+using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 
 namespace PackCall.Core.Test;
@@ -54,6 +56,56 @@ public sealed class CampaignReachApiPostgresTests : PostgresTestBase
             UPDATE telegram_bot_quotas SET next_request_at = now() WHERE bot_id = 12;
             """);
         Assert.Equal(["telegram:Retry"], await ReadNoticesAsync());
+    }
+
+    [PostgresFact]
+    public async Task CampaignReach_SingleDeferredWaitingReportsActiveQuotaThenRetry()
+    {
+        await using var app = await StartApiAsync();
+        using var client = CreateClient(app);
+        await CreateAsync(client, ("telegram", "253"));
+        using var created = await client.PostAsJsonAsync("/api/campaigns", new
+        {
+            name = "Ожидание", messageText = "Текст", selection = "all", channels = new[] { "telegram" }
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        await using var scope = _provider!.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var expiresAt = (await DatabaseNow()).AddMinutes(5);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE campaigns SET status = {(int)CampaignStatus.InProgress}, expires_at = now() + interval '1 hour' WHERE id = {id};
+            UPDATE deliveries SET delivery_status = {(int)DeliveryStatus.InProgress}, operator = 'telegram-bot',
+                worker_id = 'worker-A', lock_expires_at = {expiresAt}, attempt_count = 1, outcome_count = 0 WHERE campaign_id = {id};
+            INSERT INTO operator_route_quotas (channel, operator, quota_id) VALUES ('telegram', 'telegram-bot', 12);
+            """);
+        var delivery = await db.Deliveries.AsNoTracking().SingleAsync(row => row.CampaignId == id);
+        await scope.ServiceProvider.GetRequiredService<ISendQuotaStore>().PauseAsync(12, TimeSpan.FromHours(1), default);
+        Assert.NotNull(await scope.ServiceProvider.GetRequiredService<IDeliveryRepository>().RescheduleCapturedAsync(
+            delivery.Id, "worker-A", expiresAt, TimeSpan.FromHours(1), attempted: true, default));
+
+        async Task<string> ReasonAsync()
+        {
+            var card = await client.GetFromJsonAsync<JsonElement>($"/api/campaigns/{id}");
+            var notice = Assert.Single(card.GetProperty("summary").GetProperty("routeNotices").EnumerateArray());
+            return notice.GetProperty("reason").GetString()!;
+        }
+
+        Assert.Equal("Quota", await ReasonAsync());
+        await db.Database.ExecuteSqlRawAsync("""
+            UPDATE telegram_bot_quotas SET next_request_at = now(), limited_until = NULL,
+                circuit_open_until = now() + interval '1 hour' WHERE bot_id = 12
+            """);
+        Assert.Equal("Quota", await ReasonAsync());
+        await db.Database.ExecuteSqlRawAsync("""
+            UPDATE telegram_bot_quotas SET circuit_open_until = now(), probe_expires_at = now() + interval '1 hour' WHERE bot_id = 12
+            """);
+        Assert.Equal("Quota", await ReasonAsync());
+        await db.Database.ExecuteSqlRawAsync("""
+            UPDATE telegram_bot_quotas SET next_request_at = now(), limited_until = NULL,
+                circuit_open_until = NULL, probe_expires_at = NULL WHERE bot_id = 12
+            """);
+        Assert.Equal("Retry", await ReasonAsync());
     }
 
     [PostgresFact]

@@ -74,8 +74,9 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             ),
             notices AS (
                 SELECT activity.channel, activity.operator, CASE
-                    WHEN quota_wait OR (ready_at IS NOT NULL AND
-                        greatest(quota.next_request_at, quota.circuit_open_until, quota.probe_expires_at) > statement_timestamp()) THEN 'Quota'
+                    WHEN quota_wait OR (greatest(quota.next_request_at, quota.limited_until,
+                        quota.circuit_open_until, quota.probe_expires_at) > statement_timestamp()
+                        AND (ready_at IS NOT NULL OR retry_wait)) THEN 'Quota'
                     WHEN ready_at IS NOT NULL AND
                         greatest(ready_at, progressed_at, {campaign.UpdatedAt}) <= statement_timestamp() - interval '5 minutes'
                     THEN 'Idle'
