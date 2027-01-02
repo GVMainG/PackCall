@@ -61,4 +61,11 @@
 
 - [GitHub Actions test](https://github.com/GVMainG/PackCall/actions/runs/53307521111) завершился успешно. Пройдены проверки исходников, сборка комплекта, сверка digest и изолированный Runner. Дополнительный стенд переносимости на GitHub запускается только по отдельному профилю.
 - Стенд `packcall-isolated-vm105-b61t-b8a6fdd` проверил миграции и панель, смешанную кампанию `Sent / Sent`, запрет исходящего маршрута и восстановление Worker. Отчёт `194-github-stand/report.json` содержит тот же SHA и digest, статус очистки `passed`. ВМ восстановлена до `packcall-clean` и остановлена.
-- `py -3.14 scripts/ci/release.py promote --commit b8a6fdd4d70c38391b998cc4c5c5b8c37f879308 --local-report <артефакты>/194-local-b8a6fdd/report.json` подтвердил допуск к fast-forward. Продвижение и публикация ожидают подтверждения владельца для этого SHA.
+- `py -3.14 scripts/ci/release.py promote --commit b8a6fdd4d70c38391b998cc4c5c5b8c37f879308 --local-report <артефакты>/194-local-b8a6fdd/report.json` подтвердил допуск к fast-forward. Этот SHA владелец подтвердил для продвижения и публикации.
+
+## Продвижение и публикация
+
+- Владелец подтвердил продвижение `b8a6fdd4d70c38391b998cc4c5c5b8c37f879308` и выпуск beta.6.1 после успешных проверок. Ветки `master` и `test` указывают на подтверждённый SHA.
+- [GitHub Actions master](https://github.com/GVMainG/PackCall/actions/runs/53310063435) прошёл проверки исходников, сверку с комплектом test и изолированный стенд. Нагрузочный отчёт: 10000 доставок за 54.119 с. Стенд очистил временные ресурсы. ВМ вернулась к снимку packcall-clean и остановлена.
+- [v0.1.0-beta.6.1](https://github.com/GVMainG/PackCall/releases/tag/v0.1.0-beta.6.1) опубликован как предварительный выпуск. Объект аннотированного тега `1b78b90518e01e932ac9b62ddbb082b9ee28d889` указывает на подтверждённый коммит. Дата публикации: 01/02/2027 14:32:56.
+- ZIP скачан из GitHub Release и сверён с SHA256SUMS и комплектом test. SHA-256 — `38fd33be9acc6e7d4368fa8e7206e077f0e39ff8c6b17b21bb5cf7ba2d744d81`. Манифест ZIP и digest образов совпадают с результатами test и master. Артефакты: `194-published-download/` и `194-master-stand/report.json`.
