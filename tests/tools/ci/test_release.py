@@ -137,14 +137,16 @@ class ReleaseTests(unittest.TestCase):
                "exit_code": 0} for role in IMAGES),
         ]
         report = {"mode": "all", "commit": sha, "dirty": False, "status": "passed", "commands": commands,
-                  "images": {role: {"reference": role, "id": "sha256:" + "b" * 64} for role in IMAGES}}
+                  "images": {role: {"reference": role, "id": "sha256:" + "b" * 64} for role in IMAGES},
+                  "test_results": {"junit_cases": 2, "trx_results": 2}}
         junit_report = (
             '<testsuites><testsuite name="pytest" tests="2" failures="0" errors="0" skipped="0">'
             '<testcase name="a" /><testcase name="b" /></testsuite></testsuites>')
         trx_report = (
             '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'
-            '<ResultSummary><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>'
-            '<Results><UnitTestResult testId="1" testName="a" outcome="Passed" /></Results></TestRun>')
+            '<ResultSummary><Counters total="2" executed="2" passed="2" failed="0" /></ResultSummary>'
+            '<Results><UnitTestResult testId="1" testName="a" outcome="Passed" />'
+            '<UnitTestResult testId="2" testName="b" outcome="Passed" /></Results></TestRun>')
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -170,3 +172,12 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.local_evidence(evidence("trx-failed", trx=trx_report.replace(
                     'outcome="Passed"', 'outcome="Failed"')), sha)
+            with self.assertRaises(ValueError):
+                release.local_evidence(evidence("junit-empty", junit=junit_report.replace(
+                    '<testcase name="a" />', '').replace('<testcase name="b" />', '')), sha)
+            with self.assertRaises(ValueError):
+                release.local_evidence(evidence("junit-partial", junit=junit_report.replace(
+                    '<testcase name="b" />', '')), sha)
+            with self.assertRaises(ValueError):
+                release.local_evidence(evidence("trx-partial", trx=trx_report.replace(
+                    '<UnitTestResult testId="2" testName="b" outcome="Passed" />', '')), sha)

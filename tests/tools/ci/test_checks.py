@@ -43,3 +43,30 @@ class SharedChecksTests(unittest.TestCase):
         with patch.object(checks.sys, "argv", args), self.assertRaises(SystemExit) as failure:
             checks.main()
         self.assertEqual(2, failure.exception.code)
+
+    def test_report_preserves_actual_junit_case_count(self):
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "results"
+
+            def invoke(command, **kwargs):
+                command = list(map(str, command))
+                if command[:2] == ["git", "rev-parse"]:
+                    return subprocess.CompletedProcess(command, 0, stdout=sha)
+                if command[:2] == ["git", "status"]:
+                    return subprocess.CompletedProcess(command, 0, stdout="")
+                if "pytest" in command:
+                    report = next(Path(value) for value in command if str(value).startswith("--junitxml="))
+                    report = Path(str(report).split("=", 1)[1])
+                    report.write_text(
+                        '<testsuites><testsuite name="pytest" tests="3" failures="0" errors="0" skipped="0">'
+                        '<testcase name="a" /><testcase name="b" /></testsuite></testsuites>', encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, stdout="")
+
+            with (
+                patch.object(checks.sys, "argv", ["checks.py", "quick", "--output", str(output)]),
+                patch.object(checks.subprocess, "run", side_effect=invoke),
+            ):
+                self.assertEqual(0, checks.main())
+            report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(2, report["test_results"]["junit_cases"])

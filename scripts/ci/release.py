@@ -85,8 +85,17 @@ def local_evidence(path, commit):
     missing = [name for name, present in required.items() if not present]
     if missing:
         raise ValueError("The local report is incomplete; missing: " + ", ".join(missing))
-    command(sys.executable, ROOT / "scripts/ci/check_junit.py", "--forbid-skipped", path.parent / "python.xml")
-    command(sys.executable, ROOT / "scripts/ci/check_trx.py", "--forbid-skipped", path.parent / "postgres/full.trx")
+    try:
+        junit_cases = report["test_results"]["junit_cases"]
+        trx_results = report["test_results"]["trx_results"]
+        if not isinstance(junit_cases, int) or not isinstance(trx_results, int) or junit_cases <= 0 or trx_results <= 0:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("The local report has no independent test result counts") from None
+    command(sys.executable, ROOT / "scripts/ci/check_junit.py", "--forbid-skipped",
+            "--expected-results", junit_cases, path.parent / "python.xml")
+    command(sys.executable, ROOT / "scripts/ci/check_trx.py", "--forbid-skipped",
+            "--expected-results", trx_results, path.parent / "postgres/full.trx")
 
 
 def read_bundle(bundle, commit, registry=REGISTRY):
