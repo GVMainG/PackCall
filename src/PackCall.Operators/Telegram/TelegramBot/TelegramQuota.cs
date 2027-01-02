@@ -3,24 +3,26 @@ using PackCall.Core.Sending;
 namespace PackCall.Operators.Telegram.TelegramBot;
 
 /// <summary>Предоставляет разрешения на отправку и паузы квоты конкретного бота через общее хранилище.</summary>
-public sealed class TelegramQuota(ISendQuotaStore store, long quotaId, TimeSpan interval, TimeSpan[]? circuitIntervals = null)
+public sealed class TelegramQuota(ISendQuotaStore store, long quotaId, TimeSpan interval, TimeSpan[]? circuitIntervals = null,
+    OperatorKey? route = null)
     : ITelegramQuota
 {
     internal static readonly TimeSpan[] DefaultCircuitIntervals =
         [TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120),
          TimeSpan.FromSeconds(240), TimeSpan.FromSeconds(300)];
+    private readonly OperatorKey _route = route ?? TelegramBotModule.RouteKey;
 
     internal long BotId => quotaId;
     /// <inheritdoc/>
     public async Task WaitForPermitAsync(CancellationToken ct)
     {
-        await store.BindRouteAsync(TelegramBotModule.RouteKey, quotaId, ct);
+        await store.BindRouteAsync(_route, quotaId, ct);
         await store.WaitForPermitAsync(quotaId, interval, ct);
     }
 
     internal async Task<TelegramSendPermit> WaitForDeliveryPermitAsync(CancellationToken ct)
     {
-        await store.BindRouteAsync(TelegramBotModule.RouteKey, quotaId, ct);
+        await store.BindRouteAsync(_route, quotaId, ct);
         return await store.WaitForDeliveryPermitAsync(quotaId, interval, ct);
     }
 

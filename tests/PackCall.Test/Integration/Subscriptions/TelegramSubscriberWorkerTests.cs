@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Core.Entities;
 using PackCall.Core.Hosting;
+using PackCall.Core.Repositorys;
 using PackCall.Core.Sending;
 using PackCall.Core.Services;
 using PackCall.Core.Subscriptions;
@@ -122,6 +123,80 @@ public sealed class TelegramSubscriberWorkerTests : PostgresTestBase
         var initializer = provider.GetRequiredKeyedService<TelegramWorkerInitializer>(TelegramBotModule.RouteKey);
         Assert.Equal(OperatorPreparationStatus.Ready, await initializer.TryPrepareAsync(default));
         Assert.Empty(provider.GetServices<ITelegramSubscriberRoute>());
+    }
+
+    [PostgresFact]
+    public async Task LivePermitPreservesEmulatorQuotaRoute()
+    {
+        await using var provider = await BuildHostedProviderAsync(prod: false, emulatorOnly: false,
+            new FakeTransport(), new FakeEmailSender());
+        foreach (var key in provider.GetRequiredService<ConfiguredOperators>().Keys)
+            Assert.Equal(OperatorPreparationStatus.Ready,
+                await provider.GetRequiredKeyedService<TelegramWorkerInitializer>(key).TryPrepareAsync(default));
+        var store = provider.GetRequiredService<ISendQuotaStore>();
+        await store.PauseAsync(BotId, TimeSpan.FromHours(1), default);
+        var sender = (TelegramSender)provider.GetRequiredKeyedService<IMessageSender>(TelegramLiveBotModule.LiveRouteKey);
+
+        var result = await sender.SendWhenAdmittedAsync(
+            new SendRequest(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ContactChannel.Telegram, "42", "text"),
+            _ => Task.FromResult(false), default);
+
+        Assert.NotNull(result?.RetryAfter);
+        await using var db = await provider.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        async Task<long> QuotaId(OperatorKey key) => await db.Database.SqlQuery<long>($"""
+            SELECT quota_id AS "Value" FROM operator_route_quotas WHERE channel = {key.Channel} AND operator = {key.Name}
+            """).SingleAsync();
+        Assert.Equal(0, await QuotaId(TelegramBotModule.RouteKey));
+        Assert.Equal(BotId, await QuotaId(TelegramLiveBotModule.LiveRouteKey));
+    }
+
+    [PostgresFact]
+    public async Task QuotaRoutesCaptureIndependentlyAcrossWorkersAndRestore()
+    {
+        await using var provider = await BuildHostedProviderAsync(prod: false, emulatorOnly: false,
+            new FakeTransport(), new FakeEmailSender());
+        foreach (var key in provider.GetRequiredService<ConfiguredOperators>().Keys)
+            Assert.Equal(OperatorPreparationStatus.Ready,
+                await provider.GetRequiredKeyedService<TelegramWorkerInitializer>(key).TryPrepareAsync(default));
+        await using var scope = provider.CreateAsyncScope();
+        var contacts = scope.ServiceProvider.GetRequiredService<IContactRepository>();
+        var contact = await contacts.CreateAsync(Contact.Create([(ContactChannel.Telegram, "42")], DateTime.UtcNow), default);
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        foreach (var key in new[] { TelegramBotModule.RouteKey, TelegramLiveBotModule.LiveRouteKey })
+        {
+            var campaign = await campaigns.CreateCampaignAsync(key.Name, "text", [contact.Id], [ContactChannel.Telegram],
+                default, operators: [(ContactChannel.Telegram, key.Name)]);
+            await campaigns.StartCampaignAsync(campaign.Id, default);
+        }
+        var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var repository = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var store = provider.GetRequiredService<ISendQuotaStore>();
+
+        await store.PauseAsync(BotId, TimeSpan.FromHours(1), default);
+        var fake = Assert.Single(await processor.CaptureBatchAsync(2, "worker-A", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(TelegramBotModule.RouteKey.Name, fake.Operator);
+        Assert.NotNull(await repository.ReleaseCapturedAsync(fake.Id, "worker-A", fake.LockExpiresAt!.Value,
+            await DatabaseNow(), default));
+
+        await using var db = await provider.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE telegram_bot_quotas SET limited_until = NULL, circuit_open_until = NULL, probe_expires_at = NULL,
+                next_request_at = clock_timestamp() WHERE bot_id = {BotId}
+            """);
+        await store.PauseAsync(0, TimeSpan.FromHours(1), default);
+        var live = Assert.Single(await processor.CaptureBatchAsync(2, "worker-B", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(TelegramLiveBotModule.LiveRouteKey.Name, live.Operator);
+
+        await db.Database.ExecuteSqlRawAsync("DELETE FROM operator_route_quotas");
+        await using var restored = await BuildHostedProviderAsync(prod: false, emulatorOnly: false,
+            new FakeTransport(), new FakeEmailSender());
+        foreach (var key in restored.GetRequiredService<ConfiguredOperators>().Keys)
+            Assert.Equal(OperatorPreparationStatus.Ready,
+                await restored.GetRequiredKeyedService<TelegramWorkerInitializer>(key).TryPrepareAsync(default));
+        foreach (var (key, expected) in new[] { (TelegramBotModule.RouteKey, 0L), (TelegramLiveBotModule.LiveRouteKey, BotId) })
+            Assert.Equal(expected, await db.Database.SqlQuery<long>($"""
+                SELECT quota_id AS "Value" FROM operator_route_quotas WHERE channel = {key.Channel} AND operator = {key.Name}
+                """).SingleAsync());
     }
 
     [PostgresFact]
