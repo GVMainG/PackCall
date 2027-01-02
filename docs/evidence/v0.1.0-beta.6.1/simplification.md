@@ -11,3 +11,15 @@
 - До: `artifacts/ci/issue-190-before-99df2d0/before.trx` — 27 passed, 0 failed, 0 skipped.
 - После: `artifacts/ci/issue-190-after/after.trx` — 27 passed, 0 failed, 0 skipped.
 - Команда: `dotnet test tests/PackCall.Test --filter "FullyQualifiedName~ContactsSearchApiPostgresTests|FullyQualifiedName~CampaignCancelApiPostgresTests|FullyQualifiedName~CampaignCancelTests|FullyQualifiedName~CampaignFormationPostgresTests|FullyQualifiedName~CampaignLifecyclePostgresTests"` на стенде SDK 10 и PostgreSQL 18.6.
+
+## #191 Номер зарегистрированной попытки
+
+- Тег `v0.1.0-beta.6.0` (`e05a4719a9a6fdfd4ea349ab6d80377bcacd20c8`): 57 тестов. База сравнения непосредственно до правки: `bdc300aeb35dc43530af85961b4b038b344aad94`.
+- `DeliveryRepository.cs`: 540 → 536 строк. PostgreSQL выполняет один атомарный `UPDATE`; возвращаемый набор сокращён с 24 столбцов `deliveries` до одного `attempt_count`. Обе версии выполнили 81 команду регистрации в одинаковом наборе тестов по журналу PostgreSQL с `log_statement=all`.
+- До и после прошли 59 тестов, 0 пропусков. Проверены номер попытки, истечение закрепления и кампании, поздний успех, цепочки повторов, смена адреса, отписка и задержка записи после ответа оператора.
+- Отчёты: `artifacts/ci/beta61-epic179/191-{release-base,before,after}/run-1.trx`. Для воспроизведения на SDK 10 и чистой PostgreSQL 18.6 применить миграции и запустить:
+
+```bash
+dotnet run --project src/PackCall.Migrator
+dotnet test tests/PackCall.Test --filter "FullyQualifiedName~DeliveryAttemptRegistrationPostgresTests|FullyQualifiedName~TelegramSubscriptionDeliveryPostgresTests|FullyQualifiedName~CampaignRetryPostgresTests|FullyQualifiedName~CampaignExpiryPostgresTests|FullyQualifiedName~DeliveryRetryPostgresTests|FullyQualifiedName~DeliveryResultLeasePostgresTests|FullyQualifiedName~DbResiliencePostgresTests|FullyQualifiedName~LateSuccessPostgresTests" --logger trx
+```

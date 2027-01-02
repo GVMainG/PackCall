@@ -149,8 +149,7 @@ public sealed class DeliveryRepository(
         var inProgress = (int)DeliveryStatus.InProgress;
         var campaignInProgress = (int)CampaignStatus.InProgress;
         // Регистрация под FOR UPDATE: номер попытки уникален и последователен, право проверяется до HTTP.
-        var registered = await dbContext.Deliveries
-            .FromSqlInterpolated($$"""
+        return await dbContext.Database.SqlQuery<int?>($$"""
                 WITH active_campaign AS MATERIALIZED (
                     SELECT campaign.id, campaign.expires_at
                     FROM campaigns AS campaign
@@ -195,11 +194,8 @@ public sealed class DeliveryRepository(
                 FROM decision
                 WHERE delivery.id = decision.id AND decision.lock_expires_at > decision.now
                   AND decision.expires_at > decision.now
-                RETURNING delivery.*
-                """)
-            .AsNoTracking()
-            .ToListAsync(ct);
-        return registered.Count == 0 ? null : registered[0].AttemptCount;
+                RETURNING delivery.attempt_count AS "Value"
+                """).AsAsyncEnumerable().SingleOrDefaultAsync(ct);
     }
 
     /// <inheritdoc/>
