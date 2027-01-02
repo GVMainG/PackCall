@@ -32,12 +32,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
 
         var contacts = await dbContext.CampaignContacts.LongCountAsync(contact => contact.CampaignId == id, ct);
         var channels = await GetChannelsAsync(id, ct);
-        var deliveries = await CountDeliveriesAsync(id, ct);
-        var campaignDeliveries = dbContext.Deliveries.Where(delivery => delivery.CampaignId == id);
-        var reach = await campaignDeliveries
-            .Select(delivery => delivery.ContactId).Distinct().LongCountAsync(ct);
-        var confirmedReach = await campaignDeliveries.Where(delivery => delivery.DeliveryStatus == DeliveryStatus.Sent)
-            .Select(delivery => delivery.ContactId).Distinct().LongCountAsync(ct);
+        var summary = await ReadDeliverySummaryAsync(id, ct);
         var notices = campaign.Status == CampaignStatus.InProgress ? await GetRouteNoticesAsync(campaign, ct) : [];
         var retryBases = campaign.ParentCampaignId.HasValue ? await dbContext.Database.SqlQuery<RetryCancellationBasis>($"""
             SELECT d.cancelled_by_delivery_id AS "DeliveryId", accepted_campaign.id AS "CampaignId",
@@ -50,8 +45,10 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             ORDER BY d.cancelled_by_delivery_id
             """).ToListAsync(ct) : [];
         await transaction.CommitAsync(ct);
+        var deliveries = new DeliveryStatusCounts(checked((int)summary.Total), summary.Waiting, summary.InProgress,
+            summary.Sent, summary.Failed, summary.Unknown, summary.Cancelled);
         return new CampaignDetails(campaign, deliveries, contacts, channels.Order(StringComparer.Ordinal).ToArray(),
-            reach, confirmedReach) { RouteNotices = notices, RetryCancellationBases = retryBases };
+            summary.PlannedReach, summary.ConfirmedReach) { RouteNotices = notices, RetryCancellationBases = retryBases };
     }
 
     private Task<List<CampaignRouteNotice>> GetRouteNoticesAsync(Campaign campaign, CancellationToken ct) =>
@@ -74,8 +71,9 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             ),
             notices AS (
                 SELECT activity.channel, activity.operator, CASE
-                    WHEN quota_wait OR (ready_at IS NOT NULL AND
-                        greatest(quota.next_request_at, quota.circuit_open_until, quota.probe_expires_at) > statement_timestamp()) THEN 'Quota'
+                    WHEN quota_wait OR (greatest(quota.next_request_at, quota.limited_until,
+                        quota.circuit_open_until, quota.probe_expires_at) > statement_timestamp()
+                        AND (ready_at IS NOT NULL OR retry_wait)) THEN 'Quota'
                     WHEN ready_at IS NOT NULL AND
                         greatest(ready_at, progressed_at, {campaign.UpdatedAt}) <= statement_timestamp() - interval '5 minutes'
                     THEN 'Idle'
@@ -92,21 +90,22 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
             ORDER BY channel, operator
             """).ToListAsync(ct);
 
-    /// <summary>Считает доставки кампании по статусам для статистики.</summary>
-    private async Task<DeliveryStatusCounts> CountDeliveriesAsync(Guid campaignId, CancellationToken ct)
-    {
-        var counts = await dbContext.Deliveries.AsNoTracking()
-            .Where(delivery => delivery.CampaignId == campaignId)
-            .GroupBy(delivery => delivery.DeliveryStatus)
-            .Select(group => new { Status = group.Key, Count = group.Count() })
-            .ToListAsync(ct);
+    private Task<DeliverySummary> ReadDeliverySummaryAsync(Guid campaignId, CancellationToken ct) =>
+        dbContext.Database.SqlQuery<DeliverySummary>($"""
+            SELECT count(*) AS "Total",
+                count(*) FILTER (WHERE delivery_status = {(int)DeliveryStatus.Waiting})::int AS "Waiting",
+                count(*) FILTER (WHERE delivery_status = {(int)DeliveryStatus.InProgress})::int AS "InProgress",
+                count(*) FILTER (WHERE delivery_status = {(int)DeliveryStatus.Sent})::int AS "Sent",
+                count(*) FILTER (WHERE delivery_status = {(int)DeliveryStatus.Failed})::int AS "Failed",
+                count(*) FILTER (WHERE delivery_status = {(int)DeliveryStatus.Unknown})::int AS "Unknown",
+                count(*) FILTER (WHERE delivery_status = {(int)DeliveryStatus.Cancelled})::int AS "Cancelled",
+                count(DISTINCT contact_id) AS "PlannedReach",
+                count(DISTINCT contact_id) FILTER (WHERE delivery_status = {(int)DeliveryStatus.Sent}) AS "ConfirmedReach"
+            FROM deliveries WHERE campaign_id = {campaignId}
+            """).SingleAsync(ct);
 
-        int Count(DeliveryStatus status) => counts.FirstOrDefault(item => item.Status == status)?.Count ?? 0;
-        return new DeliveryStatusCounts(counts.Sum(item => item.Count),
-            Count(DeliveryStatus.Waiting), Count(DeliveryStatus.InProgress),
-            Count(DeliveryStatus.Sent), Count(DeliveryStatus.Failed),
-            Count(DeliveryStatus.Unknown), Count(DeliveryStatus.Cancelled));
-    }
+    private sealed record DeliverySummary(long Total, int Waiting, int InProgress, int Sent, int Failed, int Unknown,
+        int Cancelled, long PlannedReach, long ConfirmedReach);
 
     /// <inheritdoc/>
     public async Task<IReadOnlyList<string>> GetChannelsAsync(Guid id, CancellationToken ct) =>
@@ -434,10 +433,7 @@ public sealed class CampaignRepository(AppDbContext dbContext, IDbContextFactory
     }
 
     /// <inheritdoc/>
-    public async Task DeleteIfFormingAsync(Guid id, CancellationToken ct) =>
-        await dbContext.Campaigns
-            .Where(campaign => campaign.Id == id && campaign.Status == CampaignStatus.Forming)
-            .ExecuteDeleteAsync(ct);
+    public Task DeleteIfFormingAsync(Guid id, CancellationToken ct) => TryCancelFormingAsync(id, ct);
 
     /// <inheritdoc/>
     public async Task<bool> TryCancelFormingAsync(Guid id, CancellationToken ct) =>

@@ -361,6 +361,8 @@ internal sealed class FakeDeliveryRepository : IDeliveryRepository
     public Task<Delivery?> Get(Guid id, CancellationToken ct) =>
         Task.FromResult(_store.SingleOrDefault(d => d.Id == id));
 
+    public Task<Delivery?> GetFresh(Guid id, CancellationToken ct) => Get(id, ct);
+
     public Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct)
     {
         var deliveries = _store.Where(d => d.CampaignId == campaignId).OrderBy(d => d.Id).ToList();

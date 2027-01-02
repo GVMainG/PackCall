@@ -1147,35 +1147,56 @@ async def main():
 
         # --- S26 импорт CSV: кавычки и запятые, ошибки и дубли с номерами записей (#144) ---
         async def s26():
-            csv_text = ("displayName,email,telegram\n"
-                        "\"Ким, Анна\",csv-anna@example.test,\n"
-                        "Без адреса,,\n"
-                        "Дубль,csv-anna@example.test,\n"
-                        "Ошибка,not-an-email,\n"
-                        "\"Чат \"\"42\"\"\",,42\n")
+            csv_rows = [
+                "displayName,email,telegram",
+                "\"Ким,\nАнна\",csv-anna@example.test,",
+                "Без адреса,,",
+                "Дубль,csv-anna@example.test,",
+                "Ошибка,not-an-email,",
+                "\"Чат \"\"42\"\"\",,42",
+            ]
+            csv_rows += [f",csv-{n}@example.test," for n in range(1, 9996)]
+            csv_rows.append('""')
+            csv_text = "\n".join(csv_rows)
             path = RUN / "import.csv"
             path.write_text(csv_text, encoding="utf-8")
             before = api_call("GET", "contacts?pageSize=1")[2]["totalCount"]
             await goto("#/contacts/import")
             await wait_selector("#import-file")
             await page.set_input_files("#import-file", str(path))
-            await wait_text("#import-summary", "Записей: 5")
+            await wait_text("#import-summary", "Записей: 10001")
+            await wait_text("#import-summary", "Пакетов: 2")
+            request_start = len(requests_log)
             await page.click("#run-import")
-            await wait_text("#import-result", "Импорт завершён")
+            await wait_text("#import-result", "Импорт завершён", timeout=240)
             text = await page.locator("#import-result").text_content()
-            assert "Сохранено контактов: 2" in text and "Пропущено записей: 3" in text
+            assert "Сохранено контактов: 9997" in text and "Пропущено записей: 4" in text
             numbers = await page.locator("#import-skipped tbody tr td:first-child").all_text_contents()
-            assert numbers == ["2", "3", "4"], "номера пропусков CSV: " + str(numbers)
+            assert numbers == ["2", "3", "4", "10001"], "номера пропусков CSV: " + str(numbers)
             body = await page.locator("#import-skipped").text_content()
             assert "Дубль" in body and "Ошибка" in body and "Без адреса" in body
-            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 2
-            posts = [r for r in requests_log
-                     if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/contacts/import"]
-            sent = json.loads(posts[-1]["post_data"])["contacts"]
-            assert sent[0]["displayName"] == "Ким, Анна"
+            values = await page.locator("#import-skipped tbody tr td:nth-child(2)").all_text_contents()
+            assert values[-1].strip() == "—", "исходное значение записи 10001: " + str(values[-1])
+            reasons = await page.locator("#import-skipped tbody tr td:last-child").all_text_contents()
+            assert "Укажите хотя бы один адрес контакта." in reasons[-1]
+            assert api_call("GET", "contacts?pageSize=1")[2]["totalCount"] == before + 9997
+            new_posts = [r for r in requests_log[request_start:]
+                         if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/contacts/import"]
+            assert [json.loads(r["post_data"])["firstRecordNumber"] for r in new_posts] == [1, 10001]
+            sent = [contact for post in new_posts for contact in json.loads(post["post_data"])["contacts"]]
+            assert sent[0]["displayName"] == "Ким," + os.linesep + "Анна", repr(sent[0])
             assert sent[1]["channels"] == []
             assert sent[4]["displayName"] == 'Чат "42"'
             assert sent[4]["channels"] == [{"channel": "telegram", "address": "42"}]
+            assert sent[-1]["channels"] == []
+
+            unclosed = RUN / "import-unclosed.csv"
+            unclosed.write_text('email\n"unfinished\nanother@example.test', encoding="utf-8")
+            await page.set_input_files("#import-file", str(unclosed))
+            await wait_text("#import-parse-error", "не закрыта кавычка")
+            after_error = [r for r in requests_log[request_start:]
+                           if r["method"] == "POST" and urlsplit(r["url"]).path == "/api/contacts/import"]
+            assert len(after_error) == len(new_posts), "ошибка разбора отправила пакет"
         await check("S26-import-csv", s26)
 
         # --- S27 потеря ответа пакета: подтверждённые данные сохранены, продолжение без дублей (#144) ---

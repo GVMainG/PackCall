@@ -111,6 +111,13 @@ class CheckTrxTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("reports failures", result.stderr)
 
+    def test_partial_results_fail_against_successful_counters(self):
+        content = trx(("One", "Passed"), ("Two", "Passed"))
+        content = content.replace(result("Two"), "")
+        completed = self.run_on(content)
+        self.assertEqual(1, completed.returncode)
+        self.assertIn("incomplete", completed.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

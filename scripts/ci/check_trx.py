@@ -37,6 +37,7 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="fail when the report contains skipped tests",
     )
+    parser.add_argument("--expected-results", type=int, help="require this number of UnitTestResult elements")
     args = parser.parse_args(argv[1:])
 
     try:
@@ -56,6 +57,17 @@ def main(argv: list[str]) -> int:
         except ValueError:
             declared = 1
     executed = len(results) - skipped
+    passed = sum(1 for result in results if result.get("outcome") == _PASSED)
+    summary_mismatch = False
+    if counters is not None:
+        try:
+            summary_mismatch = (
+                int(counters.get("total") or 0) != len(results)
+                or int(counters.get("executed") or 0) != executed
+                or counters.get("passed") is not None and int(counters.get("passed") or 0) != passed
+            )
+        except ValueError:
+            declared = 1
     if executed == 0:
         print(f"FAIL: TRX {args.report} contains no executed tests", file=sys.stderr)
         return 1
@@ -71,6 +83,12 @@ def main(argv: list[str]) -> int:
             f"FAIL: TRX {args.report} reports {skipped} skipped test(s); skips are forbidden here",
             file=sys.stderr,
         )
+        return 1
+
+    if args.expected_results is not None and len(results) != args.expected_results:
+        summary_mismatch = True
+    if summary_mismatch:
+        print(f"FAIL: TRX {args.report} is incomplete: result counts differ from the summary", file=sys.stderr)
         return 1
 
     print(f"OK: {executed} test(s) executed, {skipped} skipped ({args.report})")

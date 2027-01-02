@@ -91,6 +91,8 @@ public class TelegramBotModule : IOperatorModule
         services.AddKeyedSingleton<ITelegramRegistrationTransport>(Key, (_, _) => new TelegramRegistrationTransport());
         services.AddKeyedSingleton<ITelegramSubscriberRoute>(Key, (provider, key) =>
             provider.GetRequiredKeyedService<TelegramWorkerInitializer>(key));
+        services.AddSingleton<ITelegramSubscriberRoute>(provider =>
+            provider.GetRequiredKeyedService<ITelegramSubscriberRoute>(Key));
         if (!_liveTest)
         {
             services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram,
@@ -110,7 +112,7 @@ public class TelegramBotModule : IOperatorModule
         var settings = initializer.Settings;
         var quotaPolicy = QuotaPolicy(settings, live);
         return new TelegramSender(live.Endpoint, new TelegramQuota(provider.GetRequiredService<ISendQuotaStore>(),
-            quotaPolicy.QuotaId, quotaPolicy.Interval, settings.CircuitIntervals),
+            quotaPolicy.QuotaId, quotaPolicy.Interval, settings.CircuitIntervals, route: initializer.Key),
             logger: provider.GetRequiredService<ILogger<TelegramSender>>(), paid: settings.Paid,
             subscriptionBotId: live.BotId);
     }

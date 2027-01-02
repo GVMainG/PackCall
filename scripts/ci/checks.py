@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,6 +63,7 @@ def main():
         "environment": {"os": platform.platform(), "arch": platform.machine(), "python": platform.python_version()},
         "commands": [],
         "images": {},
+        "test_results": {},
         "status": "failed",
     }
 
@@ -90,6 +92,7 @@ def main():
             run(PYTHON, "-m", "pytest", "tests/tools/ci", "tests/tools/performance",
                 "tests/tools/operators", "-q", f"--junitxml={junit}")
             run(PYTHON, "scripts/ci/check_junit.py", "--forbid-skipped", junit)
+            report["test_results"]["junit_cases"] = len(ET.parse(junit).getroot().findall(".//testcase"))
         if args.mode in ("all", "build"):
             report["environment"]["dotnet_sdk"] = run("dotnet", "--version", capture=True)
             audit = ("-p:NuGetAudit=true", "-p:NuGetAuditMode=all",
@@ -101,6 +104,8 @@ def main():
             )
         if args.mode in ("all", "test"):
             run(PYTHON, "scripts/performance/postgres_tests.py", "--output", output / "postgres")
+            trx = output / "postgres" / "full.trx"
+            report["test_results"]["trx_results"] = len(ET.parse(trx).getroot().findall(".//{*}UnitTestResult"))
         if args.mode in ("all", "images"):
             for name in dict.fromkeys(args.role or IMAGES):
                 dockerfile, context = IMAGES[name]
@@ -119,7 +124,7 @@ def main():
                 report["images"][image] = {"digest": image.split("@")[1], "revision": revision}
         report["status"] = "passed"
         return 0
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:
         print(f"Check failed: {error}", file=sys.stderr)
         return 1
     finally:

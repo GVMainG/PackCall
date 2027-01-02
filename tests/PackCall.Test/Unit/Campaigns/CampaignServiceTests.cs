@@ -31,6 +31,18 @@ public class CampaignServiceTests
     private async Task<Guid> CreateCampaignWithOperatorsAsync(params (string Channel, string Name)[] operators) =>
         (await _service.CreateCampaignAsync("Кампания", "Текст", null, [ContactChannel.Email], default, operators)).Id;
 
+    [Fact]
+    public void RecipientsPageChecksArgumentsThenCancellationThenOffset()
+    {
+        var cancelled = new CancellationToken(canceled: true);
+        Assert.Throws<ArgumentOutOfRangeException>("pageSize",
+            () => { _ = _service.GetRecipientsAsync(int.MaxValue, 0, cancelled); });
+        Assert.Throws<OperationCanceledException>(
+            () => { _ = _service.GetRecipientsAsync(int.MaxValue, 2, cancelled); });
+        Assert.Throws<ArgumentOutOfRangeException>("pageNumber",
+            () => { _ = _service.GetRecipientsAsync(int.MaxValue, 2, CancellationToken.None); });
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("invalid-email")]

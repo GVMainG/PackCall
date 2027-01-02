@@ -87,6 +87,31 @@ class CheckJunitTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("failure(s) or error(s)", result.stderr)
 
+    def test_missing_all_testcases_fails_with_successful_summary(self):
+        result = self.run_on(junit(2).replace('<testcase name="t{i}" />', ""))
+        self.assertEqual(1, result.returncode)
+        self.assertIn("no testcase", result.stderr)
+
+    def test_partial_testcases_fail_with_expected_count(self):
+        content = junit(2).replace('<testcase name="t{i}" />', "", 1)
+        result = self.run_on(content, "--expected-results", "2")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("incomplete", result.stderr)
+
+    def test_subtests_pass_with_expected_case_count(self):
+        result = self.run_on(junit(1), "--expected-results", "1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        result = self.run_on(junit(1).replace('tests="1"', 'tests="3"'), "--expected-results", "1")
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_nested_suites_are_counted_once(self):
+        content = (
+            '<testsuites><testsuite name="parent" tests="3" failures="0" errors="0" skipped="0">'
+            '<testcase name="parent-case" /><testsuite name="child" tests="2" failures="0" errors="0" skipped="0">'
+            '<testcase name="child-a" /><testcase name="child-b" /></testsuite></testsuite></testsuites>')
+        result = self.run_on(content, "--expected-results", "3")
+        self.assertEqual(0, result.returncode, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

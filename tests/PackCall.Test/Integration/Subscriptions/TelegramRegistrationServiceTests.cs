@@ -119,12 +119,43 @@ public sealed class TelegramRegistrationServiceTests : PostgresTestBase
         await service.HandleAsync(BotId, new TelegramUpdate(1, ChatId, "user@example.test", true), default);
         var reply = await service.HandleAsync(BotId, new TelegramUpdate(2, ChatId, email.Sent[0].Code, true), default);
 
-        Assert.Contains("разным контактам", reply?.Text);
+        Assert.Contains("нельзя связать одной подпиской", reply?.Text);
         Assert.Null((await SessionAsync()).ConfirmedAt);
         Assert.Equal(2, (await ContactsAsync()).Count);
         await service.HandleAsync(BotId, new TelegramUpdate(2, ChatId, email.Sent[0].Code, true), default);
         Assert.Equal(2, (await ContactsAsync()).Count);
         Assert.NotEqual(emailContact.Id, telegramContact.Id);
+    }
+
+    [PostgresTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmationWithOccupiedChannelReturnsConflictWithoutChanges(bool differentChat)
+    {
+        await CreateContactAsync(
+            (ContactChannel.Email, "user@example.test"), (ContactChannel.Telegram, ChatId.ToString()));
+        var existing = Assert.Single(await ContactsAsync());
+        var sessionChat = differentChat ? ChatId + 1 : ChatId;
+        var enteredEmail = differentChat ? "user@example.test" : "other@example.test";
+        var (service, email, _) = CreateService();
+        await service.HandleAsync(BotId, new TelegramUpdate(1, sessionChat, enteredEmail, true), default);
+
+        var reply = await service.HandleAsync(BotId, new TelegramUpdate(2, sessionChat, email.Sent[0].Code, true), default);
+
+        Assert.Contains("Обратитесь к оператору.", reply?.Text);
+        var contact = Assert.Single(await ContactsAsync());
+        Assert.Equal(existing.Id, contact.Id);
+        Assert.Equal(existing.UpdatedAt, contact.UpdatedAt);
+        Assert.Equal([(ContactChannel.Email, "user@example.test"), (ContactChannel.Telegram, ChatId.ToString())],
+            contact.Channels.OrderBy(row => row.Channel).Select(row => (row.Channel, row.Address)).ToArray());
+        var session = await SessionAsync(sessionChat);
+        Assert.Null(session.ConfirmedAt);
+        Assert.Null(session.ContactId);
+
+        var repeated = await service.HandleAsync(BotId, new TelegramUpdate(2, sessionChat, email.Sent[0].Code, true), default);
+        Assert.Equal(reply?.Text, repeated?.Text);
+        Assert.Single(email.Sent);
+        Assert.Single(await ContactsAsync());
     }
 
     [PostgresFact]
@@ -182,14 +213,39 @@ public sealed class TelegramRegistrationServiceTests : PostgresTestBase
             new TelegramUpdate(3, ChatId, "/stop", true), default))?.Text);
         Assert.NotNull((await SessionAsync()).UnsubscribedAt);
         Assert.Equal("Подписка уже отменена.", (await service.HandleAsync(BotId,
-            new TelegramUpdate(3, ChatId, "/stop", true), default))?.Text);
+            new TelegramUpdate(4, ChatId, "/stop", true), default))?.Text);
         Assert.Equal("Подписка возобновлена.", (await service.HandleAsync(BotId,
-            new TelegramUpdate(4, ChatId, "/start", true), default))?.Text);
+            new TelegramUpdate(5, ChatId, "/start", true), default))?.Text);
         Assert.Null((await SessionAsync()).UnsubscribedAt);
         Assert.Equal("Подписка уже подтверждена.", (await service.HandleAsync(BotId,
-            new TelegramUpdate(4, ChatId, "/start", true), default))?.Text);
+            new TelegramUpdate(6, ChatId, "/start", true), default))?.Text);
         Assert.Single(await ContactsAsync());
         Assert.Single(email.Sent);
+    }
+
+    [PostgresFact]
+    public async Task DelayedStartCannotUndoLaterStop()
+    {
+        var (service, email, repository) = CreateService();
+        await service.HandleAsync(BotId, new TelegramUpdate(1, ChatId, "user@example.test", true), default);
+        await service.HandleAsync(BotId, new TelegramUpdate(2, ChatId, email.Sent[0].Code, true), default);
+        var otherRepository = new TelegramRegistrationRepository(
+            _provider!.GetRequiredService<IDbContextFactory<AppDbContext>>());
+        var otherWorker = new TelegramRegistrationService(otherRepository, email);
+        var start = new TelegramUpdate(3, ChatId, "/start", true);
+        await service.HandleAsync(BotId, start, default);
+        await repository.SaveLastUpdateIdAsync(BotId, 3, default);
+        await otherWorker.HandleAsync(BotId, new TelegramUpdate(4, ChatId, "/stop", true), default);
+        await otherRepository.SaveLastUpdateIdAsync(BotId, 4, default);
+
+        var delayed = await service.HandleAsync(BotId, start, default);
+
+        Assert.Null(delayed);
+        Assert.NotNull((await SessionAsync()).UnsubscribedAt);
+        Assert.Equal(4, await repository.GetLastUpdateIdAsync(BotId, default));
+        var resumed = await otherWorker.HandleAsync(BotId, new TelegramUpdate(5, ChatId, "/start", true), default);
+        Assert.Equal("Подписка возобновлена.", resumed?.Text);
+        Assert.Null((await SessionAsync()).UnsubscribedAt);
     }
 
     [PostgresFact]
@@ -231,10 +287,10 @@ public sealed class TelegramRegistrationServiceTests : PostgresTestBase
         return (new TelegramRegistrationService(repository, email), email, repository);
     }
 
-    private async Task<TelegramRegistrationSession> SessionAsync()
+    private async Task<TelegramRegistrationSession> SessionAsync(long chatId = ChatId)
     {
         await using var db = await CreateDbAsync();
-        return await db.TelegramRegistrationSessions.SingleAsync(row => row.BotId == BotId && row.ChatId == ChatId);
+        return await db.TelegramRegistrationSessions.SingleAsync(row => row.BotId == BotId && row.ChatId == chatId);
     }
 
     private async Task<List<Contact>> ContactsAsync()

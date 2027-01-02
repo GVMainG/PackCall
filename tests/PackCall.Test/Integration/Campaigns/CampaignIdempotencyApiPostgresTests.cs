@@ -1,10 +1,13 @@
+using FakeItEasy;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Api.Models;
 using PackCall.Core.Entities;
+using PackCall.Core.Sending;
 using PackCall.Infrastructure;
 
 namespace PackCall.Core.Test;
@@ -37,6 +40,44 @@ public sealed class CampaignIdempotencyApiPostgresTests : PostgresTestBase
 
         var page = await client.GetFromJsonAsync<JsonElement>("/api/campaigns");
         Assert.Equal(1, page.GetProperty("totalCount").GetInt32());
+    }
+
+    [PostgresFact]
+    public async Task CatalogChangesDoNotBreakReplayButNewAmbiguousRequestFails()
+    {
+        OperatorRoute[] routes = [new(ContactChannel.Telegram, "telegram-bot", true)];
+        var catalog = A.Fake<IOperatorCatalog>();
+        A.CallTo(() => catalog.Routes).ReturnsLazily(() => routes);
+        await using var app = await StartApiAsync(configureServices: services =>
+        {
+            services.RemoveAll<IOperatorCatalog>();
+            services.AddSingleton(catalog);
+        });
+        using var client = CreateClient(app);
+        using var imported = await client.PostAsJsonAsync("/api/contacts/import", new
+        {
+            contacts = new[] { new { channels = new[] { new { channel = "telegram", address = "42" } } } }
+        });
+        Assert.Equal(HttpStatusCode.OK, imported.StatusCode);
+        var body = new { name = "Каталог", messageText = "Текст", selection = "all", channels = new[] { "telegram" } };
+        using var first = await PostWithKeyAsync(client, body, "catalog-key");
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        var id = (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        routes = [routes[0], new OperatorRoute(ContactChannel.Telegram, "telegram-bot-live", true)];
+        using var replay = await PostWithKeyAsync(client, body, "catalog-key");
+        Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+        Assert.Equal(id, (await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
+        using var changed = await PostWithKeyAsync(client,
+            new { name = "Каталог", messageText = "Другой текст", selection = "all", channels = new[] { "telegram" } }, "catalog-key");
+        Assert.Equal(HttpStatusCode.Conflict, changed.StatusCode);
+        using var ambiguous = await PostWithKeyAsync(client, body, "new-catalog-key");
+        Assert.Equal(HttpStatusCode.BadRequest, ambiguous.StatusCode);
+
+        routes = [routes[0] with { Enabled = false }, routes[1]];
+        using var afterDisable = await PostWithKeyAsync(client, body, "catalog-key");
+        Assert.Equal(HttpStatusCode.Created, afterDisable.StatusCode);
+        Assert.Equal(id, (await afterDisable.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
     }
 
     [PostgresFact]

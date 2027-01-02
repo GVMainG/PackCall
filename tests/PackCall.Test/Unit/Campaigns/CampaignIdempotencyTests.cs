@@ -58,6 +58,26 @@ public sealed class CampaignIdempotencyTests
     }
 
     [Fact]
+    public async Task LegacyFingerprintReplaysWithReorderedExplicitSelection()
+    {
+        Guid firstId = new("00000000-0000-0000-0000-000000000001");
+        Guid secondId = new("00000000-0000-0000-0000-000000000002");
+        var catalog = new TestCatalog(new OperatorRoute("email", "mail", true), new OperatorRoute("telegram", "bot", true));
+        var service = new CampaignService(_campaigns, _deliveries, _contacts, catalog);
+        var existing = Campaign.Create("Кампания", "Текст");
+        var legacy = $"Кампания\nТекст\n{firstId},{secondId}\nemail,telegram\nemail=mail,telegram=bot";
+        existing.AttachIdempotency("legacy", Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(legacy))));
+        await _campaigns.Create(existing, CancellationToken.None);
+
+        var replay = await service.CreateCampaignAsync(existing.Name, existing.MessageText,
+            [secondId, firstId], ["telegram", "email"], CancellationToken.None,
+            [("telegram", "bot"), ("email", "mail")], "legacy");
+
+        Assert.Equal(existing.Id, replay.Id);
+    }
+
+    [Fact]
     public async Task WithoutKeyEachRequestCreatesNewCampaign()
     {
         var first = await CreateAsync(null);

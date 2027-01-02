@@ -28,7 +28,7 @@ public sealed class TelegramRegistrationTransportTests
                 ]}
                 """);
         });
-        var transport = new TelegramRegistrationTransport();
+        using var transport = new TelegramRegistrationTransport();
         var updates = await transport.GetUpdatesAsync(new Uri(server.Url, "/bot123:test-marker/sendMessage"), 41, default);
 
         Assert.Equal(3, updates.Count);
@@ -48,7 +48,7 @@ public sealed class TelegramRegistrationTransportTests
             Assert.Equal("reply", body.RootElement.GetProperty("text").GetString());
             await context.Response.WriteAsync("""{"ok":true,"result":{"message_id":9,"chat":{"id":12345}}}""");
         });
-        var transport = new TelegramRegistrationTransport();
+        using var transport = new TelegramRegistrationTransport();
         await transport.SendMessageAsync(new Uri(server.Url, "/bot123:test-marker/sendMessage"), 12345, "reply", default);
     }
 
@@ -57,8 +57,53 @@ public sealed class TelegramRegistrationTransportTests
     {
         await using var server = await OperatorServer.Start(context =>
             context.Response.WriteAsync("""{"ok":true,"result":{"message_id":9,"chat":{"id":999}}}"""));
-        var transport = new TelegramRegistrationTransport();
+        using var transport = new TelegramRegistrationTransport();
         await Assert.ThrowsAsync<TestOperatorProtocolException>(() =>
             transport.SendMessageAsync(new Uri(server.Url, "/bot123:test-marker/sendMessage"), 12345, "reply", default));
+    }
+
+    [Fact]
+    public async Task ReusesConnectionForPollingAndReply()
+    {
+        var connections = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            connections.Enqueue(context.Connection.Id);
+            await context.Response.WriteAsync(context.Request.Path.Value!.EndsWith("/getUpdates", StringComparison.Ordinal)
+                ? """{"ok":true,"result":[]}"""
+                : """{"ok":true,"result":{"message_id":9,"chat":{"id":12345}}}""");
+        });
+        using var transport = new TelegramRegistrationTransport();
+        var endpoint = new Uri(server.Url, "/bot123:test-marker/sendMessage");
+
+        Assert.Empty(await transport.GetUpdatesAsync(endpoint, null, default));
+        await transport.SendMessageAsync(endpoint, 12345, "reply", default);
+        Assert.Empty(await transport.GetUpdatesAsync(endpoint, null, default));
+
+        Assert.Equal(3, connections.Count);
+        Assert.Single(connections.Distinct());
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    public async Task PollingChecksExactSizeLimitWithAndWithoutContentLength(int extraBytes, bool contentLength)
+    {
+        var body = """{"ok":true,"result":[]}""".PadRight(1_048_576 + extraBytes);
+        await using var server = await OperatorServer.Start(async context =>
+        {
+            if (contentLength)
+                context.Response.ContentLength = body.Length;
+            await context.Response.WriteAsync(body);
+        });
+        using var transport = new TelegramRegistrationTransport();
+        var endpoint = new Uri(server.Url, "/bot123:test-marker/sendMessage");
+
+        if (extraBytes == 0)
+            Assert.Empty(await transport.GetUpdatesAsync(endpoint, null, default));
+        else
+            await Assert.ThrowsAsync<TestOperatorProtocolException>(() => transport.GetUpdatesAsync(endpoint, null, default));
     }
 }

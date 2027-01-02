@@ -11,7 +11,7 @@ public sealed class UnisenderGoSender(Uri endpoint, string apiKey, string subjec
     ILogger<UnisenderGoSender>? logger = null, TimeSpan? timeout = null) : IMessageSender, IDisposable
 {
     private static readonly JsonDocumentOptions ResponseOptions = new() { AllowDuplicateProperties = false };
-    private readonly OperatorHttpTransport _transport = new(endpoint, timeout ?? TimeSpan.FromSeconds(5), useProxy: false);
+    private readonly OperatorHttpTransport _transport = new(useProxy: false);
     private readonly IReadOnlyDictionary<string, string> _headers = new Dictionary<string, string> { ["X-API-KEY"] = apiKey };
 
     /// <inheritdoc/>
@@ -19,7 +19,7 @@ public sealed class UnisenderGoSender(Uri endpoint, string apiKey, string subjec
     {
         ct.ThrowIfCancellationRequested();
         EmailRequestValidation.Validate(request);
-        return await _transport.SendAsync(
+        return await _transport.SendAsync(endpoint, timeout ?? TimeSpan.FromSeconds(5),
             () => new StringContent(JsonSerializer.Serialize(new
             {
                 message = new

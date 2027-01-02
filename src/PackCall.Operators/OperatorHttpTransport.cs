@@ -5,7 +5,7 @@ namespace PackCall.Operators;
 /// <summary>
 /// Отправляет HTTP-запросы тестовых операторов с таймаутом и лимитом ответа, переводя сбои в тестовые исключения.
 /// </summary>
-internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool useProxy = true) : IDisposable
+internal sealed class OperatorHttpTransport(bool useProxy = true) : IDisposable
 {
     private const int DefaultMaximumResponseBytes = 4096;
 
@@ -16,7 +16,7 @@ internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool
     });
 
     /// <summary>Отправляет POST-запрос с таймаутом и необязательными заголовками, читает ответ и переводит сбои в тестовые исключения.</summary>
-    public async Task<TResult> SendAsync<TResult>(Func<HttpContent> createContent,
+    public async Task<TResult> SendAsync<TResult>(Uri endpoint, TimeSpan timeout, Func<HttpContent> createContent,
         Func<HttpResponseMessage, CancellationToken, CancellationToken, Task<TResult>> readResponse,
         CancellationToken ct, IReadOnlyDictionary<string, string>? requestHeaders = null)
     {
@@ -48,12 +48,24 @@ internal sealed class OperatorHttpTransport(Uri endpoint, TimeSpan timeout, bool
         JsonDocumentOptions options = default, int maximumResponseBytes = DefaultMaximumResponseBytes)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumResponseBytes);
+        var declaredLength = content.Headers.ContentLength;
+        if (declaredLength > maximumResponseBytes) throw new TestOperatorProtocolException();
+
         var stream = await content.ReadAsStreamAsync(ct);
         // Читаем дополнительный байт, чтобы отличить точный лимит от переполнения.
-        var bytes = new byte[maximumResponseBytes + 1];
-        var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken: ct);
-        if (count > maximumResponseBytes) throw new TestOperatorProtocolException();
-        return JsonDocument.Parse(bytes.AsMemory(0, count), options);
+        var maximumReadBytes = checked(maximumResponseBytes + 1);
+        var bytes = new byte[declaredLength is long length ? (int)length + 1 : Math.Min(4096, maximumReadBytes)];
+        var count = 0;
+        while (true)
+        {
+            count += await stream.ReadAtLeastAsync(bytes.AsMemory(count), bytes.Length - count,
+                throwOnEndOfStream: false, cancellationToken: ct);
+            if (count > maximumResponseBytes) throw new TestOperatorProtocolException();
+            if (count < bytes.Length)
+                return JsonDocument.Parse(bytes.AsMemory(0, count), options);
+
+            Array.Resize(ref bytes, (int)Math.Min((long)bytes.Length * 2, maximumReadBytes));
+        }
     }
 
     /// <summary>Освобождает HTTP-клиент.</summary>

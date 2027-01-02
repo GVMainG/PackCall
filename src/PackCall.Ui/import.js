@@ -21,9 +21,10 @@ window.PackCallImport = (function () {
   function csvRows(text) {
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     const rows = [];
-    let row = [], field = '', inQuotes = false, i = 0;
+    let row = [], field = '', inQuotes = false, recordStarted = false, i = 0;
     while (i < text.length) {
       const ch = text[i];
+      recordStarted = true;
       if (inQuotes) {
         if (ch === '"') {
           if (text[i + 1] === '"') { field += '"'; i += 2; continue; }
@@ -35,12 +36,14 @@ window.PackCallImport = (function () {
       if (ch === ',') { row.push(field); field = ''; i++; continue; }
       if (ch === '\r' || ch === '\n') {
         row.push(field); field = ''; rows.push(row); row = [];
+        recordStarted = false;
         i += ch === '\r' && text[i + 1] === '\n' ? 2 : 1;
         continue;
       }
       field += ch; i++;
     }
-    if (field !== '' || row.length > 0) { row.push(field); rows.push(row); }
+    if (inQuotes) throw new Error('В файле CSV не закрыта кавычка.');
+    if (recordStarted) { row.push(field); rows.push(row); }
     return rows;
   }
 
