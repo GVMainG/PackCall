@@ -91,6 +91,8 @@ public class TelegramBotModule : IOperatorModule
         services.AddKeyedSingleton<ITelegramRegistrationTransport>(Key, (_, _) => new TelegramRegistrationTransport());
         services.AddKeyedSingleton<ITelegramSubscriberRoute>(Key, (provider, key) =>
             provider.GetRequiredKeyedService<TelegramWorkerInitializer>(key));
+        services.AddSingleton<ITelegramSubscriberRoute>(provider =>
+            provider.GetRequiredKeyedService<ITelegramSubscriberRoute>(Key));
         if (!_liveTest)
         {
             services.AddKeyedSingleton<IMessageSender>(ContactChannel.Telegram,

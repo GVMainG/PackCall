@@ -1,8 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using PackCall.Core.Entities;
+using PackCall.Core.Hosting;
 using PackCall.Core.Sending;
+using PackCall.Core.Services;
 using PackCall.Core.Subscriptions;
 using PackCall.Infrastructure;
 using PackCall.Operators;
@@ -60,6 +63,65 @@ public sealed class TelegramSubscriberWorkerTests : PostgresTestBase
         Assert.Null(await secondWorker.TryAcquirePollingLockAsync(BotId, default));
         await using var otherBot = await secondWorker.TryAcquirePollingLockAsync(BotId + 1, default);
         Assert.NotNull(otherBot);
+    }
+
+    [PostgresTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostedWorkerUsesLiveRouteAndStopsDelivery(bool prod)
+    {
+        var transport = new FakeTransport();
+        var email = new FakeEmailSender();
+        await using var provider = await BuildHostedProviderAsync(prod, emulatorOnly: false, transport, email);
+        var key = prod ? TelegramBotModule.RouteKey : TelegramLiveBotModule.LiveRouteKey;
+        var initializer = provider.GetRequiredKeyedService<TelegramWorkerInitializer>(key);
+        Assert.Equal(OperatorPreparationStatus.Ready, await initializer.TryPrepareAsync(default));
+        var route = Assert.Single(provider.GetServices<ITelegramSubscriberRoute>());
+        Assert.Same(initializer, route);
+        using var worker = new TelegramSubscriberWorker(provider, provider.GetServices<ITelegramSubscriberRoute>());
+
+        async Task Handle(long updateId, string text)
+        {
+            transport.Updates = [new TelegramUpdate(updateId, ChatId, text, true)];
+            Assert.True(await worker.ProcessUpdatesOnceAsync(default));
+        }
+
+        await Handle(1, "/start");
+        await Handle(2, "user@example.test");
+        var sentCode = Assert.Single(email.Sent);
+        await Handle(3, sentCode.Code);
+        await using var registrationScope = provider.CreateAsyncScope();
+        var repository = registrationScope.ServiceProvider.GetRequiredService<ITelegramRegistrationRepository>();
+        var session = await repository.GetOrCreateSessionAsync(BotId, ChatId, default);
+        Assert.NotNull(session.ConfirmedAt);
+
+        await using var scope = provider.CreateAsyncScope();
+        var campaigns = scope.ServiceProvider.GetRequiredService<ICampaignService>();
+        var campaign = await campaigns.CreateCampaignAsync("Test", "Hello", [session.ContactId!.Value], [ContactChannel.Telegram],
+            default, operators: [(ContactChannel.Telegram, key.Name)]);
+        await campaigns.StartCampaignAsync(campaign.Id, default);
+        var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var captured = Assert.Single(await processor.CaptureBatchAsync(1, "worker-A", TimeSpan.FromMinutes(1), default));
+
+        await Handle(4, "/stop");
+        await processor.ProcessAsync(captured, default);
+
+        var stored = await ReadDelivery(captured.Id);
+        Assert.Equal(0, stored.AttemptCount);
+        Assert.Equal(0, stored.OutcomeCount);
+        Assert.NotNull((await repository.GetOrCreateSessionAsync(BotId, ChatId, default)).UnsubscribedAt);
+        await Handle(5, "/start");
+        Assert.Null((await repository.GetOrCreateSessionAsync(BotId, ChatId, default)).UnsubscribedAt);
+    }
+
+    [PostgresFact]
+    public async Task HostedWorkerExcludesEmulatorFromSubscriberRoutes()
+    {
+        await using var provider = await BuildHostedProviderAsync(prod: false, emulatorOnly: true,
+            new FakeTransport(), new FakeEmailSender());
+        var initializer = provider.GetRequiredKeyedService<TelegramWorkerInitializer>(TelegramBotModule.RouteKey);
+        Assert.Equal(OperatorPreparationStatus.Ready, await initializer.TryPrepareAsync(default));
+        Assert.Empty(provider.GetServices<ITelegramSubscriberRoute>());
     }
 
     [PostgresFact]
@@ -161,6 +223,36 @@ public sealed class TelegramSubscriberWorkerTests : PostgresTestBase
         await registration.HandleAsync(BotId, new TelegramUpdate(2, chatId, email.Sent[0].Code, true), default);
         await repository.SaveLastUpdateIdAsync(BotId, 2, default);
         return repository;
+    }
+
+    private async Task<ServiceProvider> BuildHostedProviderAsync(bool prod, bool emulatorOnly,
+        FakeTransport transport, FakeEmailSender email)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["PACKCALL_ENVIRONMENT"] = prod ? "prod" : "test",
+            ["Operators:telegram:telegram-bot:Enabled"] = "true",
+            ["Operators:telegram:telegram-bot-live:Enabled"] = prod ? "false" : "true",
+            ["TELEGRAM_API_BASE_URL"] = prod ? null : "http://127.0.0.1:8081",
+            [prod ? "TELEGRAM_BOT_TOKEN" : "TELEGRAM_TEST_BOT_TOKEN"] = "123:test-marker"
+        }).Build();
+        List<IOperatorModule> modules = [new TelegramBotModule((_, _) => Task.FromResult(BotId))];
+        if (!prod && !emulatorOnly)
+            modules.Add(new TelegramLiveBotModule((_, _) => Task.FromResult(BotId)));
+        var services = new ServiceCollection().AddLogging();
+        services.AddStorage(_connectionString).AddTelegramRegistration(configuration)
+            .AddDeliveryProcessing().AddCampaignManagement();
+        await services.AddWorkerOperatorsAsync(configuration,
+            prod ? PackCallEnvironment.Prod : PackCallEnvironment.Test, modules);
+        services.RemoveAll<ITelegramRegistrationEmailSender>();
+        services.AddSingleton<ITelegramRegistrationEmailSender>(email);
+        if (!emulatorOnly)
+        {
+            var key = prod ? TelegramBotModule.RouteKey : TelegramLiveBotModule.LiveRouteKey;
+            services.RemoveAllKeyed<ITelegramRegistrationTransport>(key);
+            services.AddKeyedSingleton<ITelegramRegistrationTransport>(key, transport);
+        }
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 
     private sealed class FakeTransport : ITelegramRegistrationTransport
