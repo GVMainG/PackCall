@@ -73,7 +73,7 @@ public abstract class PostgresTestBase : IAsyncLifetime
     }
 
     private protected async Task<WebApplication> StartApiAsync(TestSenderMode mode = TestSenderMode.Inprocess,
-        bool recordEmailRequests = false, bool mapOpenApi = false)
+        bool recordEmailRequests = false, bool mapOpenApi = false, Action<IServiceCollection>? configureServices = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -88,6 +88,7 @@ public abstract class PostgresTestBase : IAsyncLifetime
             builder.Services.AddKeyedSingleton<IMessageSender>(ContactChannel.Email, _sender);
         }
         builder.Services.AddSingleton<ILogger>(Log.Logger);
+        configureServices?.Invoke(builder.Services);
         builder.Services.AddControllers().AddApplicationPart(typeof(ContactsController).Assembly)
             .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
         builder.Services.AddProblemDetails();

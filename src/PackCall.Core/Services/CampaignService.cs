@@ -53,6 +53,14 @@ public sealed class CampaignService(
                 return ReplayOrConflict(replay, fingerprint!.Value);
         }
 
+        // Только новый ключ требует однозначного маршрута: повтор использует сохранённый отпечаток.
+        foreach (var channel in channelSnapshot)
+        {
+            if (selectedOperators is not null && selectedOperators.ContainsKey(channel))
+                continue;
+            ResolveImplicitOperator(channel);
+        }
+
         var campaign = CreateFormingCampaign(name, messageText, telegramBudgetStars);
         if (idempotencyKey is not null)
             campaign.AttachIdempotency(idempotencyKey, fingerprint!.Value.Current);
@@ -174,14 +182,6 @@ public sealed class CampaignService(
                 if (!selectedOperators.TryAdd(channel, name))
                     throw new ArgumentException($"Канал '{channel}' выбран в operators более одного раза.", nameof(operators));
             }
-        }
-
-        // Неоднозначность ловится до создания: черновик без явного выбора не должен скрывать конфликт маршрутов.
-        foreach (var channel in channelSnapshot)
-        {
-            if (selectedOperators is not null && selectedOperators.ContainsKey(channel))
-                continue;
-            ResolveImplicitOperator(channel);
         }
 
         return (selectedContacts, channelSnapshot, selectedOperators);
