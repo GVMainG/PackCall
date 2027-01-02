@@ -119,12 +119,43 @@ public sealed class TelegramRegistrationServiceTests : PostgresTestBase
         await service.HandleAsync(BotId, new TelegramUpdate(1, ChatId, "user@example.test", true), default);
         var reply = await service.HandleAsync(BotId, new TelegramUpdate(2, ChatId, email.Sent[0].Code, true), default);
 
-        Assert.Contains("разным контактам", reply?.Text);
+        Assert.Contains("нельзя связать одной подпиской", reply?.Text);
         Assert.Null((await SessionAsync()).ConfirmedAt);
         Assert.Equal(2, (await ContactsAsync()).Count);
         await service.HandleAsync(BotId, new TelegramUpdate(2, ChatId, email.Sent[0].Code, true), default);
         Assert.Equal(2, (await ContactsAsync()).Count);
         Assert.NotEqual(emailContact.Id, telegramContact.Id);
+    }
+
+    [PostgresTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmationWithOccupiedChannelReturnsConflictWithoutChanges(bool differentChat)
+    {
+        await CreateContactAsync(
+            (ContactChannel.Email, "user@example.test"), (ContactChannel.Telegram, ChatId.ToString()));
+        var existing = Assert.Single(await ContactsAsync());
+        var sessionChat = differentChat ? ChatId + 1 : ChatId;
+        var enteredEmail = differentChat ? "user@example.test" : "other@example.test";
+        var (service, email, _) = CreateService();
+        await service.HandleAsync(BotId, new TelegramUpdate(1, sessionChat, enteredEmail, true), default);
+
+        var reply = await service.HandleAsync(BotId, new TelegramUpdate(2, sessionChat, email.Sent[0].Code, true), default);
+
+        Assert.Contains("Обратитесь к оператору.", reply?.Text);
+        var contact = Assert.Single(await ContactsAsync());
+        Assert.Equal(existing.Id, contact.Id);
+        Assert.Equal(existing.UpdatedAt, contact.UpdatedAt);
+        Assert.Equal([(ContactChannel.Email, "user@example.test"), (ContactChannel.Telegram, ChatId.ToString())],
+            contact.Channels.OrderBy(row => row.Channel).Select(row => (row.Channel, row.Address)).ToArray());
+        var session = await SessionAsync(sessionChat);
+        Assert.Null(session.ConfirmedAt);
+        Assert.Null(session.ContactId);
+
+        var repeated = await service.HandleAsync(BotId, new TelegramUpdate(2, sessionChat, email.Sent[0].Code, true), default);
+        Assert.Equal(reply?.Text, repeated?.Text);
+        Assert.Single(email.Sent);
+        Assert.Single(await ContactsAsync());
     }
 
     [PostgresFact]
@@ -231,10 +262,10 @@ public sealed class TelegramRegistrationServiceTests : PostgresTestBase
         return (new TelegramRegistrationService(repository, email), email, repository);
     }
 
-    private async Task<TelegramRegistrationSession> SessionAsync()
+    private async Task<TelegramRegistrationSession> SessionAsync(long chatId = ChatId)
     {
         await using var db = await CreateDbAsync();
-        return await db.TelegramRegistrationSessions.SingleAsync(row => row.BotId == BotId && row.ChatId == ChatId);
+        return await db.TelegramRegistrationSessions.SingleAsync(row => row.BotId == BotId && row.ChatId == chatId);
     }
 
     private async Task<List<Contact>> ContactsAsync()

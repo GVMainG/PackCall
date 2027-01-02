@@ -88,7 +88,7 @@ public sealed class TelegramRegistrationService(ITelegramRegistrationRepository 
 
         var linked = await repository.ConfirmContactAsync(session, now, ct);
         return linked.Conflict
-            ? new TelegramRegistrationReply(session.ChatId, "Email и chat ID принадлежат разным контактам. Обратитесь к оператору.")
+            ? new TelegramRegistrationReply(session.ChatId, "Эти Email и chat ID нельзя связать одной подпиской. Обратитесь к оператору.")
             : new TelegramRegistrationReply(session.ChatId, "Подписка подтверждена.");
     }
 

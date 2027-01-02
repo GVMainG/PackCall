@@ -70,6 +70,11 @@ public sealed class TelegramRegistrationRepository(IDbContextFactory<AppDbContex
             }
             else
             {
+                var channelConflict = contact.Channels.Any(row =>
+                    row.Channel == ContactChannel.Email && row.Address != email ||
+                    row.Channel == ContactChannel.Telegram && row.Address != chatId);
+                if (channelConflict)
+                    return new TelegramContactLinkResult(null, true);
                 var addresses = contact.Channels.Select(row => (row.Channel, (string?)row.Address)).ToList();
                 if (channels.All(row => row.Channel != ContactChannel.Email))
                     addresses.Add((ContactChannel.Email, email));
