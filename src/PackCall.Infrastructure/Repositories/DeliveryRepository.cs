@@ -49,6 +49,10 @@ public sealed class DeliveryRepository(
         dbContext.Deliveries.SingleOrDefaultAsync(delivery => delivery.Id == id, ct);
 
     /// <inheritdoc/>
+    public Task<Delivery?> GetFresh(Guid id, CancellationToken ct) =>
+        dbContext.Deliveries.AsNoTracking().SingleOrDefaultAsync(delivery => delivery.Id == id, ct);
+
+    /// <inheritdoc/>
     public Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct) =>
         Pagination.ReadPageAsync(dbContext.Deliveries.AsNoTracking().Where(delivery => delivery.CampaignId == campaignId),
             delivery => delivery.Id, pageNumber, pageSize, ct);

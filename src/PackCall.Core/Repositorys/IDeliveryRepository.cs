@@ -10,6 +10,8 @@ namespace PackCall.Core.Repositorys
         Task<int> FormDeliveriesFromSnapshotAsync(Guid campaignId, CancellationToken ct);
         /// <summary>Возвращает доставку по идентификатору или null, если она не найдена.</summary>
         Task<Delivery?> Get(Guid id, CancellationToken ct);
+        /// <summary>Возвращает свежее состояние доставки без использования отслеживаемого снимка EF.</summary>
+        Task<Delivery?> GetFresh(Guid id, CancellationToken ct);
         /// <summary>Возвращает страницу в порядке Id и общее число доставок кампании; нумерация с 1.</summary>
         Task<PageResult<Delivery>> GetPage(Guid campaignId, int pageNumber, int pageSize, CancellationToken ct);
 

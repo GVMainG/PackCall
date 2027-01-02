@@ -262,7 +262,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                     () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, persistCt),
                     value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException ||
+                persistDeadline?.IsCancellationRequested == true && !shutdownCt.IsCancellationRequested)
             {
                 // Неясный результат фиксации: перечитать состояние и повторить запись подтверждения из памяти без нового HTTP.
                 // Повтор ограничен собственным сроком и остановкой процесса, а не окном одной записи:
@@ -460,15 +461,16 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
         {
             ct.ThrowIfCancellationRequested();
             await Task.Delay(TimeSpan.FromSeconds(1), ct);
-            // Окно одной записи не даёт зависшему вызову БД выйти за пределы повтора; срок повтора проверяется после вызова.
+            // Окно одного вызова БД не заменяет общий срок повтора и не означает остановку Worker.
             using var callWindow = CancellationTokenSource.CreateLinkedTokenSource(ct);
             callWindow.CancelAfter(TimeSpan.FromSeconds(5));
             Delivery? current;
             try
             {
-                current = await _deliveryRepository.Get(delivery.Id, callWindow.Token);
+                current = await _deliveryRepository.GetFresh(delivery.Id, callWindow.Token);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException ||
+                callWindow.IsCancellationRequested && !ct.IsCancellationRequested)
             {
                 if (_time.GetUtcNow() >= deadline)
                     throw;
@@ -490,7 +492,8 @@ public sealed class DeliveryProcessingService : IDeliveryProcessingService
                     () => _deliveryRepository.TryCompleteAsync(delivery, workerId, lockExpiresAt, callWindow.Token),
                     value => value ? Outcome.Applied : Outcome.NotApplied, Event.ResultFinished, time: _time);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException ||
+                callWindow.IsCancellationRequested && !ct.IsCancellationRequested)
             {
                 if (_time.GetUtcNow() >= deadline)
                     throw;

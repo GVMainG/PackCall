@@ -119,11 +119,11 @@ public class DbResiliencePostgresTests : PostgresTestBase
                 outage.Elapsed < TimeSpan.FromSeconds(6)
                     ? Task.FromException<bool>(new NpgsqlException("injected_outage"))
                     : target.TryCompleteAsync(row, owner, expiry, ct));
-        A.CallTo(() => repository.Get(A<Guid>._, A<CancellationToken>._))
+        A.CallTo(() => repository.GetFresh(A<Guid>._, A<CancellationToken>._))
             .ReturnsLazily((Guid id, CancellationToken ct) =>
                 outage.Elapsed < TimeSpan.FromSeconds(6)
                     ? Task.FromException<Delivery?>(new NpgsqlException("injected_outage"))
-                    : target.Get(id, ct));
+                    : target.GetFresh(id, ct));
         var service = new DeliveryProcessingService(repository,
             scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
             scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>());
@@ -155,11 +155,11 @@ public class DbResiliencePostgresTests : PostgresTestBase
                 outage.Elapsed < TimeSpan.FromSeconds(6)
                     ? Task.FromException<bool>(new NpgsqlException("injected_outage"))
                     : target.TryCompleteAsync(row, owner, expiry, ct));
-        A.CallTo(() => repository.Get(A<Guid>._, A<CancellationToken>._))
+        A.CallTo(() => repository.GetFresh(A<Guid>._, A<CancellationToken>._))
             .ReturnsLazily((Guid id, CancellationToken ct) =>
                 outage.Elapsed < TimeSpan.FromSeconds(6)
                     ? Task.FromException<Delivery?>(new NpgsqlException("injected_outage"))
-                    : target.Get(id, ct));
+                    : target.GetFresh(id, ct));
         var service = new DeliveryProcessingService(repository,
             scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
             scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>());
@@ -196,11 +196,11 @@ public class DbResiliencePostgresTests : PostgresTestBase
                 Assert.True(await target.TryCompleteAsync(row, owner, expiry, ct));
                 return await Task.FromException<bool>(new NpgsqlException("injected_lost_acknowledgement"));
             });
-        A.CallTo(() => repository.Get(A<Guid>._, A<CancellationToken>._))
+        A.CallTo(() => repository.GetFresh(A<Guid>._, A<CancellationToken>._))
             .ReturnsLazily((Guid id, CancellationToken ct) =>
                 outage.Elapsed < TimeSpan.FromSeconds(6)
                     ? Task.FromException<Delivery?>(new NpgsqlException("injected_outage"))
-                    : target.Get(id, ct));
+                    : target.GetFresh(id, ct));
         var service = new DeliveryProcessingService(repository,
             scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
             scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>());
@@ -214,5 +214,78 @@ public class DbResiliencePostgresTests : PostgresTestBase
         Assert.Single(_sender.Requests);
         A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
             .MustHaveHappenedOnceExactly();
+    }
+
+    [PostgresFact]
+    public async Task PersistRereadTimeout_WorkerRunning_RetriesWithoutNewHttp()
+    {
+        await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var target = scope.ServiceProvider.GetRequiredService<IDeliveryRepository>();
+        var repository = A.Fake<IDeliveryRepository>(o => o.Wrapping(target));
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .Throws(new NpgsqlException("injected_lost_acknowledgement")).Once();
+        var reads = 0;
+        A.CallTo(() => repository.GetFresh(A<Guid>._, A<CancellationToken>._))
+            .ReturnsLazily(async (Guid id, CancellationToken ct) =>
+            {
+                if (Interlocked.Increment(ref reads) == 1)
+                    await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, ct);
+                return await target.GetFresh(id, ct);
+            });
+        var service = new DeliveryProcessingService(repository,
+            scope.ServiceProvider.GetRequiredService<ICampaignRepository>(), (_, _) => _sender,
+            scope.ServiceProvider.GetRequiredService<PackCall.Core.Journaling.IDeliveryStatusJournal>());
+
+        var delivery = Assert.Single(await service.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await service.ProcessAsync(delivery, CancellationToken.None).WaitAsync(Timeout);
+
+        var stored = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(1, stored.AttemptCount);
+        Assert.Equal(1, stored.OutcomeCount);
+        Assert.Equal(2, reads);
+        Assert.Single(_sender.Requests);
+        A.CallTo(() => repository.TryCompleteAsync(A<Delivery>._, A<string?>._, A<DateTime?>._, A<CancellationToken>._))
+            .MustHaveHappenedTwiceExactly();
+    }
+
+    [PostgresFact]
+    public async Task SixSecondDatabaseLockAfterProviderSuccess_PersistsSingleSend()
+    {
+        var campaignId = await CreateStartedCampaignAsync();
+        await using var scope = _provider!.CreateAsyncScope();
+        var processor = scope.ServiceProvider.GetRequiredService<IDeliveryProcessingService>();
+        var delivery = Assert.Single(await processor.CaptureBatchAsync(1, "worker-A", Lease, CancellationToken.None));
+        await using var blocker = new NpgsqlConnection(_connectionString);
+        await blocker.OpenAsync();
+        await using var transaction = await blocker.BeginTransactionAsync();
+        var locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sender.AsyncHandler = async (request, ct) =>
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT id FROM deliveries WHERE id = @id FOR UPDATE", blocker, transaction);
+            command.Parameters.AddWithValue("id", request.DeliveryId);
+            await command.ExecuteScalarAsync(ct);
+            locked.TrySetResult();
+            return Result(true);
+        };
+
+        var processing = processor.ProcessAsync(delivery, CancellationToken.None);
+        await locked.Task.WaitAsync(Timeout);
+        await Task.Delay(TimeSpan.FromSeconds(6));
+        await transaction.CommitAsync();
+        await processing.WaitAsync(Timeout);
+
+        var stored = await ReadDelivery(delivery.Id);
+        Assert.Equal(DeliveryStatus.Sent, stored.DeliveryStatus);
+        Assert.Equal(1, stored.AttemptCount);
+        Assert.Equal(1, stored.OutcomeCount);
+        Assert.Equal(0, stored.UnknownCount);
+        Assert.Single(_sender.Requests);
+        Assert.Equal(CampaignStatus.Completed,
+            (await scope.ServiceProvider.GetRequiredService<ICampaignRepository>().GetAsync(campaignId, CancellationToken.None))!.Status);
+        Assert.Empty(await scope.ServiceProvider.GetRequiredService<IDeliveryRepository>()
+            .GetJournalGapsAsync(campaignId, CancellationToken.None));
     }
 }
