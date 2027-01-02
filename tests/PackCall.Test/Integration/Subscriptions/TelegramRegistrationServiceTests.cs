@@ -213,12 +213,12 @@ public sealed class TelegramRegistrationServiceTests : PostgresTestBase
             new TelegramUpdate(3, ChatId, "/stop", true), default))?.Text);
         Assert.NotNull((await SessionAsync()).UnsubscribedAt);
         Assert.Equal("Подписка уже отменена.", (await service.HandleAsync(BotId,
-            new TelegramUpdate(3, ChatId, "/stop", true), default))?.Text);
+            new TelegramUpdate(4, ChatId, "/stop", true), default))?.Text);
         Assert.Equal("Подписка возобновлена.", (await service.HandleAsync(BotId,
-            new TelegramUpdate(4, ChatId, "/start", true), default))?.Text);
+            new TelegramUpdate(5, ChatId, "/start", true), default))?.Text);
         Assert.Null((await SessionAsync()).UnsubscribedAt);
         Assert.Equal("Подписка уже подтверждена.", (await service.HandleAsync(BotId,
-            new TelegramUpdate(4, ChatId, "/start", true), default))?.Text);
+            new TelegramUpdate(6, ChatId, "/start", true), default))?.Text);
         Assert.Single(await ContactsAsync());
         Assert.Single(email.Sent);
     }

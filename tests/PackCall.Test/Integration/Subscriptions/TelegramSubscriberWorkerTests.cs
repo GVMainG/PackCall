@@ -24,21 +24,10 @@ public sealed class TelegramSubscriberWorkerTests : PostgresTestBase
     {
         var transport = new FakeTransport();
         var email = new FakeEmailSender();
-        var key = TelegramBotModule.RouteKey;
-        var services = new ServiceCollection();
-        services.AddSingleton(_provider!.GetRequiredService<IDbContextFactory<AppDbContext>>());
-        services.AddScoped<ITelegramRegistrationRepository, TelegramRegistrationRepository>();
-        services.AddSingleton<ITelegramRegistrationEmailSender>(email);
-        services.AddScoped<TelegramRegistrationService>();
-        services.AddKeyedSingleton<ITelegramRegistrationTransport>(key, transport);
-        await using var provider = services.BuildServiceProvider();
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["TELEGRAM_BOT_TOKEN"] = "123:test-marker"
-        }).Build();
-        var settings = TelegramOperatorTests.Parse("prod");
-        var initializer = new TelegramWorkerInitializer(settings, configuration, (_, _) => Task.FromResult(BotId), null, key);
-        var worker = new TelegramSubscriberWorker(provider, [initializer]);
+        var fixture = CreateWorker(transport, email);
+        await using var provider = fixture.Provider;
+        var initializer = fixture.Initializer;
+        using var worker = fixture.Worker;
 
         Assert.False(await worker.ProcessUpdatesOnceAsync(default));
         Assert.Empty(transport.Offsets);
@@ -73,11 +62,113 @@ public sealed class TelegramSubscriberWorkerTests : PostgresTestBase
         Assert.NotNull(otherBot);
     }
 
+    [PostgresFact]
+    public async Task PermanentReplyFailureDoesNotBlockAnotherChatsStop()
+    {
+        var otherChat = ChatId + 1;
+        var repository = await ConfirmChatAsync(otherChat);
+        var transport = new FakeTransport();
+        var fixture = CreateWorker(transport, new FakeEmailSender());
+        await using var provider = fixture.Provider;
+        using var worker = fixture.Worker;
+        Assert.Equal(OperatorPreparationStatus.Ready, await fixture.Initializer.TryPrepareAsync(default));
+        transport.Updates = [new TelegramUpdate(3, ChatId, "/start", true), new TelegramUpdate(4, otherChat, "/stop", true)];
+        transport.Failure = chatId => chatId == ChatId ? new InvalidOperationException("reply rejected") : null;
+
+        await worker.ProcessUpdatesOnceAsync(default);
+        var stopped = await repository.GetOrCreateSessionAsync(BotId, otherChat, default);
+        await worker.ProcessUpdatesOnceAsync(default);
+        await worker.ProcessUpdatesOnceAsync(default);
+
+        var repeated = await repository.GetOrCreateSessionAsync(BotId, otherChat, default);
+        Assert.NotNull(repeated.UnsubscribedAt);
+        Assert.Equal(stopped.UpdatedAt, repeated.UpdatedAt);
+        Assert.Equal(stopped.UnsubscribedAt, repeated.UnsubscribedAt);
+        Assert.Equal(4, await repository.GetLastUpdateIdAsync(BotId, default));
+        Assert.Single(transport.Sent, reply => reply.ChatId == otherChat);
+    }
+
+    [PostgresFact]
+    public async Task TransientReplyFailureRetriesWithoutRepeatingCommand()
+    {
+        var repository = await ConfirmChatAsync(ChatId);
+        var transport = new FakeTransport();
+        var fixture = CreateWorker(transport, new FakeEmailSender());
+        await using var provider = fixture.Provider;
+        using var worker = fixture.Worker;
+        Assert.Equal(OperatorPreparationStatus.Ready, await fixture.Initializer.TryPrepareAsync(default));
+        transport.Updates = [new TelegramUpdate(3, ChatId, "/stop", true)];
+        var attempts = 0;
+        transport.Failure = _ => Interlocked.Increment(ref attempts) == 1 ? new TestOperatorTransportException() : null;
+
+        await worker.ProcessUpdatesOnceAsync(default);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(2, transport.Sent.Count);
+        Assert.NotNull((await repository.GetOrCreateSessionAsync(BotId, ChatId, default)).UnsubscribedAt);
+        Assert.Equal(3, await repository.GetLastUpdateIdAsync(BotId, default));
+    }
+
+    [PostgresFact]
+    public async Task RestartAfterCommittedStopDoesNotRepeatStateOrReply()
+    {
+        var repository = await ConfirmChatAsync(ChatId);
+        var registration = new TelegramRegistrationService(repository, new FakeEmailSender());
+        Assert.NotNull(await registration.HandleAsync(BotId, new TelegramUpdate(3, ChatId, "/stop", true), default));
+        var stopped = await repository.GetOrCreateSessionAsync(BotId, ChatId, default);
+        var transport = new FakeTransport();
+        var fixture = CreateWorker(transport, new FakeEmailSender());
+        await using var provider = fixture.Provider;
+        using var worker = fixture.Worker;
+        Assert.Equal(OperatorPreparationStatus.Ready, await fixture.Initializer.TryPrepareAsync(default));
+        transport.Updates = [new TelegramUpdate(3, ChatId, "/stop", true)];
+
+        await worker.ProcessUpdatesOnceAsync(default);
+
+        var repeated = await repository.GetOrCreateSessionAsync(BotId, ChatId, default);
+        Assert.Equal(stopped.UpdatedAt, repeated.UpdatedAt);
+        Assert.Equal(stopped.UnsubscribedAt, repeated.UnsubscribedAt);
+        Assert.Empty(transport.Sent);
+        Assert.Equal(3, await repository.GetLastUpdateIdAsync(BotId, default));
+    }
+
+    private (ServiceProvider Provider, TelegramWorkerInitializer Initializer, TelegramSubscriberWorker Worker) CreateWorker(
+        FakeTransport transport, FakeEmailSender email)
+    {
+        var key = TelegramBotModule.RouteKey;
+        var services = new ServiceCollection();
+        services.AddSingleton(_provider!.GetRequiredService<IDbContextFactory<AppDbContext>>());
+        services.AddScoped<ITelegramRegistrationRepository, TelegramRegistrationRepository>();
+        services.AddSingleton<ITelegramRegistrationEmailSender>(email);
+        services.AddScoped<TelegramRegistrationService>();
+        services.AddKeyedSingleton<ITelegramRegistrationTransport>(key, transport);
+        var provider = services.BuildServiceProvider();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["TELEGRAM_BOT_TOKEN"] = "123:test-marker"
+        }).Build();
+        var settings = TelegramOperatorTests.Parse("prod");
+        var initializer = new TelegramWorkerInitializer(settings, configuration, (_, _) => Task.FromResult(BotId), null, key);
+        return (provider, initializer, new TelegramSubscriberWorker(provider, [initializer]));
+    }
+
+    private async Task<ITelegramRegistrationRepository> ConfirmChatAsync(long chatId)
+    {
+        var repository = new TelegramRegistrationRepository(_provider!.GetRequiredService<IDbContextFactory<AppDbContext>>());
+        var email = new FakeEmailSender();
+        var registration = new TelegramRegistrationService(repository, email);
+        await registration.HandleAsync(BotId, new TelegramUpdate(1, chatId, "user@example.test", true), default);
+        await registration.HandleAsync(BotId, new TelegramUpdate(2, chatId, email.Sent[0].Code, true), default);
+        await repository.SaveLastUpdateIdAsync(BotId, 2, default);
+        return repository;
+    }
+
     private sealed class FakeTransport : ITelegramRegistrationTransport
     {
         public IReadOnlyList<TelegramUpdate> Updates { get; set; } = [];
         public List<long?> Offsets { get; } = [];
         public List<(long ChatId, string Text)> Sent { get; } = [];
+        public Func<long, Exception?>? Failure { get; set; }
 
         public Task<IReadOnlyList<TelegramUpdate>> GetUpdatesAsync(Uri endpoint, long? offset, CancellationToken ct)
         {
@@ -88,6 +179,8 @@ public sealed class TelegramSubscriberWorkerTests : PostgresTestBase
         public Task SendMessageAsync(Uri endpoint, long chatId, string text, CancellationToken ct)
         {
             Sent.Add((chatId, text));
+            if (Failure?.Invoke(chatId) is { } error)
+                throw error;
             return Task.CompletedTask;
         }
     }

@@ -106,6 +106,7 @@ public sealed class TelegramRegistrationRepository(IDbContextFactory<AppDbContex
         long? updateId = null)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var updated = await db.Database.ExecuteSqlAsync($"""
             UPDATE telegram_registration_sessions
             SET unsubscribed_at = CASE WHEN {subscribed} THEN NULL ELSE {now} END, updated_at = {now}
@@ -114,6 +115,9 @@ public sealed class TelegramRegistrationRepository(IDbContextFactory<AppDbContex
                   SELECT 1 FROM telegram_bot_update_offsets
                   WHERE bot_id = {botId} AND last_update_id >= {updateId}))
             """, ct);
+        if (updated == 1 && updateId is { } confirmedUpdateId)
+            await SaveLastUpdateIdAsync(db, botId, confirmedUpdateId, ct);
+        await transaction.CommitAsync(ct);
         return updated == 1;
     }
 
@@ -144,14 +148,17 @@ public sealed class TelegramRegistrationRepository(IDbContextFactory<AppDbContex
     public async Task SaveLastUpdateIdAsync(long botId, long updateId, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        await db.Database.ExecuteSqlAsync($"""
+        await SaveLastUpdateIdAsync(db, botId, updateId, ct);
+    }
+
+    private static Task<int> SaveLastUpdateIdAsync(AppDbContext db, long botId, long updateId, CancellationToken ct) =>
+        db.Database.ExecuteSqlAsync($"""
             INSERT INTO telegram_bot_update_offsets (bot_id, last_update_id, updated_at)
             VALUES ({botId}, {updateId}, clock_timestamp())
             ON CONFLICT (bot_id) DO UPDATE
             SET last_update_id = GREATEST(telegram_bot_update_offsets.last_update_id, EXCLUDED.last_update_id),
                 updated_at = clock_timestamp()
             """, ct);
-    }
 
     private sealed class PollingLease(AppDbContext db, IDbContextTransaction transaction) : IAsyncDisposable
     {

@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using PackCall.Core.Subscriptions;
+using PackCall.Operators;
 
 namespace PackCall.Worker.Background;
 
@@ -66,10 +67,35 @@ public sealed class TelegramSubscriberWorker : BackgroundService
             {
                 var reply = await registration.HandleAsync(prepared.BotId, update, ct);
                 if (reply is not null)
-                    await transport.SendMessageAsync(prepared.Endpoint, reply.ChatId, reply.Text, ct);
+                    await SendReplyAsync(transport, prepared.Endpoint, reply, ct);
                 await repository.SaveLastUpdateIdAsync(prepared.BotId, update.UpdateId, ct);
             }
         }
         return processed;
+    }
+
+    private async Task SendReplyAsync(ITelegramRegistrationTransport transport, Uri endpoint,
+        TelegramRegistrationReply reply, CancellationToken ct)
+    {
+        try
+        {
+            await transport.SendMessageAsync(endpoint, reply.ChatId, reply.Text, ct);
+        }
+        catch (Exception error) when (error is TestOperatorTransportException or TestOperatorTimeoutException)
+        {
+            _logger?.LogWarning("Telegram reply failed temporarily ({ErrorType})", error.GetType().Name);
+            try
+            {
+                await transport.SendMessageAsync(endpoint, reply.ChatId, reply.Text, ct);
+            }
+            catch (Exception retryError) when (retryError is not OperationCanceledException)
+            {
+                _logger?.LogWarning("Telegram reply retry failed ({ErrorType})", retryError.GetType().Name);
+            }
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            _logger?.LogWarning("Telegram reply failed permanently ({ErrorType})", error.GetType().Name);
+        }
     }
 }
